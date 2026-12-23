@@ -18,8 +18,11 @@ npm run tauri:dev
 # Run Rust unit & integration tests (JSON/TOML/YAML merges, backups, compact compiler)
 cd src-tauri && cargo test
 
-# Build standalone macOS .app and .dmg bundle for /Applications
+# Build standalone macOS .app bundle
 npm run tauri:build
+
+# Build both standalone .app and headless-safe drag-to-Applications .dmg
+npm run build:dmg
 ```
 
 The standalone macOS bundle is emitted at:
