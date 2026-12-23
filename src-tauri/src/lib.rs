@@ -99,7 +99,7 @@ pub fn run() {
                             } else {
                                 // Position popover directly beneath the clicked macOS tray icon
                                 let scale = pop.scale_factor().unwrap_or(2.0);
-                                let pop_width = (388.0 * scale) as i32;
+                                let pop_width = (324.0 * scale) as i32;
                                 let icon_x = match rect.position {
                                     tauri::Position::Physical(p) => p.x,
                                     tauri::Position::Logical(l) => (l.x * scale) as i32,

@@ -1,0 +1,39 @@
+cask "memorydeck" do
+  version "1.0.0"
+  sha256 :no_check
+
+  url "https://github.com/lucaswychan/memory-deck/releases/download/v#{version}/MemoryDeck_#{version}_aarch64.dmg",
+      verified: "github.com/lucaswychan/memory-deck/"
+  name "MemoryDeck"
+  desc "One local Markdown memory bank and native Rust MCP server for every AI coding agent"
+  homepage "https://lucaswychan.github.io/memory-deck/"
+
+  depends_on macos: ">= :monterey"
+  depends_on arch: :arm64
+
+  app "MemoryDeck.app"
+  binary "#{appdir}/MemoryDeck.app/Contents/MacOS/memorydeck-cli", target: "memorydeck"
+  binary "#{appdir}/MemoryDeck.app/Contents/MacOS/memorydeck-mcp"
+
+  postflight do
+    system_command "#{appdir}/MemoryDeck.app/Contents/MacOS/memorydeck-cli",
+                   args: ["init", "--quiet"],
+                   must_succeed: false
+  end
+
+  zap trash: [
+    "~/.memorydeck",
+    "~/Library/Application Support/dev.memorydeck.desktop",
+    "~/Library/Caches/dev.memorydeck.desktop",
+    "~/Library/Preferences/dev.memorydeck.desktop.plist",
+  ]
+
+  caveats <<~EOS
+    MemoryDeck keeps your Markdown vault (`~/agent_vault`) untouched on uninstall.
+
+    Quick start:
+      1. Open MemoryDeck from Applications (or run `memorydeck auto-sync`)
+      2. Every detected agent (Codex, Claude Code, Antigravity, Gemini CLI, Hermes, Cursor, Pi, Zed) wires in 1 click.
+      3. Optional local semantic search: `ollama pull nomic-embed-text`
+  EOS
+end

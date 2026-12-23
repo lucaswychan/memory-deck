@@ -1,60 +1,65 @@
-import React, { useState } from "react";
-import { Download, RefreshCw, Search, Stethoscope } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { ChevronDown, ChevronRight, Download, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../api";
-import type { AgentHealthCard, DashboardSnapshot, McpHealthReport, McpSearchResponse } from "../types";
-import { AgentIcon, StatusDot, StatusIndicator } from "./AgentIcon";
+import type { DashboardSnapshot, McpHealthReport, McpSearchResponse } from "../types";
+import { AgentIcon, StatusDot } from "./AgentIcon";
 
 interface OverviewViewProps {
   snapshot: DashboardSnapshot;
   mcpHealth: McpHealthReport | null;
   onRefresh: () => Promise<void>;
-  onSyncAll: (agentId?: string) => void;
   onAutoDiscoverSyncAll: () => void;
   onConnectAgent: (agentId: string) => void;
-  onCheckMcp: () => void;
   onReindex: () => void;
   onNotify: (msg: string) => void;
-  checkingMcp: boolean;
   syncing: boolean;
 }
 
 export function OverviewView({
   snapshot,
-  mcpHealth,
   onRefresh,
-  onSyncAll,
   onAutoDiscoverSyncAll,
   onConnectAgent,
-  onCheckMcp,
   onReindex,
   onNotify,
-  checkingMcp,
   syncing,
 }: OverviewViewProps) {
-  const [selectedAgentId, setSelectedAgentId] = useState<string>(
-    snapshot.agents.find((a) => a.enabled)?.id ?? snapshot.agents[0]?.id ?? ""
-  );
-  const [searchQuery, setSearchQuery] = useState("");
+  const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchRes, setSearchRes] = useState<McpSearchResponse | null>(null);
-  const [searchErr, setSearchErr] = useState<string | null>(null);
+  const [readingPath, setReadingPath] = useState<string | null>(null);
+  const [readingContent, setReadingContent] = useState<string>("");
+  const [showFootprint, setShowFootprint] = useState(false);
   const [pullingModel, setPullingModel] = useState(false);
 
-  const selectedAgent: AgentHealthCard | undefined =
-    snapshot.agents.find((a) => a.id === selectedAgentId) ?? snapshot.agents[0];
+  // Instant inline debounced search (Spotlight feel)
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setSearchRes(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const res = await api.searchMcp(q);
+        setSearchRes(res);
+      } catch {
+        setSearchRes(null);
+      } finally {
+        setSearching(false);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [query]);
 
-  const runSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
-    setSearching(true);
-    setSearchErr(null);
+  const openNote = async (relPath: string) => {
+    setReadingPath(relPath);
     try {
-      const res = await api.searchMcp(searchQuery.trim());
-      setSearchRes(res);
-    } catch (err) {
-      setSearchErr(String(err));
-    } finally {
-      setSearching(false);
+      const txt = await api.readVaultFile(relPath);
+      setReadingContent(txt);
+    } catch (e) {
+      setReadingContent(`Could not read ${relPath}: ${String(e)}`);
     }
   };
 
@@ -67,536 +72,355 @@ export function OverviewView({
       await onRefresh();
       onNotify(msg);
     } catch (e) {
-      onNotify(`Could not pull embedding model: ${String(e)}`);
+      onNotify(`Could not pull model: ${String(e)}`);
     } finally {
       setPullingModel(false);
     }
   };
 
+  const enabledAgents = snapshot.agents.filter((a) => a.enabled);
+  const healthyCount = enabledAgents.filter((a) => a.overall_status === "green").length;
+  const allHealthy = enabledAgents.length > 0 && healthyCount === enabledAgents.length;
+  const hermesEnabled = snapshot.agents.some((a) => a.id === "hermes" && a.enabled);
+
   const b = snapshot.budgets;
   const ol = snapshot.ollama_status;
-  const totalCap = Math.max(b.baseline_verbose_per_turn_tokens, b.total_per_turn_tokens_est, 1);
-  const agentsPct = Math.min(100, (b.agents_md_tokens_est / totalCap) * 100);
-  const mcpPct = Math.min(100 - agentsPct, (b.mcp_schema_tokens_est / totalCap) * 100);
   const savingsPct = Math.round(
     ((b.baseline_verbose_per_turn_tokens - b.total_per_turn_tokens_est) /
       Math.max(1, b.baseline_verbose_per_turn_tokens)) *
       100
   );
+  const estLowUsd = ((b.tokens_saved_per_100_turns / 1_000_000) * 3).toFixed(2);
+  const estHighUsd = ((b.tokens_saved_per_100_turns / 1_000_000) * 15).toFixed(2);
 
-  const hermesMemPct = Math.min(100, Math.round((b.hermes_memory_chars / b.hermes_memory_limit) * 100));
-  const hermesUsrPct = Math.min(100, Math.round((b.hermes_user_chars / b.hermes_user_limit) * 100));
+  // Recent notes + journals combined calmly for the empty search state
+  const recentItems = [
+    ...snapshot.memory_notes.slice(0, 4).map((n) => ({
+      rel_path: n.rel_path,
+      title: n.title,
+      meta: `${n.note_type}${n.status === "superseded" ? " (superseded)" : ""}`,
+      date: n.updated_at ? n.updated_at.slice(0, 10) : "",
+    })),
+    ...snapshot.journals.slice(0, 3).map((j) => ({
+      rel_path: j.rel_path,
+      title: j.title,
+      meta: `Journal, ${j.agent_id}`,
+      date: j.modified_at ? j.modified_at.slice(0, 10) : "",
+    })),
+  ].slice(0, 6);
 
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold" style={{ color: "var(--ink)" }}>
-            Overview
+    <div className="max-w-[780px] mx-auto px-12 pt-8 pb-16 space-y-10">
+      {/* Calm Header & Reassurance Line */}
+      <header className="flex items-start justify-between gap-4">
+        <div className="space-y-1.5">
+          <h1 className="text-[22px] font-semibold tracking-tight" style={{ color: "var(--ink)" }}>
+            Home
           </h1>
-          <p className="text-[13px] mt-1" style={{ color: "var(--ink-2)" }}>
-            Keep your rules, skills, and local memory search synchronized across every coding agent on this Mac.
-          </p>
+          <div className="flex items-center gap-2 text-[13px]" style={{ color: "var(--ink-2)" }}>
+            <StatusDot status={allHealthy ? "green" : "amber"} />
+            <span>
+              {allHealthy
+                ? `All ${enabledAgents.length} connected agents in sync`
+                : `${healthyCount} of ${enabledAgents.length} agents healthy`}
+            </span>
+            <span style={{ color: "var(--ink-3)" }}>,</span>
+            <span className="tabular" style={{ color: "var(--ink-3)" }}>
+              {snapshot.knowledge_graph.nodes.length} notes indexed
+            </span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={onCheckMcp}
-            disabled={checkingMcp}
-            className="h-8 px-3 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+        <button
+          onClick={onAutoDiscoverSyncAll}
+          disabled={syncing}
+          className="h-8 px-3.5 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+          <span>{syncing ? "Syncing…" : "Sync"}</span>
+        </button>
+      </header>
+
+      {/* Conditional quiet invitation ONLY when newly installed agents are detected */}
+      {snapshot.unconnected_detected.length > 0 && (
+        <section
+          className="py-3 px-4 rounded-xl flex flex-wrap items-center justify-between gap-3"
+          style={{ backgroundColor: "var(--surface-subtle)" }}
+        >
+          <span className="text-[12.5px]" style={{ color: "var(--ink-2)" }}>
+            Installed on this Mac and ready to share memory:
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {snapshot.unconnected_detected.map((agent) => (
+              <button
+                key={agent.id}
+                onClick={() => onConnectAgent(agent.id)}
+                disabled={syncing}
+                className="h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: "var(--surface)",
+                  color: "var(--ink)",
+                  boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
+                }}
+              >
+                <AgentIcon icon={agent.icon} className="w-3.5 h-3.5" />
+                <span>Connect {agent.display_name}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Centerpiece: Effortless Spotlight Search & Recall */}
+      <section className="space-y-4">
+        <div className="relative">
+          <Search
+            className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
+            style={{ color: "var(--ink-3)" }}
+          />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search your shared memory by concept or keyword…"
+            className="w-full h-11 pl-10 pr-10 rounded-xl border text-[13.5px] transition-colors"
             style={{
               backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline)",
+              borderColor: "var(--hairline-strong)",
               color: "var(--ink)",
             }}
-          >
-            <Stethoscope className="w-3.5 h-3.5" style={{ color: "var(--ink-2)" }} />
-            <span>{checkingMcp ? "Checking MCP…" : "Check search health"}</span>
-          </button>
-          <button
-            onClick={onAutoDiscoverSyncAll}
-            disabled={syncing}
-            className="h-8 px-3.5 rounded-md text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: "var(--accent)" }}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
-            <span>{syncing ? "Syncing…" : "Sync all detected"}</span>
-          </button>
+          />
+          {query && (
+            <button
+              onClick={() => setQuery("")}
+              className="p-1 absolute right-3 top-1/2 -translate-y-1/2 rounded btn-ghost cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-      </div>
 
-      {/* Newly detected agents strip (calm, functional, direct action) */}
-      {snapshot.unconnected_detected.length > 0 && (
-        <div
-          className="px-4 py-3 rounded-lg border flex flex-wrap items-center justify-between gap-3"
-          style={{
-            backgroundColor: "var(--surface)",
-            borderColor: "var(--hairline-strong)",
-          }}
-        >
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <span
-              className="inline-block w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: "var(--ok)" }}
-            />
-            <span className="font-medium" style={{ color: "var(--ink)" }}>
-              {snapshot.unconnected_detected.length} installed{" "}
-              {snapshot.unconnected_detected.length === 1 ? "agent is" : "agents are"} not connected yet:
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {snapshot.unconnected_detected.map((a) => (
+        {/* Live Search Hits OR Recent Memory */}
+        {query.trim().length >= 2 ? (
+          <div className="space-y-1">
+            <div className="px-2 pb-1 flex items-center justify-between text-[11.5px]" style={{ color: "var(--ink-3)" }}>
+              <span>
+                {searching
+                  ? "Searching…"
+                  : searchRes
+                  ? `${searchRes.hits.length} matches via ${searchRes.search_mode}`
+                  : "No results"}
+              </span>
+              {searchRes && <span className="tabular">{searchRes.latency_ms} ms</span>}
+            </div>
+
+            <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
+              {searchRes?.hits.slice(0, 6).map((hit) => (
                 <button
-                  key={a.id}
-                  onClick={() => onConnectAgent(a.id)}
-                  disabled={syncing}
-                  className="h-7 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:opacity-85 disabled:opacity-50"
-                  style={{
-                    backgroundColor: "var(--surface-subtle)",
-                    borderColor: "var(--hairline)",
-                    color: "var(--ink)",
-                  }}
+                  key={hit.rel_path}
+                  onClick={() => openNote(hit.rel_path)}
+                  className="row-interactive w-full text-left px-2.5 py-3 -mx-2.5 rounded-lg cursor-pointer block"
                 >
-                  <AgentIcon icon={a.icon} className="w-3.5 h-3.5" />
-                  <span>Connect {a.display_name}</span>
+                  <div className="flex items-baseline justify-between gap-4">
+                    <span className="text-[13px] font-medium truncate" style={{ color: "var(--ink)" }}>
+                      {hit.title}
+                    </span>
+                    <span className="text-[11px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
+                      {hit.semantic_sim ? `${Math.round(hit.semantic_sim * 100)}% match` : hit.match_mode}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs line-clamp-2 max-w-[70ch]" style={{ color: "var(--ink-2)" }}>
+                    {hit.snippet}
+                  </p>
                 </button>
               ))}
             </div>
           </div>
-        </div>
-      )}
-
-      {/* SIGNATURE ELEMENT: Live Per-Turn Context Budget Instrument */}
-      <section
-        className="p-5 rounded-lg border space-y-5"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
-      >
-        <div className="flex flex-wrap items-baseline justify-between gap-4">
-          <div>
-            <div className="text-xs font-medium" style={{ color: "var(--ink-2)" }}>
-              Fixed context overhead per agent turn
+        ) : (
+          <div className="space-y-1">
+            <div className="px-2 pb-1 text-xs font-medium" style={{ color: "var(--ink-3)" }}>
+              Recent memory
             </div>
-            <div className="mt-1 flex items-baseline gap-3">
-              <span className="text-3xl font-semibold tabular" style={{ color: "var(--ink)" }}>
-                {b.total_per_turn_tokens_est.toLocaleString()} tokens
-              </span>
-              {savingsPct > 0 && (
-                <span className="text-xs font-medium tabular" style={{ color: "var(--ok)" }}>
-                  {savingsPct}% lower than unoptimized setup (saves{" "}
-                  {b.tokens_saved_per_100_turns.toLocaleString()} tokens / 100 turns)
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 text-xs">
-            <span style={{ color: "var(--ink-2)" }}>
-              Search index:{" "}
-              <strong className="font-medium" style={{ color: "var(--ink)" }}>
-                {ol.model_ready
-                  ? `Hybrid FTS5 + ${ol.active_model}`
-                  : "SQLite FTS5"}
-              </strong>{" "}
-              <span className="tabular" style={{ color: "var(--ink-3)" }}>
-                ({ol.indexed_vectors}/{ol.indexed_notes} vectors)
-              </span>
-            </span>
-            {ol.ollama_running && !ol.model_ready ? (
-              <button
-                onClick={handlePullEmbed}
-                disabled={pullingModel}
-                className="h-7 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                style={{
-                  borderColor: "var(--accent)",
-                  color: "var(--accent)",
-                  backgroundColor: "var(--accent-soft)",
-                }}
-              >
-                <Download className="w-3 h-3" />
-                <span>{pullingModel ? "Pulling…" : "Enable Ollama vectors"}</span>
-              </button>
-            ) : (
-              <button
-                onClick={onReindex}
-                className="text-xs font-medium cursor-pointer hover:underline"
-                style={{ color: "var(--accent)" }}
-              >
-                Refresh index
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Proportional segmented bar */}
-        <div className="space-y-2">
-          <div
-            className="h-2.5 w-full rounded-full overflow-hidden flex"
-            style={{ backgroundColor: "var(--surface-subtle)" }}
-          >
-            <div
-              style={{ width: `${agentsPct}%`, backgroundColor: "var(--accent)" }}
-              title={`AGENTS.md: ~${b.agents_md_tokens_est} tokens`}
-            />
-            <div
-              style={{ width: `${mcpPct}%`, backgroundColor: "var(--ok)" }}
-              title={`MCP tool schemas: ~${b.mcp_schema_tokens_est} tokens`}
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4 text-xs tabular">
-            <div className="flex flex-wrap items-center gap-5">
-              <span className="inline-flex items-center gap-1.5" style={{ color: "var(--ink-2)" }}>
-                <span
-                  className="w-2.5 h-2.5 rounded-xs inline-block"
-                  style={{ backgroundColor: "var(--accent)" }}
-                />
-                AGENTS.md: <strong style={{ color: "var(--ink)" }}>{b.agents_md_tokens_est} tok</strong> ({b.agents_md_lines} lines)
-              </span>
-              <span className="inline-flex items-center gap-1.5" style={{ color: "var(--ink-2)" }}>
-                <span
-                  className="w-2.5 h-2.5 rounded-xs inline-block"
-                  style={{ backgroundColor: "var(--ok)" }}
-                />
-                MCP schemas:{" "}
-                <strong style={{ color: "var(--ink)" }}>{b.mcp_schema_tokens_est} tok</strong> (
-                {snapshot.manifest.mcp_server.engine === "basic-memory" ? "16 tools" : "4 multiplexed tools"})
-              </span>
-            </div>
-            <span style={{ color: "var(--ink-3)" }}>
-              Baseline reference: {b.baseline_verbose_per_turn_tokens.toLocaleString()} tok/turn
-            </span>
-          </div>
-        </div>
-
-        {/* Hermes compact limits — quiet inline row */}
-        <div
-          className="pt-4 border-t grid grid-cols-1 md:grid-cols-2 gap-6"
-          style={{ borderColor: "var(--hairline)" }}
-        >
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span style={{ color: "var(--ink-2)" }}>Hermes MEMORY.md compact limit</span>
-              <span
-                className="tabular font-medium"
-                style={{ color: b.hermes_memory_over_budget ? "var(--err)" : "var(--ink)" }}
-              >
-                {b.hermes_memory_chars.toLocaleString()} / {b.hermes_memory_limit.toLocaleString()} chars
-              </span>
-            </div>
-            <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: "var(--surface-subtle)" }}>
-              <div
-                className="h-full rounded-full"
-                style={{
-                  width: `${hermesMemPct}%`,
-                  backgroundColor: b.hermes_memory_over_budget
-                    ? "var(--err)"
-                    : hermesMemPct > 85
-                    ? "var(--warn)"
-                    : "var(--ink)",
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span style={{ color: "var(--ink-2)" }}>Hermes USER.md compact limit</span>
-              <span
-                className="tabular font-medium"
-                style={{ color: b.hermes_user_over_budget ? "var(--err)" : "var(--ink)" }}
-              >
-                {b.hermes_user_chars.toLocaleString()} / {b.hermes_user_limit.toLocaleString()} chars
-              </span>
-            </div>
-            <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: "var(--surface-subtle)" }}>
-              <div
-                className="h-full rounded-full"
-                style={{
-                  width: `${hermesUsrPct}%`,
-                  backgroundColor: b.hermes_user_over_budget
-                    ? "var(--err)"
-                    : hermesUsrPct > 85
-                    ? "var(--warn)"
-                    : "var(--ink)",
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Master-Detail Connected Agents Table + Right Inspector */}
-      <section className="space-y-3">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-base font-semibold" style={{ color: "var(--ink)" }}>
-            Agent wiring status
-          </h2>
-          <span className="text-xs tabular" style={{ color: "var(--ink-3)" }}>
-            {snapshot.agents.filter((a) => a.overall_status === "green").length} of{" "}
-            {snapshot.agents.filter((a) => a.enabled).length} enabled agents healthy
-          </span>
-        </div>
-
-        <div
-          className="rounded-lg border overflow-hidden grid grid-cols-1 lg:grid-cols-12"
-          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
-        >
-          {/* Left Precision Table */}
-          <div className="lg:col-span-8 overflow-x-auto border-b lg:border-b-0 lg:border-r" style={{ borderColor: "var(--hairline)" }}>
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr
-                  className="border-b"
-                  style={{
-                    borderColor: "var(--hairline)",
-                    backgroundColor: "var(--surface-subtle)",
-                    color: "var(--ink-2)",
-                  }}
+            <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
+              {recentItems.map((item) => (
+                <button
+                  key={item.rel_path}
+                  onClick={() => openNote(item.rel_path)}
+                  className="row-interactive w-full px-2.5 h-10 -mx-2.5 rounded-lg flex items-center justify-between gap-4 text-left cursor-pointer"
                 >
-                  <th className="py-2.5 px-4 font-medium">Agent</th>
-                  <th className="py-2.5 px-3 font-medium">Rules</th>
-                  <th className="py-2.5 px-3 font-medium">Skills</th>
-                  <th className="py-2.5 px-3 font-medium">Memory</th>
-                  <th className="py-2.5 px-3 font-medium">MCP</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-                {snapshot.agents.map((a) => {
-                  const isSel = selectedAgent?.id === a.id;
-                  return (
-                    <tr
-                      key={a.id}
-                      onClick={() => setSelectedAgentId(a.id)}
-                      className="cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: isSel ? "var(--accent-soft)" : "transparent",
-                        borderColor: "var(--hairline)",
-                      }}
-                    >
-                      <td className="py-2.5 px-4">
-                        <div className="flex items-center gap-2.5">
-                          <StatusDot status={a.overall_status} />
-                          <AgentIcon icon={a.icon} className="w-3.5 h-3.5 shrink-0" />
-                          <div className="min-w-0">
-                            <div className="font-medium truncate" style={{ color: "var(--ink)" }}>
-                              {a.display_name}
-                            </div>
-                            <div className="text-[11px] truncate" style={{ color: "var(--ink-3)" }}>
-                              {a.detected ? (a.enabled ? "Connected" : "Installed, not connected") : "Not installed"}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusIndicator status={a.enabled ? a.rules_status : "na"} />
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusIndicator
-                          status={a.enabled ? a.skills_status : "na"}
-                          label={a.enabled && a.linked_skills_count > 0 ? String(a.linked_skills_count) : undefined}
-                        />
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusIndicator status={a.enabled ? a.memory_status : "na"} />
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <StatusIndicator status={a.enabled ? a.mcp_status : "na"} />
-                      </td>
-                      <td className="py-2.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
-                        {a.enabled ? (
-                          <button
-                            onClick={() => onSyncAll(a.id)}
-                            disabled={syncing}
-                            className="text-xs font-medium cursor-pointer hover:underline disabled:opacity-50"
-                            style={{ color: "var(--accent)" }}
-                          >
-                            Repair
-                          </button>
-                        ) : a.detected ? (
-                          <button
-                            onClick={() => onConnectAgent(a.id)}
-                            disabled={syncing}
-                            className="text-xs font-medium cursor-pointer hover:underline disabled:opacity-50"
-                            style={{ color: "var(--ok)" }}
-                          >
-                            Connect
-                          </button>
-                        ) : (
-                          <span className="text-[11px]" style={{ color: "var(--ink-3)" }}>
-                            —
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Right Detail Inspector */}
-          <div className="lg:col-span-4 p-4 space-y-4 text-xs" style={{ backgroundColor: "var(--surface-subtle)" }}>
-            {selectedAgent ? (
-              <>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-                      {selectedAgent.display_name}
-                    </div>
-                    <div className="text-[11px] font-mono mt-0.5 truncate" style={{ color: "var(--ink-3)" }}>
-                      {selectedAgent.cli_path ?? selectedAgent.detected_paths_found[0] ?? "Not detected on disk"}
-                    </div>
-                  </div>
-                  <StatusIndicator
-                    status={selectedAgent.overall_status}
-                    label={selectedAgent.enabled ? (selectedAgent.overall_status === "green" ? "Healthy" : "Needs sync") : "Disabled"}
-                  />
-                </div>
-
-                <dl className="space-y-2.5 pt-2 border-t" style={{ borderColor: "var(--hairline)" }}>
-                  <div>
-                    <dt className="font-medium" style={{ color: "var(--ink-2)" }}>Rules</dt>
-                    <dd className="mt-0.5" style={{ color: "var(--ink)" }}>{selectedAgent.rules_detail}</dd>
-                    {selectedAgent.rules_targets.map((t) => (
-                      <dd key={t} className="font-mono text-[11px] truncate mt-0.5" style={{ color: "var(--ink-3)" }}>
-                        {t}
-                      </dd>
-                    ))}
-                  </div>
-                  <div>
-                    <dt className="font-medium" style={{ color: "var(--ink-2)" }}>Skills</dt>
-                    <dd className="mt-0.5" style={{ color: "var(--ink)" }}>{selectedAgent.skills_detail}</dd>
-                  </div>
-                  <div>
-                    <dt className="font-medium" style={{ color: "var(--ink-2)" }}>Memory</dt>
-                    <dd className="mt-0.5" style={{ color: "var(--ink)" }}>{selectedAgent.memory_detail}</dd>
-                  </div>
-                  <div>
-                    <dt className="font-medium" style={{ color: "var(--ink-2)" }}>MCP config</dt>
-                    <dd className="mt-0.5" style={{ color: "var(--ink)" }}>{selectedAgent.mcp_detail}</dd>
-                    {selectedAgent.mcp_targets.map((t) => (
-                      <dd key={t} className="font-mono text-[11px] truncate mt-0.5" style={{ color: "var(--ink-3)" }}>
-                        {t}
-                      </dd>
-                    ))}
-                  </div>
-                  <div>
-                    <dt className="font-medium" style={{ color: "var(--ink-2)" }}>Last journal entry</dt>
-                    <dd className="mt-0.5 tabular" style={{ color: "var(--ink)" }}>
-                      {selectedAgent.last_journal_at
-                        ? selectedAgent.last_journal_at.slice(0, 16).replace("T", " ")
-                        : "None recorded"}
-                    </dd>
-                  </div>
-                </dl>
-              </>
-            ) : (
-              <div style={{ color: "var(--ink-3)" }}>Select an agent to inspect its paths.</div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Live Vault Search Testbench */}
-      <section className="space-y-3">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-base font-semibold" style={{ color: "var(--ink)" }}>
-            Test local vault search
-          </h2>
-          {mcpHealth && (
-            <span className="text-xs tabular" style={{ color: mcpHealth.reachable ? "var(--ok)" : "var(--err)" }}>
-              {mcpHealth.reachable
-                ? `${mcpHealth.tool_count} MCP tools ready (${mcpHealth.latency_ms} ms)`
-                : mcpHealth.message}
-            </span>
-          )}
-        </div>
-
-        <form onSubmit={runSearch} className="flex gap-2">
-          <div className="relative flex-1">
-            <Search
-              className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2"
-              style={{ color: "var(--ink-3)" }}
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Query your vault by meaning or exact keyword (e.g. Notion rate limit, Ollama MLX)…"
-              className="w-full h-9 pl-9 pr-3 rounded-md border text-xs"
-              style={{
-                backgroundColor: "var(--surface)",
-                borderColor: "var(--hairline)",
-                color: "var(--ink)",
-              }}
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={searching}
-            className="h-9 px-4 rounded-md text-xs font-medium text-white cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: "var(--ink)" }}
-          >
-            {searching ? "Searching…" : "Search"}
-          </button>
-        </form>
-
-        {searchErr && (
-          <div className="p-3 rounded-md text-xs" style={{ backgroundColor: "var(--err-soft)", color: "var(--err)" }}>
-            {searchErr}
+                  <span className="text-[13px] truncate" style={{ color: "var(--ink)" }}>
+                    {item.title}
+                  </span>
+                  <span className="text-[11.5px] tabular shrink-0 capitalize" style={{ color: "var(--ink-3)" }}>
+                    {item.meta} {item.date}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
+      </section>
 
-        {searchRes && (
-          <div
-            className="rounded-lg border divide-y overflow-hidden"
-            style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
-          >
-            <div
-              className="px-4 py-2 text-[11px] flex items-center justify-between tabular"
-              style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
-            >
-              <span>{searchRes.search_mode}</span>
-              <span>
-                {searchRes.hits.length} results in {searchRes.latency_ms} ms
-              </span>
+      {/* Quiet Expandable Context Footprint Footer */}
+      <section className="pt-4 border-t" style={{ borderColor: "var(--hairline)" }}>
+        <button
+          onClick={() => setShowFootprint((v) => !v)}
+          className="w-full py-1.5 flex items-center justify-between text-xs cursor-pointer"
+          style={{ color: "var(--ink-2)" }}
+        >
+          <span className="flex items-center gap-1.5">
+            {showFootprint ? (
+              <ChevronDown className="w-3.5 h-3.5" style={{ color: "var(--ink-3)" }} />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" style={{ color: "var(--ink-3)" }} />
+            )}
+            <span>
+              Context footprint:{" "}
+              <strong className="font-semibold tabular" style={{ color: "var(--ink)" }}>
+                {b.total_per_turn_tokens_est.toLocaleString()} tokens/turn
+              </strong>
+            </span>
+          </span>
+          <span className="tabular" style={{ color: "var(--ok)" }}>
+            {savingsPct > 0 ? `${savingsPct}% leaner (saves ~$${estLowUsd}–$${estHighUsd} / 100 turns)` : ""}
+          </span>
+        </button>
+
+        {showFootprint && (
+          <div className="mt-4 pl-5 space-y-4 text-xs">
+            <div className="space-y-2">
+              <div
+                className="h-2 w-full rounded-full overflow-hidden flex"
+                style={{ backgroundColor: "var(--surface-subtle)" }}
+              >
+                <div
+                  style={{
+                    width: `${Math.min(100, (b.agents_md_tokens_est / b.baseline_verbose_per_turn_tokens) * 100)}%`,
+                    backgroundColor: "var(--accent)",
+                  }}
+                />
+                <div
+                  style={{
+                    width: `${Math.min(100, (b.mcp_schema_tokens_est / b.baseline_verbose_per_turn_tokens) * 100)}%`,
+                    backgroundColor: "var(--ok)",
+                  }}
+                />
+              </div>
+              <div className="flex flex-wrap justify-between gap-2 tabular" style={{ color: "var(--ink-2)" }}>
+                <span>
+                  Global rules: <strong style={{ color: "var(--ink)" }}>{b.agents_md_tokens_est} tok</strong> ({b.agents_md_lines} lines)
+                </span>
+                <span>
+                  MCP tools: <strong style={{ color: "var(--ink)" }}>{b.mcp_schema_tokens_est} tok</strong>
+                </span>
+                <span>
+                  Index:{" "}
+                  <strong style={{ color: "var(--ink)" }}>
+                    {ol.model_ready ? `Hybrid (${ol.indexed_vectors} vectors)` : "FTS5"}
+                  </strong>{" "}
+                  {ol.ollama_running && !ol.model_ready ? (
+                    <button
+                      onClick={handlePullEmbed}
+                      disabled={pullingModel}
+                      className="ml-1.5 inline-flex items-center gap-1 underline cursor-pointer"
+                      style={{ color: "var(--accent)" }}
+                    >
+                      <Download className="w-3 h-3" />
+                      {pullingModel ? "Pulling…" : "Enable vectors"}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={onReindex}
+                      className="ml-1.5 underline cursor-pointer"
+                      style={{ color: "var(--accent)" }}
+                    >
+                      Refresh
+                    </button>
+                  )}
+                </span>
+              </div>
             </div>
-            {searchRes.hits.slice(0, 6).map((hit) => (
-              <div key={hit.rel_path} className="px-4 py-3 space-y-1" style={{ borderColor: "var(--hairline)" }}>
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-xs font-semibold truncate" style={{ color: "var(--ink)" }}>
-                    {hit.title}
-                  </span>
-                  <span className="text-[11px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
-                    {hit.match_mode}
-                    {hit.semantic_sim ? ` (${Math.round(hit.semantic_sim * 100)}%)` : ""}
-                  </span>
+
+            {hermesEnabled && (
+              <div className="grid grid-cols-2 gap-6 pt-3 border-t tabular" style={{ borderColor: "var(--hairline)" }}>
+                <div>
+                  <div className="flex justify-between mb-1">
+                    <span style={{ color: "var(--ink-2)" }}>Hermes MEMORY.md</span>
+                    <span style={{ color: b.hermes_memory_over_budget ? "var(--err)" : "var(--ink)" }}>
+                      {b.hermes_memory_chars} / {b.hermes_memory_limit}
+                    </span>
+                  </div>
+                  <div className="h-1 rounded-full overflow-hidden" style={{ backgroundColor: "var(--surface-subtle)" }}>
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${Math.min(100, (b.hermes_memory_chars / b.hermes_memory_limit) * 100)}%`,
+                        backgroundColor: b.hermes_memory_over_budget ? "var(--err)" : "var(--ink)",
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
-                  {hit.rel_path}
-                </div>
-                <div className="text-xs line-clamp-2 max-w-[75ch]" style={{ color: "var(--ink-2)" }}>
-                  {hit.snippet}
+                <div>
+                  <div className="flex justify-between mb-1">
+                    <span style={{ color: "var(--ink-2)" }}>Hermes USER.md</span>
+                    <span style={{ color: b.hermes_user_over_budget ? "var(--err)" : "var(--ink)" }}>
+                      {b.hermes_user_chars} / {b.hermes_user_limit}
+                    </span>
+                  </div>
+                  <div className="h-1 rounded-full overflow-hidden" style={{ backgroundColor: "var(--surface-subtle)" }}>
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${Math.min(100, (b.hermes_user_chars / b.hermes_user_limit) * 100)}%`,
+                        backgroundColor: b.hermes_user_over_budget ? "var(--err)" : "var(--ink)",
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
-            ))}
-            {searchRes.raw_mcp_output && (
-              <details className="px-4 py-2.5 text-xs" style={{ borderColor: "var(--hairline)" }}>
-                <summary className="cursor-pointer font-medium" style={{ color: "var(--ink-2)" }}>
-                  View exact MCP tool payload ({Math.ceil(searchRes.raw_mcp_output.length / 4)} est. tokens)
-                </summary>
-                <pre
-                  className="mt-2 p-3 rounded-md text-[11px] font-mono overflow-x-auto whitespace-pre-wrap"
-                  style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink)" }}
-                >
-                  {searchRes.raw_mcp_output}
-                </pre>
-              </details>
             )}
           </div>
         )}
       </section>
+
+      {/* Editorial Quick-Read Drawer when clicking any search hit or recent note */}
+      {readingPath && (
+        <div
+          onClick={() => setReadingPath(null)}
+          className="fixed inset-0 z-40 bg-black/25 flex justify-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl h-full border-l flex flex-col"
+            style={{
+              backgroundColor: "var(--surface)",
+              borderColor: "var(--hairline-strong)",
+              boxShadow: "var(--shadow-popover)",
+            }}
+          >
+            <div
+              className="px-6 py-4 border-b flex items-center justify-between gap-3"
+              style={{ borderColor: "var(--hairline)" }}
+            >
+              <span className="text-xs font-mono truncate" style={{ color: "var(--ink-2)" }}>
+                {readingPath}
+              </span>
+              <button
+                onClick={() => setReadingPath(null)}
+                className="p-1 rounded-md btn-ghost cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre
+              className="flex-1 px-8 py-6 text-[12.5px] font-mono leading-relaxed whitespace-pre-wrap overflow-y-auto"
+              style={{ color: "var(--ink)" }}
+            >
+              {readingContent}
+            </pre>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

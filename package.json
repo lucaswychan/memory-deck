@@ -1,9 +1,23 @@
 {
   "name": "memorydeck",
-  "private": true,
-  "version": "0.3.0",
-  "description": "Local-first macOS Dashboard & Menu Bar application managing shared Obsidian memory, skills, rules, task claims, and MCP wiring across AI coding agents and multiple Macs.",
+  "version": "1.0.0",
+  "description": "One local Markdown memory bank & native Rust MCP server for every AI coding agent.",
+  "license": "MIT",
+  "homepage": "https://lucaswychan.github.io/memory-deck/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lucaswychan/memory-deck.git"
+  },
   "type": "module",
+  "bin": {
+    "memorydeck": "./bin/memorydeck.mjs"
+  },
+  "files": [
+    "bin/memorydeck.mjs",
+    "install.sh",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
@@ -11,7 +25,10 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "build:dmg": "npm run tauri:build && mkdir -p src-tauri/target/release/bundle/dmg && rm -rf /tmp/memorydeck_dmg_stage && mkdir -p /tmp/memorydeck_dmg_stage && cp -R src-tauri/target/release/bundle/macos/MemoryDeck.app /tmp/memorydeck_dmg_stage/ && ln -s /Applications /tmp/memorydeck_dmg_stage/Applications && hdiutil create -volname MemoryDeck -srcfolder /tmp/memorydeck_dmg_stage -ov -format UDZO src-tauri/target/release/bundle/dmg/MemoryDeck_0.3.0_aarch64.dmg && rm -rf /tmp/memorydeck_dmg_stage"
+    "build:bins": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin memorydeck-cli --bin memorydeck-mcp",
+    "stage:bins": "cp src-tauri/target/release/memorydeck-cli src-tauri/target/release/memorydeck-mcp src-tauri/target/release/bundle/macos/MemoryDeck.app/Contents/MacOS/",
+    "build:app": "npm run tauri:build && npm run build:bins && npm run stage:bins",
+    "build:dmg": "npm run build:app && ARCH=$(uname -m); [ \"$ARCH\" = \"arm64\" ] && ARCH=aarch64; mkdir -p src-tauri/target/release/bundle/dmg && rm -rf /tmp/memorydeck_dmg_stage && mkdir -p /tmp/memorydeck_dmg_stage && cp -R src-tauri/target/release/bundle/macos/MemoryDeck.app /tmp/memorydeck_dmg_stage/ && ln -s /Applications /tmp/memorydeck_dmg_stage/Applications && hdiutil create -volname MemoryDeck -srcfolder /tmp/memorydeck_dmg_stage -ov -format UDZO \"src-tauri/target/release/bundle/dmg/MemoryDeck_1.0.0_${ARCH}.dmg\" && rm -rf /tmp/memorydeck_dmg_stage"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",

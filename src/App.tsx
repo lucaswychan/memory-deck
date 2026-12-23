@@ -1,18 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
-import type {
-  DashboardSnapshot,
-  McpHealthReport,
-  SyncReport,
-  VaultChangeEvent,
-} from "./types";
+import type { DashboardSnapshot, McpHealthReport, SyncReport } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { TrayPopover } from "./components/TrayPopover";
 import { OverviewView } from "./components/OverviewView";
 import { KnowledgeGraphView } from "./components/KnowledgeGraphView";
 import { RegistryView } from "./components/RegistryView";
 import { SkillsRulesView } from "./components/SkillsRulesView";
-import { ActivityView } from "./components/ActivityView";
 import { SyncGitView } from "./components/SyncGitView";
 import { OnboardingView } from "./components/OnboardingView";
 import { CommandPalette } from "./components/CommandPalette";
@@ -30,7 +24,7 @@ export default function App() {
 }
 
 function DashboardApp() {
-  const [tab, setTab] = useState<NavTab>("overview");
+  const [tab, setTab] = useState<NavTab>("home");
   const [dark, setDark] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return localStorage.getItem("memorydeck-theme") === "dark";
@@ -38,9 +32,7 @@ function DashboardApp() {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [mcpHealth, setMcpHealth] = useState<McpHealthReport | null>(null);
   const [lastSyncReport, setLastSyncReport] = useState<SyncReport | null>(null);
-  const [liveEvents, setLiveEvents] = useState<VaultChangeEvent[]>([]);
   const [syncing, setSyncing] = useState(false);
-  const [checkingMcp, setCheckingMcp] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -54,7 +46,7 @@ function DashboardApp() {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 5000);
+    }, 4500);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -67,23 +59,6 @@ function DashboardApp() {
     }
   }, []);
 
-  const checkMcp = useCallback(async () => {
-    setCheckingMcp(true);
-    try {
-      const rep = await api.checkMcpHealth();
-      setMcpHealth(rep);
-      notify(
-        rep.reachable
-          ? `Search server ready (${rep.tool_count} tools, ${rep.latency_ms} ms)`
-          : rep.message
-      );
-    } catch (e) {
-      notify(`Health check failed: ${String(e)}`);
-    } finally {
-      setCheckingMcp(false);
-    }
-  }, [notify]);
-
   const handleSyncAll = useCallback(
     async (agentId?: string) => {
       setSyncing(true);
@@ -92,7 +67,9 @@ function DashboardApp() {
         setLastSyncReport(rep);
         await refresh();
         notify(
-          `Synced ${rep.synced_agents} agent(s), ${rep.backed_up_files} backup(s), ${rep.errors} errors`
+          rep.errors === 0
+            ? `Synced ${rep.synced_agents} agent(s)`
+            : `Synced with ${rep.errors} error(s)`
         );
       } catch (e) {
         notify(`Sync failed: ${String(e)}`);
@@ -109,7 +86,7 @@ function DashboardApp() {
       const rep = await api.autoDiscoverSyncAll();
       setLastSyncReport(rep);
       await refresh();
-      notify(`Synced ${rep.synced_agents} detected agent(s)`);
+      notify(`All ${rep.synced_agents} detected agents are in sync`);
     } catch (e) {
       notify(`Sync failed: ${String(e)}`);
     } finally {
@@ -138,7 +115,7 @@ function DashboardApp() {
     try {
       const st = await api.reindexHybrid();
       await refresh();
-      notify(`Indexed ${st.total_notes} notes (${st.total_vectors} vectors)`);
+      notify(`Indexed ${st.total_notes} notes`);
     } catch (e) {
       notify(`Index refresh failed: ${String(e)}`);
     }
@@ -159,7 +136,7 @@ function DashboardApp() {
       const rep = await api.bootstrapFreshVault();
       setLastSyncReport(rep);
       await refresh();
-      notify(`Initialized vault and synced ${rep.synced_agents} agent(s)`);
+      notify(`Ready — synced ${rep.synced_agents} agent(s)`);
     } catch (e) {
       notify(`Setup failed: ${String(e)}`);
     }
@@ -182,14 +159,7 @@ function DashboardApp() {
     window.addEventListener("keydown", onKeyDown);
 
     const unsubs: Array<() => void> = [];
-    api
-      .onVaultChanged((ev) => {
-        if (ev && ev.paths) {
-          setLiveEvents((prev) => [ev, ...prev].slice(0, 30));
-        }
-        refresh();
-      })
-      .then((u) => unsubs.push(u));
+    api.onVaultChanged(() => refresh()).then((u) => unsubs.push(u));
     api.onTraySyncComplete(() => refresh()).then((u) => unsubs.push(u));
 
     return () => {
@@ -202,6 +172,8 @@ function DashboardApp() {
     return <OnboardingView snapshot={snapshot} onBootstrap={handleBootstrap} />;
   }
 
+  const isSplitPane = tab === "agents" || tab === "playbooks" || tab === "memory";
+
   return (
     <div
       className="flex h-screen w-screen overflow-hidden"
@@ -211,104 +183,88 @@ function DashboardApp() {
         active={tab}
         onSelect={setTab}
         snapshot={snapshot}
-        syncing={syncing}
-        onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
         onOpenPalette={() => setShowPalette(true)}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
       />
 
-      <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        {/* Clean macOS drag bar + ephemeral action toast */}
-        <header
-          className="h-10 shrink-0 macos-drag border-b px-8 flex items-center justify-end"
-          style={{ borderColor: "var(--hairline)", backgroundColor: "var(--canvas)" }}
-        >
-          {toast && (
-            <div
-              className="macos-no-drag px-3 py-1 rounded-md border text-xs max-w-lg truncate"
-              style={{
-                backgroundColor: "var(--surface)",
-                borderColor: "var(--hairline-strong)",
-                color: "var(--ink)",
-              }}
-            >
-              {toast}
-            </div>
-          )}
-        </header>
+      <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden relative">
+        {/* Invisible macOS window drag strip — zero artificial horizontal border */}
+        <div className="h-7 w-full macos-drag absolute top-0 left-0 z-10 pointer-events-auto" />
 
-        <div className="flex-1 overflow-y-auto px-8 py-7">
-          {loadErr ? (
-            <div
-              className="p-4 rounded-lg text-xs"
-              style={{ backgroundColor: "var(--err-soft)", color: "var(--err)" }}
-            >
-              Could not load vault telemetry: {loadErr}
-            </div>
-          ) : !snapshot ? (
-            <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--ink-3)" }}>
-              Loading…
-            </div>
-          ) : (
-            <div className="max-w-5xl mx-auto pb-12">
-              {tab === "overview" && (
-                <OverviewView
-                  snapshot={snapshot}
-                  mcpHealth={mcpHealth}
-                  onRefresh={refresh}
-                  onSyncAll={handleSyncAll}
-                  onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
-                  onConnectAgent={handleConnectAgent}
-                  onCheckMcp={checkMcp}
-                  onReindex={handleReindex}
-                  onNotify={notify}
-                  checkingMcp={checkingMcp}
-                  syncing={syncing}
-                />
-              )}
-              {tab === "graph" && (
-                <KnowledgeGraphView
-                  snapshot={snapshot}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                />
-              )}
-              {tab === "registry" && (
-                <RegistryView
-                  snapshot={snapshot}
-                  lastSyncReport={lastSyncReport}
-                  syncing={syncing}
-                  onSyncAll={handleSyncAll}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                />
-              )}
-              {tab === "skills" && (
-                <SkillsRulesView
-                  snapshot={snapshot}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                />
-              )}
-              {tab === "activity" && (
-                <ActivityView
-                  snapshot={snapshot}
-                  liveEvents={liveEvents}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                />
-              )}
-              {tab === "sync" && (
-                <SyncGitView
-                  snapshot={snapshot}
-                  onRefresh={refresh}
-                  onNotify={notify}
-                />
-              )}
-            </div>
-          )}
-        </div>
+        {loadErr ? (
+          <div className="p-10 text-xs" style={{ color: "var(--err)" }}>
+            Could not load MemoryDeck: {loadErr}
+          </div>
+        ) : !snapshot ? (
+          <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--ink-3)" }}>
+            Loading…
+          </div>
+        ) : isSplitPane ? (
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {tab === "agents" && (
+              <RegistryView
+                snapshot={snapshot}
+                lastSyncReport={lastSyncReport}
+                syncing={syncing}
+                onSyncAll={handleSyncAll}
+                onRefresh={refresh}
+                onNotify={notify}
+              />
+            )}
+            {tab === "playbooks" && (
+              <SkillsRulesView
+                snapshot={snapshot}
+                onRefresh={refresh}
+                onNotify={notify}
+              />
+            )}
+            {tab === "memory" && (
+              <KnowledgeGraphView
+                snapshot={snapshot}
+                onRefresh={refresh}
+                onNotify={notify}
+              />
+            )}
+          </div>
+        ) : (
+          <div className="flex-1 overflow-y-auto">
+            {tab === "home" && (
+              <OverviewView
+                snapshot={snapshot}
+                mcpHealth={mcpHealth}
+                onRefresh={refresh}
+                onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
+                onConnectAgent={handleConnectAgent}
+                onReindex={handleReindex}
+                onNotify={notify}
+                syncing={syncing}
+              />
+            )}
+            {tab === "sync" && (
+              <SyncGitView
+                snapshot={snapshot}
+                onRefresh={refresh}
+                onNotify={notify}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Quiet floating bottom-right status pill */}
+        {toast && (
+          <div
+            className="fixed bottom-5 right-6 z-40 px-3.5 py-2 rounded-full border text-xs font-medium"
+            style={{
+              backgroundColor: "var(--surface)",
+              borderColor: "var(--hairline-strong)",
+              color: "var(--ink)",
+              boxShadow: "var(--shadow-popover)",
+            }}
+          >
+            {toast}
+          </div>
+        )}
       </main>
 
       {showPalette && snapshot && (
@@ -316,10 +272,8 @@ function DashboardApp() {
           snapshot={snapshot}
           onClose={() => setShowPalette(false)}
           onNavigate={setTab}
-          onSyncAll={() => handleSyncAll()}
           onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
           onConnectAgent={handleConnectAgent}
-          onCheckMcp={checkMcp}
           onSnapshotGit={handleSnapshotGit}
           onReindex={handleReindex}
         />

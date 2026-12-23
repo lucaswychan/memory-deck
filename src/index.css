@@ -2,46 +2,60 @@
 
 :root {
   color-scheme: light;
-  --canvas: #f7f8fa;
-  --sidebar: #eceef2;
+  --canvas: #fbfbfa;
+  --sidebar: #f2f2ef;
   --surface: #ffffff;
-  --surface-subtle: #f1f3f6;
-  --ink: #111827;
-  --ink-2: #4b5563;
-  --ink-3: #76808f;
-  --accent: #0055ff;
-  --accent-hover: #0044cc;
-  --accent-soft: rgba(0, 85, 255, 0.08);
-  --hairline: #dfe3ea;
-  --hairline-strong: #c8d0dc;
-  --ok: #15803d;
-  --ok-soft: rgba(21, 128, 61, 0.09);
-  --warn: #b45309;
-  --warn-soft: rgba(180, 83, 9, 0.1);
-  --err: #b91c1c;
-  --err-soft: rgba(185, 28, 28, 0.09);
+  --surface-subtle: rgba(0, 0, 0, 0.028);
+  --row-hover: rgba(0, 0, 0, 0.036);
+  --row-selected: rgba(37, 78, 219, 0.075);
+
+  --ink: #171716;
+  --ink-2: #575753;
+  --ink-3: #8c8c87;
+
+  --accent: #254edb;
+  --accent-hover: #1d3fb8;
+  --accent-soft: rgba(37, 78, 219, 0.085);
+
+  --hairline: rgba(0, 0, 0, 0.065);
+  --hairline-strong: rgba(0, 0, 0, 0.125);
+  --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.13), 0 1px 3px rgba(0, 0, 0, 0.06);
+
+  --ok: #16794c;
+  --ok-soft: rgba(22, 121, 76, 0.09);
+  --warn: #a15c07;
+  --warn-soft: rgba(161, 92, 7, 0.1);
+  --err: #be2424;
+  --err-soft: rgba(190, 36, 36, 0.09);
 }
 
 html.dark {
   color-scheme: dark;
-  --canvas: #16181c;
-  --sidebar: #1c1f24;
-  --surface: #21252b;
-  --surface-subtle: #1a1d22;
-  --ink: #f2f4f7;
-  --ink-2: #a3acb9;
-  --ink-3: #737d8c;
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --hairline: #2c313a;
-  --hairline-strong: #3d4452;
-  --ok: #34d399;
-  --ok-soft: rgba(52, 211, 153, 0.12);
-  --warn: #f59e0b;
-  --warn-soft: rgba(245, 158, 11, 0.12);
-  --err: #f87171;
-  --err-soft: rgba(248, 113, 113, 0.12);
+  --canvas: #141413;
+  --sidebar: #1a1a19;
+  --surface: #20201e;
+  --surface-subtle: rgba(255, 255, 255, 0.036);
+  --row-hover: rgba(255, 255, 255, 0.048);
+  --row-selected: rgba(91, 130, 255, 0.14);
+
+  --ink: #ededeb;
+  --ink-2: #a1a19c;
+  --ink-3: #6e6e69;
+
+  --accent: #5b82ff;
+  --accent-hover: #7395ff;
+  --accent-soft: rgba(91, 130, 255, 0.14);
+
+  --hairline: rgba(255, 255, 255, 0.07);
+  --hairline-strong: rgba(255, 255, 255, 0.14);
+  --shadow-popover: 0 16px 40px -8px rgba(0, 0, 0, 0.55);
+
+  --ok: #34c77b;
+  --ok-soft: rgba(52, 199, 123, 0.13);
+  --warn: #f0a429;
+  --warn-soft: rgba(240, 164, 41, 0.13);
+  --err: #f26464;
+  --err-soft: rgba(242, 100, 100, 0.13);
 }
 
 @layer base {
@@ -58,14 +72,14 @@ html.dark {
     color: var(--ink);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
     font-size: 13px;
-    line-height: 1.5;
+    line-height: 1.48;
     -webkit-font-smoothing: antialiased;
     user-select: none;
   }
 
   h1, h2, h3 {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.022em;
   }
 
   pre, code, textarea, input, select {
@@ -95,6 +109,70 @@ html.dark {
 
 .macos-no-drag {
   -webkit-app-region: no-drag;
+}
+
+.row-interactive {
+  transition: background-color 110ms ease;
+}
+.row-interactive:hover {
+  background-color: var(--row-hover);
+}
+.row-interactive[data-selected="true"] {
+  background-color: var(--row-selected);
+}
+
+.btn-primary {
+  background-color: var(--accent);
+  color: #ffffff;
+  transition: background-color 110ms ease, opacity 110ms ease;
+}
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.btn-subtle {
+  background-color: var(--surface-subtle);
+  color: var(--ink);
+  transition: background-color 110ms ease;
+}
+.btn-subtle:hover:not(:disabled) {
+  background-color: var(--row-hover);
+}
+
+.btn-ghost {
+  background-color: transparent;
+  color: var(--ink-2);
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.btn-ghost:hover:not(:disabled) {
+  background-color: var(--row-hover);
+  color: var(--ink);
+}
+
+.switch-track {
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  padding: 2px;
+  transition: background-color 140ms ease;
+  background-color: var(--hairline-strong);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+.switch-track[data-checked="true"] {
+  background-color: var(--accent);
+}
+.switch-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  transition: transform 140ms ease;
+}
+.switch-track[data-checked="true"] .switch-thumb {
+  transform: translateX(13px);
 }
 
 @media (prefers-reduced-motion: reduce) {

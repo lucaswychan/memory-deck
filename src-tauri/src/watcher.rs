@@ -7,6 +7,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
+use crate::adapter::sync_agents;
+use crate::config::{expand_path, load_config};
+use crate::manifest::load_manifest;
+use crate::mcp::index_vault_hybrid_if_changed;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct VaultChangeEvent {
     pub kind: String,
@@ -14,6 +19,10 @@ pub struct VaultChangeEvent {
     pub timestamp: String,
 }
 
+/// Real-time background vault watcher with silent zero-click drift healing:
+/// - Incrementally updates local SQLite FTS5 + Ollama vector index whenever a note changes.
+/// - Auto-recompiles Hermes compact files or re-links new skills when MEMORY.md, USER.md, or 03_skills/ changes.
+/// - Emits debounced live UI events so Dashboard & Menu Bar stay fresh with zero polling.
 pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
     thread::spawn(move || {
         let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
@@ -27,16 +36,47 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
             Err(_) => return,
         };
 
-        if watcher.watch(&vault_path, RecursiveMode::Recursive).is_err() {
-            return;
+        if vault_path.is_dir() {
+            let _ = watcher.watch(&vault_path, RecursiveMode::Recursive);
         }
 
         let mut last_emit = Instant::now() - Duration::from_secs(10);
         let mut pending_paths: Vec<String> = Vec::new();
         let mut last_kind = String::from("modify");
 
+        let handle_batch = |app: &AppHandle, vault: &PathBuf, kind: String, paths: Vec<String>| {
+            // Silent background maintenance: keep local index fresh & heal skill/memory drift
+            if let Ok(manifest) = load_manifest(vault) {
+                let idx = expand_path(&manifest.mcp_server.index_dir, Some(vault));
+                let _ = index_vault_hybrid_if_changed(
+                    vault,
+                    &idx,
+                    Some(&manifest.mcp_server.ollama_url),
+                    Some(&manifest.mcp_server.embedding_model),
+                );
+                let needs_sync = paths.iter().any(|p| {
+                    p == "MEMORY.md"
+                        || p == "USER.md"
+                        || p.starts_with("03_skills/")
+                        || p == "registry/agents.manifest.yaml"
+                });
+                if needs_sync {
+                    let cfg = load_config();
+                    let repo = PathBuf::from(&cfg.repo_path);
+                    let _ = sync_agents(vault, Some(&repo), &manifest, None);
+                }
+            }
+
+            let payload = VaultChangeEvent {
+                kind,
+                paths,
+                timestamp: Local::now().to_rfc3339(),
+            };
+            let _ = app.emit("vault-changed", payload);
+        };
+
         loop {
-            match rx.recv_timeout(Duration::from_millis(450)) {
+            match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(Ok(event)) => {
                     for p in &event.paths {
                         let s = p.to_string_lossy();
@@ -55,25 +95,17 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                         }
                     }
                     last_kind = format!("{:?}", event.kind);
-                    if !pending_paths.is_empty() && last_emit.elapsed() >= Duration::from_millis(650) {
-                        let payload = VaultChangeEvent {
-                            kind: last_kind.clone(),
-                            paths: std::mem::take(&mut pending_paths),
-                            timestamp: Local::now().to_rfc3339(),
-                        };
-                        let _ = app.emit("vault-changed", payload);
+                    if !pending_paths.is_empty() && last_emit.elapsed() >= Duration::from_millis(800) {
+                        let batch = std::mem::take(&mut pending_paths);
+                        handle_batch(&app, &vault_path, last_kind.clone(), batch);
                         last_emit = Instant::now();
                     }
                 }
                 Ok(Err(_)) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if !pending_paths.is_empty() {
-                        let payload = VaultChangeEvent {
-                            kind: last_kind.clone(),
-                            paths: std::mem::take(&mut pending_paths),
-                            timestamp: Local::now().to_rfc3339(),
-                        };
-                        let _ = app.emit("vault-changed", payload);
+                        let batch = std::mem::take(&mut pending_paths);
+                        handle_batch(&app, &vault_path, last_kind.clone(), batch);
                         last_emit = Instant::now();
                     }
                 }

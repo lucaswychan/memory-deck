@@ -413,8 +413,36 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
             },
         },
         AgentAdapter {
+            id: "gemini-cli".to_string(),
+            display_name: "Gemini CLI".to_string(),
+            icon: "sparkles".to_string(),
+            enabled: false,
+            detect_paths: vec!["~/.gemini/settings.json".to_string()],
+            detect_cli: Some("gemini".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.gemini/GEMINI.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.gemini/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.gemini/settings.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
             id: "windsurf".to_string(),
-            display_name: "Windsurf IDE".to_string(),
+            display_name: "Windsurf".to_string(),
             icon: "sparkles".to_string(),
             enabled: false,
             detect_paths: vec![
@@ -439,6 +467,54 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
                     config_path: "~/.codeium/windsurf/mcp_config.json".to_string(),
                     format: "json".to_string(),
                     root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "zed".to_string(),
+            display_name: "Zed".to_string(),
+            icon: "layers".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "~/.config/zed".to_string(),
+                "/Applications/Zed.app".to_string(),
+            ],
+            detect_cli: Some("zed".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.config/zed/AGENTS.md".to_string()],
+            },
+            skills_mapping: SkillsMapping::default(),
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.config/zed/settings.json".to_string(),
+                    format: "jsonc".to_string(),
+                    root_key: "context_servers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "vscode-copilot".to_string(),
+            display_name: "VS Code Copilot".to_string(),
+            icon: "code".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "/Applications/Visual Studio Code.app".to_string(),
+                "~/Library/Application Support/Code".to_string(),
+            ],
+            detect_cli: Some("code".to_string()),
+            rules_mapping: RulesMapping::default(),
+            skills_mapping: SkillsMapping::default(),
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/Library/Application Support/Code/User/mcp.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "servers".to_string(),
                     entry_style: "standard".to_string(),
                 }],
             },

@@ -3,10 +3,10 @@ use memorydeck_lib::{
     adapter::{auto_discover_and_sync_all, evaluate_all_agents, sync_agents},
     backup::list_backups,
     config::{expand_path, load_config},
-    manifest::load_manifest,
+    manifest::{load_manifest, manifest_path},
     mcp::{index_vault_hybrid, live_mcp_search, probe_mcp_health},
     sync_git::{export_bootstrap_secondary_script, run_git_snapshot},
-    vault::compute_budget_metrics,
+    vault::{bootstrap_fresh_vault, compute_budget_metrics},
 };
 use std::env;
 use std::path::PathBuf;
@@ -18,18 +18,67 @@ fn main() -> Result<()> {
     let cfg = load_config();
     let vault = PathBuf::from(&cfg.vault_path);
     let repo = PathBuf::from(&cfg.repo_path);
+
+    // Handle zero-config first-run `init` BEFORE loading manifest!
+    if cmd == "init" {
+        let quiet = args.iter().any(|a| a == "--quiet" || a == "-q");
+        let auto_sync = args.iter().any(|a| a == "--auto-sync");
+        let created = bootstrap_fresh_vault(&vault, &cfg.hostname)?;
+        if !quiet {
+            if created {
+                println!("Initialized MemoryDeck vault at {}", vault.display());
+            } else {
+                println!("MemoryDeck vault already exists at {}", vault.display());
+            }
+        }
+        if auto_sync {
+            let rep = auto_discover_and_sync_all(&vault, Some(&repo))?;
+            if !quiet {
+                println!(
+                    "Wired {} detected agent(s) ({} backups, {} errors)",
+                    rep.synced_agents, rep.backed_up_files, rep.errors
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    if cmd == "auto-sync" {
+        if !manifest_path(&vault).is_file() {
+            let _ = bootstrap_fresh_vault(&vault, &cfg.hostname)?;
+        }
+        let report = auto_discover_and_sync_all(&vault, Some(&repo))?;
+        println!(
+            "Auto-discovered & synced {} agent(s) | backups: {} | errors: {}",
+            report.synced_agents, report.backed_up_files, report.errors
+        );
+        if report.errors > 0 {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if !manifest_path(&vault).is_file() {
+        eprintln!(
+            "No MemoryDeck vault found at {}. Run `memorydeck init --auto-sync` to set up in 5 seconds.",
+            vault.display()
+        );
+        std::process::exit(1);
+    }
+
     let manifest = load_manifest(&vault)?;
 
     match cmd {
         "status" => {
             let cards = evaluate_all_agents(&vault, Some(&repo), &manifest);
             let budgets = compute_budget_metrics(&vault, &manifest);
-            println!("MemoryDeck Status — {} ({:?})", cfg.hostname, cfg.machine_role);
-            println!("Vault: {} | MCP Engine: {}", vault.display(), manifest.mcp_server.engine);
+            println!("MemoryDeck — {} ({:?})", cfg.hostname, cfg.machine_role);
+            println!("Vault: {} | MCP: {}", vault.display(), manifest.mcp_server.engine);
             println!(
-                "Budgets: AGENTS.md {} lines (~{} tok) | Hermes MEMORY {}/{} | Hermes USER {}/{}",
-                budgets.agents_md_lines,
+                "Context: {} tok/turn (AGENTS {}t + MCP {}t) | Hermes MEMORY {}/{} | USER {}/{}",
+                budgets.total_per_turn_tokens_est,
                 budgets.agents_md_tokens_est,
+                budgets.mcp_schema_tokens_est,
                 budgets.hermes_memory_chars,
                 budgets.hermes_memory_limit,
                 budgets.hermes_user_chars,
@@ -74,16 +123,6 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        "auto-sync" => {
-            let report = auto_discover_and_sync_all(&vault, Some(&repo))?;
-            println!(
-                "Auto-discovered & synced {} agent(s) | backups: {} | errors: {}",
-                report.synced_agents, report.backed_up_files, report.errors
-            );
-            if report.errors > 0 {
-                std::process::exit(1);
-            }
-        }
         "reindex" => {
             let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
             let stats = index_vault_hybrid(
@@ -104,7 +143,7 @@ fn main() -> Result<()> {
         "search" => {
             let query = args[1..].join(" ");
             if query.trim().is_empty() {
-                anyhow::bail!("Usage: memorydeck-cli search <query>");
+                anyhow::bail!("Usage: memorydeck search <query>");
             }
             let res = live_mcp_search(&vault, Some(&repo), &manifest.mcp_server, &query)?;
             println!("{}", serde_json::to_string_pretty(&res)?);
@@ -141,7 +180,7 @@ fn main() -> Result<()> {
         }
         other => {
             eprintln!(
-                "Unknown command '{other}'. Valid commands: status | sync [agent_id] | auto-sync | reindex | health-check | search <query> | snapshot | export-bootstrap | backups"
+                "Unknown command '{other}'. Valid: init [--auto-sync] | status | sync [agent_id] | auto-sync | reindex | health-check | search <query> | snapshot | export-bootstrap | backups"
             );
             std::process::exit(2);
         }

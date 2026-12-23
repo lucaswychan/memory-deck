@@ -1,0 +1,897 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MemoryDeck — One local memory folder for every AI coding agent</title>
+    <meta
+      name="description"
+      content="Local-first macOS app and native Rust MCP server that keeps your Markdown memory, global rules, and skills in sync across Claude Code, Codex, Antigravity, Gemini CLI, Hermes, Cursor, Pi, Zed, and the Gemini web app."
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --canvas: #fbfbfa;
+        --sidebar: #f2f2ef;
+        --surface: #ffffff;
+        --surface-subtle: rgba(0, 0, 0, 0.03);
+        --ink: #171716;
+        --ink-2: #575753;
+        --ink-3: #8c8c87;
+        --accent: #254edb;
+        --accent-hover: #1d3fb8;
+        --accent-soft: rgba(37, 78, 219, 0.085);
+        --hairline: rgba(0, 0, 0, 0.08);
+        --hairline-strong: rgba(0, 0, 0, 0.14);
+        --ok: #16794c;
+        --shadow: 0 22px 54px -20px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.05);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --canvas: #141413;
+          --sidebar: #1a1a19;
+          --surface: #1f1f1d;
+          --surface-subtle: rgba(255, 255, 255, 0.04);
+          --ink: #ededeb;
+          --ink-2: #a1a19c;
+          --ink-3: #6e6e69;
+          --accent: #5b82ff;
+          --accent-hover: #7395ff;
+          --accent-soft: rgba(91, 130, 255, 0.14);
+          --hairline: rgba(255, 255, 255, 0.08);
+          --hairline-strong: rgba(255, 255, 255, 0.15);
+          --ok: #34c77b;
+          --shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        background: var(--canvas);
+        color: var(--ink);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+        font-size: 15px;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      h1, h2, h3, h4 {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+        letter-spacing: -0.025em;
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      code, pre, .mono {
+        font-family: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+      }
+
+      .tabular {
+        font-variant-numeric: tabular-nums;
+      }
+
+      .wrap {
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* Navigation */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background: color-mix(in srgb, var(--canvas) 88%, transparent);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--hairline);
+      }
+
+      .nav {
+        height: 58px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        font-weight: 600;
+        font-size: 14px;
+        letter-spacing: -0.015em;
+      }
+
+      .brand-mark {
+        width: 18px;
+        height: 18px;
+        border-radius: 5px;
+        background: var(--ink);
+        color: var(--canvas);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 10px;
+        font-weight: 700;
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        font-size: 13.5px;
+        color: var(--ink-2);
+      }
+
+      .nav-links a:hover {
+        color: var(--ink);
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 34px;
+        padding: 0 14px;
+        border-radius: 7px;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        border: 1px solid transparent;
+        transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: #ffffff;
+      }
+      .btn-primary:hover {
+        background: var(--accent-hover);
+      }
+
+      .btn-subtle {
+        background: var(--surface);
+        color: var(--ink);
+        border-color: var(--hairline-strong);
+      }
+      .btn-subtle:hover {
+        background: var(--surface-subtle);
+      }
+
+      /* Hero */
+      .hero {
+        padding: 76px 0 56px;
+      }
+
+      .hero h1 {
+        font-size: clamp(32px, 4.8vw, 48px);
+        line-height: 1.09;
+        max-width: 720px;
+        margin-bottom: 18px;
+      }
+
+      .hero-sub {
+        font-size: 17px;
+        line-height: 1.55;
+        color: var(--ink-2);
+        max-width: 640px;
+        margin: 0 0 32px;
+      }
+
+      /* Installer box */
+      .install-box {
+        max-width: 720px;
+        background: var(--surface);
+        border: 1px solid var(--hairline-strong);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+
+      .install-tabs {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--hairline);
+        background: var(--sidebar);
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .tab-group {
+        display: inline-flex;
+        gap: 4px;
+      }
+
+      .tab-btn {
+        border: none;
+        background: transparent;
+        color: var(--ink-2);
+        font-size: 12.5px;
+        font-weight: 500;
+        padding: 5px 10px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+
+      .tab-btn[aria-selected="true"] {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      }
+
+      .install-body {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 16px;
+      }
+
+      .install-cmd {
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: var(--ink);
+        overflow-x: auto;
+        white-space: nowrap;
+        flex: 1;
+      }
+
+      .copy-btn {
+        height: 28px;
+        padding: 0 10px;
+        font-size: 12px;
+        font-weight: 500;
+        border-radius: 6px;
+        border: 1px solid var(--hairline-strong);
+        background: var(--canvas);
+        color: var(--ink);
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .copy-btn:hover {
+        background: var(--surface-subtle);
+      }
+
+      .meta-note {
+        margin-top: 12px;
+        font-size: 12.5px;
+        color: var(--ink-3);
+      }
+
+      /* Product frame mockup */
+      .window-frame {
+        margin-top: 44px;
+        background: var(--canvas);
+        border: 1px solid var(--hairline-strong);
+        border-radius: 12px;
+        box-shadow: var(--shadow);
+        overflow: hidden;
+        display: grid;
+        grid-template-columns: 186px 1fr;
+        min-height: 360px;
+      }
+
+      .win-sidebar {
+        background: var(--sidebar);
+        border-right: 1px solid var(--hairline);
+        padding: 14px 10px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+
+      .traffic {
+        display: flex;
+        gap: 6px;
+        padding: 2px 8px 16px;
+      }
+      .traffic span {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--hairline-strong);
+      }
+
+      .win-nav {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .win-nav li {
+        font-size: 12.5px;
+        padding: 6px 10px;
+        border-radius: 6px;
+        color: var(--ink-2);
+        display: flex;
+        justify-content: space-between;
+      }
+
+      .win-nav li.active {
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 500;
+      }
+
+      .win-main {
+        padding: 28px 32px;
+      }
+
+      .win-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        padding-bottom: 18px;
+        border-bottom: 1px solid var(--hairline);
+      }
+
+      .win-head h3 {
+        font-size: 19px;
+      }
+
+      .win-list {
+        margin-top: 8px;
+      }
+
+      .win-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 4px;
+        border-bottom: 1px solid var(--hairline);
+        font-size: 13px;
+      }
+
+      .win-row:last-child {
+        border-bottom: none;
+      }
+
+      .dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--ok);
+        margin-right: 9px;
+      }
+
+      .win-dim {
+        color: var(--ink-3);
+        font-size: 12px;
+      }
+
+      /* Sections */
+      section {
+        padding: 68px 0;
+        border-top: 1px solid var(--hairline);
+      }
+
+      .sec-title {
+        font-size: 24px;
+        margin-bottom: 8px;
+      }
+
+      .sec-lead {
+        color: var(--ink-2);
+        max-width: 620px;
+        margin: 0 0 36px;
+      }
+
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 28px;
+      }
+
+      .pillar h3 {
+        font-size: 15.5px;
+        margin-bottom: 8px;
+      }
+
+      .pillar p {
+        margin: 0;
+        color: var(--ink-2);
+        font-size: 14px;
+      }
+
+      /* Table */
+      .bench-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13.5px;
+      }
+
+      .bench-table th,
+      .bench-table td {
+        text-align: left;
+        padding: 12px 10px;
+        border-bottom: 1px solid var(--hairline);
+      }
+
+      .bench-table th {
+        color: var(--ink-3);
+        font-weight: 500;
+        font-size: 12.5px;
+      }
+
+      .bench-table td.num,
+      .bench-table th.num {
+        text-align: right;
+      }
+
+      .gain {
+        color: var(--ok);
+        font-weight: 600;
+      }
+
+      /* Agents roster */
+      .agent-list {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px 20px;
+        font-size: 13.5px;
+        padding: 20px 0 32px;
+      }
+
+      .agent-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--ink);
+      }
+
+      .callout {
+        background: var(--surface);
+        border: 1px solid var(--hairline-strong);
+        border-radius: 10px;
+        padding: 22px 24px;
+      }
+
+      .callout pre {
+        margin: 12px 0 0;
+        padding: 12px 14px;
+        border-radius: 7px;
+        background: var(--sidebar);
+        border: 1px solid var(--hairline);
+        font-size: 12.5px;
+        overflow-x: auto;
+      }
+
+      /* Pricing */
+      .pricing-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+      }
+
+      .tier {
+        background: var(--surface);
+        border: 1px solid var(--hairline-strong);
+        border-radius: 10px;
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+
+      .tier.featured {
+        border-color: var(--accent);
+      }
+
+      .tier-name {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      .tier-price {
+        font-size: 28px;
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        margin: 8px 0 4px;
+      }
+
+      .tier-price span {
+        font-size: 13px;
+        font-weight: 400;
+        color: var(--ink-3);
+      }
+
+      .tier-desc {
+        font-size: 13.5px;
+        color: var(--ink-2);
+        margin: 0 0 18px;
+      }
+
+      .tier ul {
+        list-style: none;
+        padding: 0;
+        margin: 0 0 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--ink-2);
+      }
+
+      .tier li::before {
+        content: "— ";
+        color: var(--ink-3);
+      }
+
+      footer {
+        border-top: 1px solid var(--hairline);
+        padding: 32px 0 48px;
+        font-size: 13px;
+        color: var(--ink-3);
+      }
+
+      .foot-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+
+      @media (max-width: 780px) {
+        .grid-3,
+        .pricing-grid {
+          grid-template-columns: 1fr;
+        }
+        .agent-list {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .window-frame {
+          grid-template-columns: 1fr;
+        }
+        .win-sidebar {
+          display: none;
+        }
+        .nav-links a:not(.keep) {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav">
+        <a href="#" class="brand">
+          <span class="brand-mark">M</span>
+          <span>MemoryDeck</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#how">How it works</a>
+          <a href="#benchmarks">Benchmarks</a>
+          <a href="#gemini">Gemini App</a>
+          <a href="#pricing">Pricing</a>
+          <a href="https://github.com/lucaswychan/memory-deck" class="keep">GitHub</a>
+          <a href="#install" class="btn btn-primary">Install</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <div class="wrap hero" id="install">
+        <h1>One memory folder for every AI coding agent.</h1>
+        <p class="hero-sub">
+          MemoryDeck keeps your rules, playbooks, and project decisions in plain local Markdown —
+          wired automatically into Claude Code, Codex, Antigravity, Gemini CLI, Hermes, Cursor, Pi,
+          Zed, and the Gemini web app.
+        </p>
+
+        <div class="install-box">
+          <div class="install-tabs">
+            <div class="tab-group" role="tablist">
+              <button class="tab-btn" role="tab" aria-selected="true" data-tab="brew">Homebrew</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="curl">curl</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="npx">npx</button>
+            </div>
+            <span class="win-dim mono" id="install-note">macOS 12+ · Apple Silicon</span>
+          </div>
+          <div class="install-body">
+            <code class="install-cmd mono" id="install-cmd">brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck && brew install --cask memorydeck</code>
+            <button class="copy-btn" id="copy-btn" type="button">Copy</button>
+          </div>
+        </div>
+        <p class="meta-note">
+          MIT open-core · Zero telemetry · Never mutates your Markdown · Opens directly in Obsidian whenever you want.
+        </p>
+
+        <div class="window-frame" aria-label="MemoryDeck macOS application preview">
+          <aside class="win-sidebar">
+            <div>
+              <div class="traffic"><span></span><span></span><span></span></div>
+              <ul class="win-nav">
+                <li class="active"><span>Home</span><span class="tabular">4</span></li>
+                <li><span>Agents</span><span class="tabular">12</span></li>
+                <li><span>Playbooks</span><span class="tabular">6</span></li>
+                <li><span>Memory</span><span class="tabular">24</span></li>
+                <li><span>Sync</span></li>
+              </ul>
+            </div>
+            <div class="win-dim" style="padding: 8px 10px;">~/agent_vault</div>
+          </aside>
+          <div class="win-main">
+            <div class="win-head">
+              <div>
+                <h3>4 agents in sync</h3>
+                <div class="win-dim">Silent background watcher &amp; local hybrid search active</div>
+              </div>
+              <span class="win-dim mono tabular">769 tok / turn</span>
+            </div>
+            <div class="win-list">
+              <div class="win-row">
+                <span><span class="dot"></span>Claude Code</span>
+                <span class="win-dim mono">~/.claude.json · CLAUDE.md</span>
+              </div>
+              <div class="win-row">
+                <span><span class="dot"></span>OpenAI Codex</span>
+                <span class="win-dim mono">~/.codex/config.toml · AGENTS.md</span>
+              </div>
+              <div class="win-row">
+                <span><span class="dot"></span>Google Antigravity</span>
+                <span class="win-dim mono">~/.gemini/config/mcp_config.json</span>
+              </div>
+              <div class="win-row">
+                <span><span class="dot"></span>Nous Hermes Agent</span>
+                <span class="win-dim mono">~/.hermes/config.yaml · 1,507 / 2,200 chars</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <section id="how">
+        <div class="wrap">
+          <h2 class="sec-title">Quiet infrastructure, zero copy-paste.</h2>
+          <p class="sec-lead">
+            Every coding agent invents its own config format and folder path. MemoryDeck turns that drift into one calm, versioned Markdown folder.
+          </p>
+          <div class="grid-3">
+            <div class="pillar">
+              <h3>Install an agent, it already knows you</h3>
+              <p>
+                Add Cursor, Gemini CLI, Pi, or Zed tomorrow. MemoryDeck detects it automatically, snapshots your dotfiles before touching them, and merges TOML, YAML, or JSON cleanly.
+              </p>
+            </div>
+            <div class="pillar">
+              <h3>72% smaller context footprint</h3>
+              <p>
+                Four multiplexed Rust MCP tools replace bloated 16-tool servers. Hybrid SQLite FTS5 + local Ollama vector search runs on your Mac in 41 ms without touching the cloud.
+              </p>
+            </div>
+            <div class="pillar">
+              <h3>Built for multi-Mac workflows</h3>
+              <p>
+                Sync Markdown peer-to-peer with Syncthing while keeping SQLite indexes local per Mac and Git history owned cleanly by your primary machine.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="benchmarks">
+        <div class="wrap">
+          <h2 class="sec-title">Measured token &amp; latency overhead</h2>
+          <p class="sec-lead">
+            Benchmarked locally on Apple Silicon against a standard Python 16-tool Markdown MCP server on the same vault.
+          </p>
+          <table class="bench-table tabular">
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th class="num">Typical 16-tool MCP</th>
+                <th class="num">MemoryDeck v1.0</th>
+                <th class="num">Improvement</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>MCP tool schema tax per turn</td>
+                <td class="num">~2,150 tok</td>
+                <td class="num"><strong>476 tok</strong></td>
+                <td class="num gain">−78%</td>
+              </tr>
+              <tr>
+                <td>Global rules (<code>AGENTS.md</code>) per turn</td>
+                <td class="num">~610 tok</td>
+                <td class="num"><strong>293 tok</strong></td>
+                <td class="num gain">−52%</td>
+              </tr>
+              <tr>
+                <td>Search payload (top 5 notes)</td>
+                <td class="num">862 tok</td>
+                <td class="num"><strong>271 tok</strong></td>
+                <td class="num gain">−69%</td>
+              </tr>
+              <tr>
+                <td>Warm hybrid search (FTS5 + Ollama RRF)</td>
+                <td class="num">1,839 ms</td>
+                <td class="num"><strong>41 ms</strong></td>
+                <td class="num gain">44× faster</td>
+              </tr>
+              <tr>
+                <td>Cold MCP startup &amp; handshake</td>
+                <td class="num">8,283 ms</td>
+                <td class="num"><strong>91 ms</strong></td>
+                <td class="num gain">91× faster</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="gemini">
+        <div class="wrap">
+          <h2 class="sec-title">12 built-in agents — plus the Gemini web &amp; mobile app</h2>
+          <p class="sec-lead">
+            Declarative YAML adapters cover every major desktop and CLI agent out of the box, and you can add any custom agent in seconds.
+          </p>
+          <div class="agent-list">
+            <div class="agent-item"><span class="dot"></span>Claude Code</div>
+            <div class="agent-item"><span class="dot"></span>Claude Desktop</div>
+            <div class="agent-item"><span class="dot"></span>OpenAI Codex</div>
+            <div class="agent-item"><span class="dot"></span>Google Antigravity</div>
+            <div class="agent-item"><span class="dot"></span>Gemini CLI</div>
+            <div class="agent-item"><span class="dot"></span>Gemini Web &amp; Mobile</div>
+            <div class="agent-item"><span class="dot"></span>Nous Hermes</div>
+            <div class="agent-item"><span class="dot"></span>Cursor</div>
+            <div class="agent-item"><span class="dot"></span>Pi Coding Agent</div>
+            <div class="agent-item"><span class="dot"></span>OpenCode</div>
+            <div class="agent-item"><span class="dot"></span>Zed Editor</div>
+            <div class="agent-item"><span class="dot"></span>VS Code Copilot</div>
+          </div>
+
+          <div class="callout">
+            <h3 style="font-size: 16px; margin-bottom: 6px;">Connect directly to gemini.google.com</h3>
+            <p style="margin: 0; font-size: 14px; color: var(--ink-2);">
+              Consumer Gemini web and mobile apps connect to custom MCP servers over Streamable HTTP.
+              Start MemoryDeck's built-in HTTP server with a Bearer token, expose it over Tailscale Funnel or Cloudflare Tunnel, and paste the <code>/mcp</code> URL under
+              <strong>Settings → Connected Apps → Custom apps</strong>.
+            </p>
+            <pre><code>memorydeck-mcp --http --port 7842 --token "your-long-secret"
+tailscale funnel 7842   # exposes https://&lt;your-mac&gt;.ts.net/mcp</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="pricing">
+        <div class="wrap">
+          <h2 class="sec-title">Simple open-core pricing</h2>
+          <p class="sec-lead">
+            The complete local macOS app and Rust MCP server are free and MIT-licensed forever. Pay only if you want zero-config encrypted sync or team governance.
+          </p>
+          <div class="pricing-grid">
+            <div class="tier">
+              <div>
+                <div class="tier-name">Core</div>
+                <div class="tier-price">$0 <span>forever · MIT</span></div>
+                <p class="tier-desc">Everything individual engineers need for local multi-agent memory.</p>
+                <ul>
+                  <li>macOS Dashboard &amp; Menu Bar app</li>
+                  <li>Native Rust Hybrid MCP (stdio &amp; HTTP)</li>
+                  <li>All 12+ agent adapters &amp; custom YAML</li>
+                  <li>Syncthing &amp; Git Historian multi-Mac workflow</li>
+                  <li>1-click dotfile backups &amp; restore</li>
+                </ul>
+              </div>
+              <a href="#install" class="btn btn-subtle">Install free</a>
+            </div>
+
+            <div class="tier featured">
+              <div>
+                <div class="tier-name">Pro</div>
+                <div class="tier-price">$29 <span>one-time license</span></div>
+                <p class="tier-desc">Zero-setup multi-Mac convenience for busy solo builders.</p>
+                <ul>
+                  <li>Everything in Core</li>
+                  <li>Apple-notarized builds &amp; silent auto-updates</li>
+                  <li>End-to-end encrypted iCloud / S3 Mac sync</li>
+                  <li>Encrypted off-device vault snapshots</li>
+                  <li>Priority support for new agent releases</li>
+                </ul>
+              </div>
+              <a href="https://github.com/lucaswychan/memory-deck/issues/new?title=MemoryDeck+Pro+Early+Access" class="btn btn-primary">Request early access</a>
+            </div>
+
+            <div class="tier">
+              <div>
+                <div class="tier-name">Teams</div>
+                <div class="tier-price">$12 <span>/ seat / month</span></div>
+                <p class="tier-desc">Shared architectural memory and approved skills across engineering teams.</p>
+                <ul>
+                  <li>Everything in Pro</li>
+                  <li>Shared team memory vaults &amp; playbooks</li>
+                  <li>Signed company skills &amp; policy controls</li>
+                  <li>Audit trail for agent memory writes</li>
+                  <li>macOS + Linux &amp; Windows CLI parity</li>
+                </ul>
+              </div>
+              <a href="https://github.com/lucaswychan/memory-deck/issues/new?title=MemoryDeck+Teams+Inquiry" class="btn btn-subtle">Contact us</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap foot-row">
+        <span>MemoryDeck · MIT Open-Core · Your Markdown in ~/agent_vault stays yours forever.</span>
+        <div style="display: flex; gap: 18px;">
+          <a href="https://github.com/lucaswychan/memory-deck">GitHub</a>
+          <a href="https://github.com/lucaswychan/memory-deck/releases">Releases</a>
+          <a href="https://github.com/lucaswychan/memory-deck/blob/main/LICENSE">License</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const commands = {
+        brew: {
+          cmd: "brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck && brew install --cask memorydeck",
+          note: "Homebrew Cask · macOS 12+ Apple Silicon",
+        },
+        curl: {
+          cmd: "curl -fsSL https://raw.githubusercontent.com/lucaswychan/memory-deck/main/install.sh | bash",
+          note: "Installs MemoryDeck.app, links CLI + MCP & syncs detected agents",
+        },
+        npx: {
+          cmd: "npx github:lucaswychan/memory-deck install",
+          note: "Zero-dependency Node launcher · macOS 12+",
+        },
+      };
+
+      const cmdEl = document.getElementById("install-cmd");
+      const noteEl = document.getElementById("install-note");
+      const copyBtn = document.getElementById("copy-btn");
+      let current = "brew";
+
+      document.querySelectorAll("[data-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          current = btn.getAttribute("data-tab");
+          document.querySelectorAll("[data-tab]").forEach((b) => {
+            b.setAttribute("aria-selected", b === btn ? "true" : "false");
+          });
+          cmdEl.textContent = commands[current].cmd;
+          noteEl.textContent = commands[current].note;
+          copyBtn.textContent = "Copy";
+        });
+      });
+
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(commands[current].cmd);
+          copyBtn.textContent = "Copied";
+          setTimeout(() => (copyBtn.textContent = "Copy"), 1600);
+        } catch {
+          copyBtn.textContent = "Select text";
+        }
+      });
+    </script>
+  </body>
+</html>

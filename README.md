@@ -1,232 +1,178 @@
 <div align="center">
 
-<img src="docs/assets/hero-banner.png" alt="MemoryDeck — One Local Memory Bank for Every AI Coding Agent" width="100%" />
+<img src="docs/assets/hero-banner.png" alt="MemoryDeck — One local memory folder for every AI coding agent" width="100%" />
 
 # MemoryDeck
 
-### **One Local Memory Bank for Every AI Coding Agent.**
+**One local Markdown memory folder for every AI coding agent.**
 
-*A blazing-fast, local-first macOS Dashboard, Menu Bar app & native Rust Hybrid MCP engine that unifies memory, skills, global rules, atomic task locks, and multi-Mac sync across Codex, Claude Code, Google Antigravity, Hermes, Cursor, Pi, OpenCode, Windsurf — and any agent you install tomorrow.*
+A native macOS app, menu bar utility, and Rust Hybrid MCP server that keeps your rules, playbooks, and project decisions in plain `~/agent_vault` Markdown — wired automatically across Claude Code, Codex, Antigravity, Gemini CLI, Hermes, Cursor, Pi, Zed, OpenCode, Windsurf, VS Code Copilot, and the Gemini web/mobile app.
 
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-111827?style=for-the-badge&logo=apple&logoColor=white)](#quickstart)
-[![Tauri v2 + Rust](https://img.shields.io/badge/Built%20with-Tauri%20v2%20%2B%20Rust-6366f1?style=for-the-badge&logo=rust&logoColor=white)](#architecture)
-[![MCP Native](https://img.shields.io/badge/MCP-Hybrid%20FTS5%20%2B%20Ollama%20RRF-0284c7?style=for-the-badge)](#native-rust-hybrid-mcp-memorydeck-mcp)
-[![Zero Cloud](https://img.shields.io/badge/Privacy-100%25%20Local%20%26%20Zero--Token%20Sync-10b981?style=for-the-badge)](#safety--privacy-guarantees)
-[![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
-
-[Quickstart](#quickstart) · [Why MemoryDeck?](#why-memorydeck) · [Supported Agents](#supported-agents) · [Native Rust Hybrid MCP](#native-rust-hybrid-mcp-memorydeck-mcp) · [Multi-Mac Sync](#multi-mac-sync-mac-mini--macbook) · [Contributing](CONTRIBUTING.md)
+[Product Page](https://lucaswychan.github.io/memory-deck/) · [Install in 10s](#install-in-10-seconds) · [Benchmarks](#measured-token--latency-savings) · [Gemini App MCP Guide](#connecting-the-gemini-web--mobile-app) · [Multi-Mac Sync](#multi-mac-sync)
 
 </div>
 
 ---
 
-## The Problem
+## Install in 10 Seconds
 
-If you code with **more than one AI agent** (Codex, Claude Code, Antigravity, Cursor, Hermes, Pi, OpenCode, Windsurf), your context is fractured:
+### Homebrew (macOS Apple Silicon)
 
-- You duplicate `AGENTS.md`, `CLAUDE.md`, and custom instructions in five different dotfiles.
-- Skills (`SKILL.md`) drift out of sync across `~/.codex`, `~/.claude`, `~/.gemini`, and `~/.hermes`.
-- A lesson learned in Claude Code is invisible to Codex five minutes later.
-- Cloud "AI memory" SaaS tools charge monthly fees, lock your knowledge in proprietary databases, and send your private code patterns off-device.
-- Running parallel agents across a **Mac mini** and **MacBook** corrupts `.git` locks and SQLite databases over sync folders.
-
-## The Solution: **MemoryDeck**
-
-**MemoryDeck** turns a plain, human-readable **Obsidian-compatible Markdown folder (`~/agent_vault`)** into a **unified, zero-token operating layer** for every AI coding agent you use:
-
-- **1-Click Sync All Setup & Auto-Discovery:** Install Claude Code, Pi, Cursor, or Windsurf tomorrow -> MemoryDeck detects it automatically and offers a **1-click "Connect & Sync"** button in both the Dashboard and macOS Menu Bar.
-- **Native Rust Hybrid MCP (`memorydeck-mcp`):** Zero Python, zero `uvx` lag, zero cloud lock-in. Combines **SQLite FTS5 BM25** + **local Ollama embeddings** (`nomic-embed-text`) via **Reciprocal Rank Fusion (RRF)** in a single self-contained native binary. Never mutates your Markdown files.
-- **Interactive Knowledge Graph & `⌘K` Command Palette:** Explore `[[wikilinks]]`, `ADR` supersession lineages, live agent telemetry, and run hybrid search without even needing Obsidian.app installed (though `~/agent_vault` opens directly in Obsidian anytime you want!).
-- **Multi-Mac Safe by Design:** Peer-to-peer Markdown sync over Syncthing (LAN / Tailscale) with `.stignore` guarding `.git` and SQLite files, single `primary_historian` Git snapshots, and a 1-command MacBook bootstrapper.
-
----
-
-## Why MemoryDeck?
-
-| Capability | Scattered Dotfiles | Cloud AI Memory SaaS | **MemoryDeck** |
-|---|:---:|:---:|:---:|
-| **100% Local Plain Markdown (`~/agent_vault`)** | Partial | ❌ Proprietary DB | ✅ **Obsidian-native** |
-| **Zero-Token OS Wiring (Symlinks + Surgical Config Merge)** | ❌ Manual | ❌ LLM prompt tax | ✅ **Deterministic Rust** |
-| **1-Click Auto-Discover New Agents** | ❌ | ❌ | ✅ **Dashboard & Menu Bar** |
-| **Native Hybrid Search (FTS5 + Local Ollama Vectors)** | ❌ | Cloud only | ✅ **Built-in Rust RRF** |
-| **Surgical JSON / TOML / YAML Preservation + Backups** | ❌ | N/A | ✅ **1-Click Restore** |
-| **Hermes Character Budget Guard (`2,200` / `1,375`)** | ❌ Silent truncation | ❌ | ✅ **Live Gauges & Compiler** |
-| **Multi-Agent Atomic Task Locks & Scoped Journals** | ❌ Merge conflicts | ❌ | ✅ **Conflict-Free Design** |
-| **Multi-Mac Safe (Mac mini Historian + MacBook Node)** | ❌ Corrupts `.git`/DB | Cloud | ✅ **Syncthing + 1-Liner** |
-| **Cost** | Free | $20–$50/mo | ✅ **Free & Open Source (MIT)** |
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    subgraph Agents["AI Coding Agents (Auto-Detected)"]
-        A1["OpenAI Codex"]
-        A2["Claude Code & Desktop"]
-        A3["Google Antigravity"]
-        A4["Nous Hermes Agent"]
-        A5["Cursor · Pi · OpenCode · Windsurf · Custom"]
-    end
-
-    subgraph Engine["MemoryDeck Native macOS App (Tauri v2 + Rust)"]
-        AD["Declarative Adapter Engine<br/>(agents.manifest.yaml)<br/>Backup-First JSON/TOML/YAML Merge"]
-        MCP["memorydeck-mcp (Rust)<br/>SQLite FTS5 BM25 + Local Ollama RRF<br/>10 Structured Vault Tools"]
-        UI["macOS Dashboard + Menu Bar<br/>⌘K Palette · Knowledge Graph · Watcher"]
-    end
-
-    subgraph LocalState["Machine-Local State (~/.memorydeck)"]
-        IDX["~/.memorydeck/index/<br/>memorydeck_fts5.db (Never Synced)"]
-        BKP["~/.memorydeck/backups/<br/>Timestamped 1-Click Restore"]
-    end
-
-    subgraph Vault["Unified Markdown Memory Bank (~/agent_vault)"]
-        V1["AGENTS.md · MEMORY.md · USER.md"]
-        V2["02_memory/{decisions,facts,lessons}"]
-        V3["03_skills/<skill>/SKILL.md"]
-        V4["04_progress/claims/ · 05_journals/<host>/<agent>/"]
-    end
-
-    subgraph Sync["Multi-Mac Topology"]
-        M1["Primary Historian (Mac mini)<br/>Owns .git Commits & LaunchAgent"]
-        M2["Secondary Node (MacBook)<br/>Syncthing Markdown · Local Index"]
-    end
-
-    Agents <-->|"Symlinks + Surgical Configs"| AD
-    Agents <-->|"Stdio JSON-RPC 2.0"| MCP
-    AD --> BKP
-    AD <--> Vault
-    MCP <--> IDX
-    MCP <--> Vault
-    UI <--> AD
-    UI <--> Vault
-    Vault <-->|"Syncthing (.stignore blocks .git & *.db)"| Sync
+```bash
+brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck
+brew install --cask memorydeck
 ```
 
----
+*(Until notarized Pro builds ship, add `--no-quarantine` if macOS prompts on first launch.)*
 
-## Supported Agents
+### 1-Line Installer (`curl`)
 
-MemoryDeck is **never hardcoded**. Every agent lives declaratively in `~/agent_vault/registry/agents.manifest.yaml` — and you can register any future agent in seconds via YAML or the **+ Add Custom Agent** modal.
+```bash
+curl -fsSL https://raw.githubusercontent.com/lucaswychan/memory-deck/main/install.sh | bash
+```
 
-| Agent | Rules Sync | Skills Sync | Memory Hook | Surgical MCP Config |
-|---|---|---|---|---|
-| **OpenAI Codex** | `~/.codex/AGENTS.md` (symlink) | `~/.codex/skills/*` | MCP | `~/.codex/config.toml` (`toml_edit`, comments preserved) |
-| **Claude Code** | `~/.claude/CLAUDE.md` (symlink) | `~/.claude/skills/*` | Vault pointer note | `~/.claude.json` (`mcpServers` deep merge) |
-| **Claude Desktop** | — | — | MCP | `~/Library/Application Support/Claude/claude_desktop_config.json` |
-| **Google Antigravity** | `~/.gemini/AGENTS.md` + `config/AGENTS.md` | `~/.gemini/config/skills/*` + `~/.agents/skills/*` | MCP | `~/.gemini/config/mcp_config.json` + `antigravity/mcp_config.json` |
-| **Nous Hermes Agent** | — | `skills.external_dirs` YAML inject *(bundled skills intact!)* | Compact compiler (`2,200` / `1,375` char guard) | `~/.hermes/config.yaml` (comment-preserving YAML merge) |
-| **Cursor** | `~/.cursor/AGENTS.md` | `~/.cursor/skills/*` | MCP | `~/.cursor/mcp.json` |
-| **Pi Coding Agent** | `~/.pi/agent/AGENTS.md` | `~/.pi/agent/skills/*` | MCP | `~/.pi/agent/mcp.json` |
-| **OpenCode** | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/skills/*` | MCP | `~/.config/opencode/opencode.jsonc` (`mcp` local schema) |
-| **Windsurf IDE** | `~/.codeium/windsurf/memories/global_rules.md` | `~/.codeium/windsurf/skills/*` | MCP | `~/.codeium/windsurf/mcp_config.json` |
-| **Cline · Zed · Continue · Custom** | 1-Click Template / Custom | `per_skill_symlink` / `dir_symlink` / `yaml_array_inject` | Optional | JSON / JSONC / TOML / YAML |
+Downloads `MemoryDeck.app`, links `memorydeck` + `memorydeck-mcp` into your `PATH`, initializes `~/agent_vault`, connects every detected agent with automatic backups, and launches the app.
 
----
+### `npx` (Zero-Dependency Launcher)
 
-## Token-Lean Native Rust Hybrid MCP (`memorydeck-mcp`)
+```bash
+npx github:lucaswychan/memory-deck install
+npx github:lucaswychan/memory-deck status
+```
 
-Most MCP servers silently burn **1,000–2,200+ tokens on every single turn** just injecting verbose 10–16 tool JSON schemas — and another ~850+ tokens per pretty-printed JSON search result.
-
-`memorydeck-mcp` is compiled into a single native binary bundled inside `MemoryDeck.app` and engineered for **radical token efficiency**:
-
-| Metric | Naive 16-Tool MCP (`basic-memory`) | **MemoryDeck v0.3 (4 Multiplexed Tools)** | Savings |
-|---|---:|---:|---:|
-| **MCP Schema + Instructions Tax / Turn** | ~2,150 tokens | **476 tokens** | **-78%** |
-| **Root `AGENTS.md` / Turn** | ~610 tokens | **293 tokens** | **-52%** |
-| **Search Response Payload (`k=5`)** | ~862 tokens (pretty JSON) | **271 tokens** (compact line format) | **-69%** |
-| **Warm Hybrid Search Latency** | ~1,839 ms (`uvx` Python) | **41 ms** (mtime-skip + SQLite query vector cache) | **44× faster** |
-
-- **4 Multiplexed Tools (Full Capabilities, Quarter the Schema Tax):**
-
-| Tool | Modes & Capabilities |
-|---|---|
-| `vault_find` | `mode: search` (Hybrid SQLite FTS5 BM25 + local Ollama RRF), `list` (inventory), `backlinks` (`[[wikilinks]]` + `supersedes`), `status` |
-| `vault_read` | Token-bounded reader with heading `section` extraction, `lines="1-45"`, and `max_chars` cap (never dumps a 20 KB file blindly) |
-| `vault_write` | Save `decision`, `fact`, `lesson` (with atomic `supersedes`) or hostname/agent-scoped `journal` |
-| `vault_claim` | Atomic per-task locks in `04_progress/claims/` (`op: list \| lock \| release \| rm`) |
-
-*(Prefer `basic-memory` via `uvx`? You can still switch anytime inside **Agents -> Local MCP search server**.)*
-
----
-
-## Inside the macOS App
-
-- **Menu Bar Tray Popover:** Instant glance at connected agents, newly detected agents ready for 1-click connect, Hermes character budgets, and 1-click Sync / MCP Probe / Git Snapshot.
-- **6 Native Views + `⌘K` Command Palette:**
-  1. **Overview & Telemetry:** Live agent health cards, "New Agent Detected!" spotlight banner, token/Hermes character budget meters, and interactive Hybrid Search tester.
-  2. **Knowledge Graph & Memory Studio:** Interactive SVG topology of `[[wikilinks]]` and `supersedes` edges + structured memory note promoter.
-  3. **Dynamic Agent Registry:** Enable/disable adapters, switch MCP engines, inspect target config paths, restore timestamped backups in 1 click, or add custom agents.
-  4. **Skills & Rules Matrix:** Validate `agentskills.io` frontmatter (`name`, `description`, relative paths), toggle skills globally or per agent, and edit `AGENTS.md` / `MEMORY.md` / `USER.md` live.
-  5. **Live Activity & Atomic Claims:** Real-time Rust `notify` stream of journals & memory notes + stale lock release.
-  6. **Multi-Mac Sync & Git Historian:** Live Syncthing REST status, visual side-by-side `*.sync-conflict-*` diff resolver, Git commit timeline, LaunchAgent background snapshot scheduler, and MacBook bootstrapper.
-
----
-
-## Quickstart
-
-### Prerequisites
-- macOS 12+ (Apple Silicon or Intel)
-- [Rust](https://rustup.rs/) (`rustup`) & Node.js 20+
-- *(Optional)* [Ollama](https://ollama.com/) with `ollama pull nomic-embed-text` for local semantic hybrid search
-
-### Build, Install & Launch from Source
+### Build from Source
 
 ```bash
 git clone https://github.com/lucaswychan/memory-deck.git
 cd memory-deck
 npm install
-
-# Run in hot-reload dev mode
-npm run tauri:dev
-
-# Or build the standalone macOS .app + drag-to-Applications .dmg
 npm run build:dmg
 ```
 
-Open `MemoryDeck.app` -> click **"1-Click Setup: Initialize Vault & Sync All Detected Agents"**. Done in under 5 seconds.
+*(Optional local semantic search: `ollama pull nomic-embed-text`.)*
 
-### CLI Usage
+---
+
+## What MemoryDeck Solves
+
+When you use more than one AI coding agent, context fragments fast: `AGENTS.md` and `CLAUDE.md` drift apart, `SKILL.md` playbooks get copied into four dotfiles, lessons learned in Claude Code vanish when you open Codex, and typical 16-tool MCP servers burn 2,000+ tokens on every turn.
+
+**MemoryDeck keeps everything in plain Markdown (`~/agent_vault`) and wires every agent deterministically with zero LLM tokens:**
+
+- **Silent Background Sync & Auto-Discovery:** Install a new agent tomorrow — MemoryDeck detects it, backs up existing configs to `~/.memorydeck/backups/`, and merges JSON, JSONC, TOML, or YAML without touching your other MCP servers.
+- **Native Rust Hybrid MCP (`memorydeck-mcp`):** Single compiled binary bundled inside `MemoryDeck.app`. Runs both **stdio JSON-RPC 2.0** (for desktop/CLI agents) and **Streamable HTTP** (`--http --port 7842`, for the Gemini web/mobile app and remote clients). Combines **SQLite FTS5 BM25** with **local Ollama vectors** via Reciprocal Rank Fusion (RRF), without ever mutating your Markdown files.
+- **Calm macOS Dashboard & Menu Bar App:** 5 focused views (`Home`, `Agents`, `Playbooks`, `Memory`, `Sync`) + `⌘K` command palette, rendered Markdown reader, interactive wikilink constellation, Hermes character budget guards (`2,200` / `1,375`), atomic task locks, and side-by-side Syncthing conflict resolution.
+- **Obsidian Optional:** `~/agent_vault` is a valid Obsidian vault out of the box, but MemoryDeck works standalone without Obsidian installed.
+
+---
+
+## Measured Token & Latency Savings
+
+Benchmarked locally on Apple Silicon against a standard 16-tool Python Markdown MCP server (`basic-memory`) on the same vault:
+
+| Metric | Typical 16-Tool MCP | **MemoryDeck v1.0 (4 Multiplexed Tools)** | Savings |
+|---|---:|---:|---:|
+| **MCP Tool Schema Tax / Turn** | ~2,150 tok | **476 tok** | **−78%** |
+| **Root `AGENTS.md` / Turn** | ~610 tok | **293 tok** | **−52%** |
+| **Search Payload (`k=5`)** | 862 tok | **271 tok** | **−69%** |
+| **Warm Hybrid Query (FTS5 + Ollama RRF)** | 1,839 ms | **41 ms** | **44× faster** |
+| **Cold MCP Handshake** | 8,283 ms | **91 ms** | **91× faster** |
+
+### 4 Multiplexed MCP Tools
+
+| Tool | Capabilities |
+|---|---|
+| `vault_find` | `mode`: `search` (Hybrid FTS5 + Ollama RRF), `list`, `backlinks`, `status` |
+| `vault_read` | Token-bounded note reader with `section` heading extraction, `lines="1-45"`, and `max_chars` cap |
+| `vault_write` | Save structured `decision`, `fact`, `lesson` (with atomic `supersedes`) or scoped `journal` |
+| `vault_claim` | Atomic per-task locks in `04_progress/claims/` (`op`: `list \| lock \| release \| rm`) |
+
+---
+
+## Built-In Agent Adapters (12 + Custom YAML)
+
+Every adapter lives in `~/agent_vault/registry/agents.manifest.yaml` and can be toggled or extended in the app:
+
+| Agent | Rules | Skills | MCP Config |
+|---|---|---|---|
+| **Claude Code** | `~/.claude/CLAUDE.md` | `~/.claude/skills/*` | `~/.claude.json` |
+| **Claude Desktop** | — | — | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| **OpenAI Codex** | `~/.codex/AGENTS.md` | `~/.codex/skills/*` | `~/.codex/config.toml` (`toml_edit`) |
+| **Google Antigravity** | `~/.gemini/AGENTS.md` | `~/.gemini/config/skills/*` | `~/.gemini/config/mcp_config.json` |
+| **Gemini CLI** | `~/.gemini/GEMINI.md` | `~/.gemini/skills/*` | `~/.gemini/settings.json` |
+| **Nous Hermes** | Compact compiler (`2200` / `1375` chars) | `skills.external_dirs` YAML inject | `~/.hermes/config.yaml` |
+| **Cursor** | `~/.cursor/AGENTS.md` | `~/.cursor/skills/*` | `~/.cursor/mcp.json` |
+| **Pi Coding Agent** | `~/.pi/agent/AGENTS.md` | `~/.pi/agent/skills/*` | `~/.pi/agent/mcp.json` |
+| **OpenCode** | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/skills/*` | `~/.config/opencode/opencode.jsonc` |
+| **Windsurf** | `~/.codeium/windsurf/memories/global_rules.md` | `~/.codeium/windsurf/skills/*` | `~/.codeium/windsurf/mcp_config.json` |
+| **Zed Editor** | `~/.config/zed/AGENTS.md` | — | `~/.config/zed/settings.json` (`context_servers`) |
+| **VS Code Copilot** | — | — | `~/Library/Application Support/Code/User/mcp.json` (`servers`) |
+
+---
+
+## Connecting the Gemini Web & Mobile App
+
+The consumer **Gemini app** (`gemini.google.com` & mobile) connects to custom MCP servers over **Streamable HTTP** (not local stdio). MemoryDeck ships Streamable HTTP built directly into `memorydeck-mcp`:
+
+1. Start the local HTTP MCP server with a strong Bearer token:
+   ```bash
+   TOKEN="$(openssl rand -hex 24)"
+   echo "Save this token: $TOKEN"
+   memorydeck-mcp --http --port 7842 --token "$TOKEN"
+   ```
+2. Expose `127.0.0.1:7842` over HTTPS (e.g. Tailscale Funnel or Cloudflare Tunnel):
+   ```bash
+   tailscale funnel 7842
+   # -> https://<your-mac>.<tailnet>.ts.net/mcp
+   ```
+3. In Gemini (`gemini.google.com/customize/connectors` → **Settings → Connected Apps → Custom apps → Add**):
+   - **Endpoint URL:** `https://<your-mac>.<tailnet>.ts.net/mcp`
+   - **Authentication:** Bearer token (`$TOKEN`)
+
+*(Using standalone **Gemini CLI** in the terminal instead? Just enable **Gemini CLI** in MemoryDeck's **Agents** view — it wires `~/.gemini/settings.json` and `~/.gemini/GEMINI.md` automatically over local stdio.)*
+
+---
+
+## CLI Reference
 
 ```bash
-memorydeck-cli status           # Live agent telemetry & budget check
-memorydeck-cli auto-sync        # Auto-discover & wire every detected agent in 1 command
-memorydeck-cli sync             # Repair currently enabled agents
-memorydeck-cli reindex          # Refresh local SQLite FTS5 + Ollama embeddings
-memorydeck-cli health-check     # Probe stdio MCP JSON-RPC handshake & tools/list
-memorydeck-cli search "query"   # Run live Hybrid RRF search from terminal
-memorydeck-cli snapshot         # Commit vault snapshot on primary_historian
-memorydeck-cli export-bootstrap # Export ~/agent_vault/scripts/bootstrap_secondary_mac.sh
+memorydeck init --auto-sync        # Initialize ~/agent_vault and wire all detected agents
+memorydeck status                  # Live agent status and token/Hermes budgets
+memorydeck sync [agent_id]         # Repair symlinks and surgical MCP configs
+memorydeck search "query"          # Run local Hybrid FTS5 + Ollama RRF search
+memorydeck reindex                 # Rebuild machine-local SQLite FTS5 & vector index
+memorydeck health-check            # Verify stdio MCP JSON-RPC handshake
+memorydeck snapshot [message]      # Commit a Git snapshot on primary_historian
+memorydeck mcp --http --port 7842  # Start Streamable HTTP MCP endpoint
 ```
 
 ---
 
-## Multi-Mac Sync (Mac mini + MacBook)
+## Multi-Mac Sync
 
-1. Sync `~/agent_vault` peer-to-peer between your Macs with **Syncthing** over LAN or Tailscale.
-   - Pre-configured `.stignore` automatically blocks `.git`, `.obsidian/workspace*.json`, and `*.db`/`*.sqlite*`.
-   - Your primary Mac (`primary_historian`) owns Git history; secondary Macs (`secondary_node`) never touch `.git`.
-2. Copy `MemoryDeck.app` to `/Applications` on your secondary Mac and run the 1-command bootstrapper:
-
-```bash
-bash ~/agent_vault/scripts/bootstrap_secondary_mac.sh
-```
-
-In ~10 seconds, your MacBook configures `secondary_node`, builds its own local SQLite hybrid index in `~/.memorydeck/index/`, backs up existing dotfiles, and wires every detected agent cleanly.
+1. Sync `~/agent_vault` peer-to-peer between Macs with **Syncthing** over LAN or Tailscale.
+   - `.stignore` blocks `.git`, `.obsidian/workspace*.json`, and `*.db`/`*.sqlite*` automatically so SQLite indexes stay local per Mac and `.git` never collides.
+   - Your primary Mac (`primary_historian`) runs scheduled Git snapshots; secondary Macs (`secondary_node`) never mutate `.git`.
+2. On your MacBook, install MemoryDeck and run the 1-command bootstrapper:
+   ```bash
+   bash ~/agent_vault/scripts/bootstrap_secondary_mac.sh
+   ```
 
 ---
 
-## Safety & Privacy Guarantees
+## Open-Core Editions
 
-- **Backup Before Every Touch:** Every file overwrite or symlink replacement first writes a timestamped snapshot + manifest under `~/.memorydeck/backups/<timestamp>/` with 1-click restore in the UI.
-- **Surgical Config Merging:** Uses `toml_edit` (CST/AST comment-preserving TOML), `serde_json` deep merges (JSON/JSONC), and an indentation-aware comment-preserving YAML updater verified by `serde_yaml` round-trip assertions so your existing MCP servers and settings are never wiped.
-- **Zero Telemetry, Zero Cloud:** Everything stays on your local disk and LAN/Tailscale mesh.
+- **Core (MIT — Free Forever):** Complete local macOS app, native Rust Hybrid MCP (stdio + Streamable HTTP), 12+ agent adapters, Syncthing/Git Historian multi-Mac workflow, and dotfile backup/restore.
+- **Pro (Early Access — $29 one-time):** Apple-notarized builds with silent auto-updates, zero-config end-to-end encrypted iCloud/S3 Mac sync, and encrypted vault snapshots.
+- **Teams (Early Access — $12/seat/mo):** Shared team vaults, signed company playbooks, audit trails, and Linux/Windows CLI parity.
 
 ---
 
-## Contributing
+## Safety & Privacy
 
-Adding support for a new AI coding agent takes ~15 lines of YAML in `src-tauri/src/manifest.rs` — see [CONTRIBUTING.md](CONTRIBUTING.md)!
+- **Backup Before Every Write:** Every touched file or symlink is snapshotted under `~/.memorydeck/backups/<timestamp>/` with 1-click restore.
+- **Surgical Config Merging:** Comment-preserving `toml_edit` (TOML), deep JSON/JSONC merges, and round-trip-verified YAML updates preserve all your existing settings.
+- **100% Local:** Zero telemetry, zero analytics, zero cloud dependency.
 
 ## License
 

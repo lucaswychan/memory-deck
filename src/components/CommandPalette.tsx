@@ -1,15 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Activity,
   Blocks,
   BookOpen,
   GitBranch,
   GitCommitHorizontal,
+  Home,
   Network,
   PlugZap,
   RefreshCw,
   Search,
-  Stethoscope,
   X,
 } from "lucide-react";
 import { api } from "../api";
@@ -20,10 +19,8 @@ interface CommandPaletteProps {
   snapshot: DashboardSnapshot;
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
-  onSyncAll: () => void;
   onAutoDiscoverSyncAll: () => void;
   onConnectAgent: (agentId: string) => void;
-  onCheckMcp: () => void;
   onSnapshotGit: () => void;
   onReindex: () => void;
 }
@@ -32,16 +29,13 @@ export function CommandPalette({
   snapshot,
   onClose,
   onNavigate,
-  onSyncAll,
   onAutoDiscoverSyncAll,
   onConnectAgent,
-  onCheckMcp,
   onSnapshotGit,
   onReindex,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<VaultSearchHit[]>([]);
-  const [searchMode, setSearchMode] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -58,7 +52,6 @@ export function CommandPalette({
     const q = query.trim();
     if (q.length < 2) {
       setHits([]);
-      setSearchMode(null);
       return;
     }
     const timer = setTimeout(async () => {
@@ -66,22 +59,20 @@ export function CommandPalette({
       try {
         const res = await api.searchMcp(q);
         setHits(res.hits.slice(0, 5));
-        setSearchMode(res.search_mode);
       } catch {
         setHits([]);
       } finally {
         setSearching(false);
       }
-    }, 220);
+    }, 180);
     return () => clearTimeout(timer);
   }, [query]);
 
   const actions = [
     {
-      id: "auto-sync",
+      id: "sync",
       label: "Sync all detected agents",
-      hint: "Enable installed agents and link rules, skills, and MCP",
-      icon: <RefreshCw className="w-4 h-4" />,
+      icon: <RefreshCw className="w-3.5 h-3.5" />,
       run: () => {
         onAutoDiscoverSyncAll();
         onClose();
@@ -90,40 +81,18 @@ export function CommandPalette({
     ...snapshot.unconnected_detected.map((a) => ({
       id: `connect-${a.id}`,
       label: `Connect ${a.display_name}`,
-      hint: "Enable and sync into ~/agent_vault",
-      icon: <PlugZap className="w-4 h-4" />,
+      icon: <PlugZap className="w-3.5 h-3.5" />,
       run: () => {
         onConnectAgent(a.id);
         onClose();
       },
     })),
     {
-      id: "repair",
-      label: "Repair enabled agents",
-      hint: "Re-verify symlinks and config files",
-      icon: <RefreshCw className="w-4 h-4" />,
-      run: () => {
-        onSyncAll();
-        onClose();
-      },
-    },
-    {
       id: "reindex",
       label: "Refresh local search index",
-      hint: `${snapshot.ollama_status.indexed_vectors} of ${snapshot.ollama_status.indexed_notes} notes vectorized`,
-      icon: <Search className="w-4 h-4" />,
+      icon: <Search className="w-3.5 h-3.5" />,
       run: () => {
         onReindex();
-        onClose();
-      },
-    },
-    {
-      id: "probe",
-      label: "Check MCP search health",
-      hint: "Verify stdio JSON-RPC handshake",
-      icon: <Stethoscope className="w-4 h-4" />,
-      run: () => {
-        onCheckMcp();
         onClose();
       },
     },
@@ -131,9 +100,8 @@ export function CommandPalette({
       ? [
           {
             id: "snapshot",
-            label: "Snapshot vault to Git",
-            hint: `${snapshot.git.dirty_files.length} changed files`,
-            icon: <GitCommitHorizontal className="w-4 h-4" />,
+            label: "Save Git snapshot",
+            icon: <GitCommitHorizontal className="w-3.5 h-3.5" />,
             run: () => {
               onSnapshotGit();
               onClose();
@@ -141,29 +109,31 @@ export function CommandPalette({
           },
         ]
       : []),
-    { id: "nav-overview", label: "Go to Overview", hint: "", icon: <Activity className="w-4 h-4" />, run: () => { onNavigate("overview"); onClose(); } },
-    { id: "nav-graph", label: "Go to Knowledge graph", hint: "", icon: <Network className="w-4 h-4" />, run: () => { onNavigate("graph"); onClose(); } },
-    { id: "nav-registry", label: "Go to Agents", hint: "", icon: <Blocks className="w-4 h-4" />, run: () => { onNavigate("registry"); onClose(); } },
-    { id: "nav-skills", label: "Go to Playbooks & rules", hint: "", icon: <BookOpen className="w-4 h-4" />, run: () => { onNavigate("skills"); onClose(); } },
-    { id: "nav-sync", label: "Go to Sync & Git", hint: "", icon: <GitBranch className="w-4 h-4" />, run: () => { onNavigate("sync"); onClose(); } },
+    { id: "go-home", label: "Go to Home", icon: <Home className="w-3.5 h-3.5" />, run: () => { onNavigate("home"); onClose(); } },
+    { id: "go-agents", label: "Go to Agents", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
+    { id: "go-playbooks", label: "Go to Playbooks", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
+    { id: "go-memory", label: "Go to Memory", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
+    { id: "go-sync", label: "Go to Sync", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
   ];
 
   const qLower = query.trim().toLowerCase();
-  const filteredActions = qLower
-    ? actions.filter(
-        (a) => a.label.toLowerCase().includes(qLower) || a.hint.toLowerCase().includes(qLower)
-      )
+  const filtered = qLower
+    ? actions.filter((a) => a.label.toLowerCase().includes(qLower))
     : actions;
 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/35 flex items-start justify-center pt-20 p-4"
+      className="fixed inset-0 z-50 bg-black/25 flex items-start justify-center pt-20 p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-xl border shadow-2xl overflow-hidden"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline-strong)" }}
+        className="w-full max-w-lg rounded-xl border overflow-hidden"
+        style={{
+          backgroundColor: "var(--surface)",
+          borderColor: "var(--hairline-strong)",
+          boxShadow: "var(--shadow-popover)",
+        }}
       >
         <div className="px-4 py-3 border-b flex items-center gap-3" style={{ borderColor: "var(--hairline)" }}>
           <Search className="w-4 h-4 shrink-0" style={{ color: "var(--ink-3)" }} />
@@ -171,71 +141,50 @@ export function CommandPalette({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Run a command or search notes in ~/agent_vault…"
-            className="flex-1 bg-transparent text-sm focus:outline-none"
+            placeholder="Type a command or search memory…"
+            className="flex-1 bg-transparent text-[13.5px] focus:outline-none"
             style={{ color: "var(--ink)" }}
           />
-          <button onClick={onClose} className="p-1 cursor-pointer" style={{ color: "var(--ink-3)" }}>
-            <X className="w-4 h-4" />
+          <button onClick={onClose} className="p-1 rounded btn-ghost cursor-pointer">
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="max-h-[60vh] overflow-y-auto p-2 space-y-2">
-          {filteredActions.slice(0, 7).map((act) => (
+        <div className="max-h-[55vh] overflow-y-auto p-1.5 space-y-1">
+          {filtered.slice(0, 7).map((act) => (
             <button
               key={act.id}
               onClick={act.run}
-              className="w-full px-3 py-2 rounded-md flex items-center gap-3 text-left transition-colors cursor-pointer hover:opacity-85"
-              style={{ backgroundColor: "transparent", color: "var(--ink)" }}
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--surface-subtle)")}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+              className="row-interactive w-full h-9 px-3 rounded-lg flex items-center gap-2.5 text-left text-xs font-medium cursor-pointer"
+              style={{ color: "var(--ink)" }}
             >
-              <span style={{ color: "var(--ink-2)" }}>{act.icon}</span>
-              <div className="min-w-0">
-                <div className="text-xs font-medium truncate">{act.label}</div>
-                {act.hint && (
-                  <div className="text-[11px] truncate" style={{ color: "var(--ink-3)" }}>
-                    {act.hint}
-                  </div>
-                )}
-              </div>
+              <span style={{ color: "var(--ink-3)" }}>{act.icon}</span>
+              <span className="truncate">{act.label}</span>
             </button>
           ))}
 
           {(searching || hits.length > 0) && (
-            <div className="pt-2 border-t" style={{ borderColor: "var(--hairline)" }}>
-              <div className="px-3 py-1 flex items-center justify-between text-[11px]" style={{ color: "var(--ink-3)" }}>
-                <span>Vault matches</span>
-                {searchMode && <span>{searchMode}</span>}
+            <div className="pt-1.5 mt-1 border-t" style={{ borderColor: "var(--hairline)" }}>
+              <div className="px-3 py-1 text-[11px]" style={{ color: "var(--ink-3)" }}>
+                {searching ? "Searching…" : "Memory matches"}
               </div>
-              {searching ? (
-                <div className="px-3 py-2 text-xs" style={{ color: "var(--ink-3)" }}>Searching…</div>
-              ) : (
-                hits.map((hit) => (
-                  <button
-                    key={hit.rel_path}
-                    onClick={() => {
-                      onNavigate("graph");
-                      onClose();
-                    }}
-                    className="w-full px-3 py-2 rounded-md text-left cursor-pointer"
-                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--surface-subtle)")}
-                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-xs font-medium truncate" style={{ color: "var(--ink)" }}>
-                        {hit.title}
-                      </span>
-                      <span className="text-[10px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
-                        {hit.match_mode}
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
-                      {hit.rel_path}
-                    </div>
-                  </button>
-                ))
-              )}
+              {hits.map((h) => (
+                <button
+                  key={h.rel_path}
+                  onClick={() => {
+                    onNavigate("memory");
+                    onClose();
+                  }}
+                  className="row-interactive w-full px-3 py-2 rounded-lg text-left cursor-pointer"
+                >
+                  <div className="text-xs font-medium truncate" style={{ color: "var(--ink)" }}>
+                    {h.title}
+                  </div>
+                  <div className="text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
+                    {h.rel_path}
+                  </div>
+                </button>
+              ))}
             </div>
           )}
         </div>

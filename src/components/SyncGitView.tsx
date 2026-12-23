@@ -1,13 +1,19 @@
 import React, { useEffect, useState } from "react";
-import { ClipboardCopy, Download, GitCommitHorizontal, RefreshCw } from "lucide-react";
+import { ClipboardCopy, Download, GitCommitHorizontal, Plus, RefreshCw, Unlock } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, SyncthingStatus } from "../types";
-import { StatusIndicator } from "./AgentIcon";
+import { StatusDot } from "./AgentIcon";
 
 interface SyncGitViewProps {
   snapshot: DashboardSnapshot;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
+}
+
+function isStaleClaim(startedAt: string): boolean {
+  const ts = Date.parse(startedAt);
+  if (Number.isNaN(ts)) return false;
+  return Date.now() - ts > 4 * 60 * 60 * 1000;
 }
 
 export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps) {
@@ -16,17 +22,19 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
   const [commitMsg, setCommitMsg] = useState("");
   const [committing, setCommitting] = useState(false);
   const [intervalMins, setIntervalMins] = useState(snapshot.git.auto_snapshot_interval_minutes || 30);
-  const [bootstrapScript, setBootstrapScript] = useState<string>("");
   const [selectedConflictIdx, setSelectedConflictIdx] = useState(0);
   const [mergedDraft, setMergedDraft] = useState("");
+  const [showNewLock, setShowNewLock] = useState(false);
+  const [newTaskId, setNewTaskId] = useState("");
+  const [newAgent, setNewAgent] = useState("antigravity");
 
   const loadSyncthing = async () => {
     setLoadingSync(true);
     try {
       const st = await api.getSyncthingStatus();
       setSyncthing(st);
-    } catch (e) {
-      onNotify(`Syncthing check failed: ${String(e)}`);
+    } catch {
+      // Quietly handle unavailable Syncthing
     } finally {
       setLoadingSync(false);
     }
@@ -34,12 +42,11 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
 
   useEffect(() => {
     loadSyncthing();
-    api.getBootstrapScript().then(setBootstrapScript).catch(() => {});
   }, []);
 
   useEffect(() => {
-    const active = snapshot.conflicts[selectedConflictIdx];
-    if (active) setMergedDraft(active.original_content || active.conflict_content);
+    const c = snapshot.conflicts[selectedConflictIdx];
+    if (c) setMergedDraft(c.original_content || c.conflict_content);
   }, [snapshot.conflicts, selectedConflictIdx]);
 
   const handleSnapshot = async (e: React.FormEvent) => {
@@ -62,23 +69,43 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
       await api.toggleAutoSnapshot(nextEnabled, intervalMins);
       await onRefresh();
       onNotify(
-        nextEnabled
-          ? `Scheduled Git snapshots every ${intervalMins} minutes`
-          : "Disabled automatic Git snapshots"
+        nextEnabled ? `Automatic snapshots enabled (${intervalMins} min)` : "Automatic snapshots paused"
       );
     } catch (err) {
-      onNotify(`Could not update LaunchAgent: ${String(err)}`);
+      onNotify(String(err));
     }
   };
 
   const handleExportBootstrap = async () => {
     try {
-      const path = await api.exportBootstrapScript();
-      const text = await api.getBootstrapScript();
-      setBootstrapScript(text);
-      onNotify(`Exported script to ${path}`);
+      const p = await api.exportBootstrapScript();
+      onNotify(`Exported ${p}`);
     } catch (err) {
-      onNotify(`Export failed: ${String(err)}`);
+      onNotify(String(err));
+    }
+  };
+
+  const handleCreateLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTaskId.trim()) return;
+    try {
+      await api.createClaim(newTaskId.trim(), newAgent, "main", "");
+      setNewTaskId("");
+      setShowNewLock(false);
+      await onRefresh();
+      onNotify(`Locked ${newTaskId.trim()}`);
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleRelease = async (taskId: string, deleteFile: boolean) => {
+    try {
+      await api.releaseClaim(taskId, deleteFile);
+      await onRefresh();
+      onNotify(deleteFile ? `Removed ${taskId}` : `Unlocked ${taskId}`);
+    } catch (err) {
+      onNotify(String(err));
     }
   };
 
@@ -95,296 +122,108 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
       await onRefresh();
       onNotify(res);
     } catch (err) {
-      onNotify(`Resolution failed: ${String(err)}`);
+      onNotify(String(err));
     }
+  };
+
+  const copyText = async (text: string, label: string) => {
+    await navigator.clipboard.writeText(text);
+    onNotify(`Copied ${label}`);
   };
 
   const isPrimary = snapshot.config.machine_role === "primary_historian";
   const activeConflict = snapshot.conflicts[selectedConflictIdx];
 
   return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="text-2xl font-semibold" style={{ color: "var(--ink)" }}>
-          Sync & Git
-        </h1>
-        <p className="text-[13px] mt-1" style={{ color: "var(--ink-2)" }}>
-          Peer-to-peer Syncthing health, conflict resolution, primary historian commits, and secondary Mac setup.
-        </p>
-      </div>
-
-      {/* 2-Column Split: Syncthing & Git Historian */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section
-          className="p-5 rounded-lg border space-y-4"
-          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-              Syncthing peer sync
-            </h2>
-            <button
-              onClick={loadSyncthing}
-              disabled={loadingSync}
-              className="p-1.5 rounded-md border cursor-pointer"
-              style={{ borderColor: "var(--hairline)", color: "var(--ink-2)" }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingSync ? "animate-spin" : ""}`} />
-            </button>
-          </div>
-
-          <StatusIndicator
-            status={syncthing?.running ? "ok" : "warn"}
-            label={
-              syncthing?.running
-                ? `Connected (${syncthing.version ?? "API"})`
-                : syncthing?.installed
-                ? "Installed, not running"
-                : "Not installed"
-            }
-          />
-
-          <p className="text-xs leading-relaxed" style={{ color: "var(--ink-2)" }}>
-            {syncthing?.message ?? "Checking local Syncthing API…"}
+    <div className="max-w-[820px] mx-auto px-12 pt-8 pb-16 space-y-10">
+      <header className="flex items-baseline justify-between gap-4">
+        <div>
+          <h1 className="text-[22px] font-semibold" style={{ color: "var(--ink)" }}>
+            Sync
+          </h1>
+          <p className="text-[13px] mt-1" style={{ color: "var(--ink-2)" }}>
+            {isPrimary
+              ? "This Mac is your Git Backup Host."
+              : "This Mac is a Synced Companion Mac."}
           </p>
-
-          {syncthing && syncthing.folders.length > 0 && (
-            <div className="divide-y border rounded-md" style={{ borderColor: "var(--hairline)" }}>
-              {syncthing.folders.map((f) => (
-                <div key={f.id} className="px-3 py-2 flex justify-between text-xs">
-                  <span className="font-mono" style={{ color: "var(--ink)" }}>{f.label || f.id}</span>
-                  <span className="tabular" style={{ color: "var(--ink-2)" }}>
-                    {f.state}, {f.local_files}/{f.global_files} files
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="pt-3 border-t text-xs" style={{ borderColor: "var(--hairline)", color: "var(--ink-3)" }}>
-            <span className="font-mono">.stignore</span> protects <span className="font-mono">.git</span>,{" "}
-            <span className="font-mono">*.db</span>, <span className="font-mono">*.sqlite*</span>, and Obsidian workspace files.
-          </div>
-        </section>
-
-        <section
-          className="p-5 rounded-lg border space-y-4"
-          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-              Git historian ({snapshot.git.branch || "main"})
-            </h2>
-            <span className="text-xs font-mono" style={{ color: "var(--ink-3)" }}>
-              {isPrimary ? "primary_historian" : "secondary_node"}
-            </span>
-          </div>
-
-          {isPrimary ? (
-            <>
-              <form onSubmit={handleSnapshot} className="flex gap-2">
-                <input
-                  value={commitMsg}
-                  onChange={(e) => setCommitMsg(e.target.value)}
-                  placeholder="Optional commit note"
-                  className="flex-1 h-8 px-2.5 rounded-md border text-xs"
-                  style={{
-                    backgroundColor: "var(--surface-subtle)",
-                    borderColor: "var(--hairline)",
-                    color: "var(--ink)",
-                  }}
-                />
-                <button
-                  type="submit"
-                  disabled={committing}
-                  className="h-8 px-3 rounded-md text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent)" }}
-                >
-                  <GitCommitHorizontal className="w-3.5 h-3.5" />
-                  <span>Snapshot ({snapshot.git.dirty_files.length})</span>
-                </button>
-              </form>
-
-              <div
-                className="p-3 rounded-md border flex flex-wrap items-center justify-between gap-2 text-xs"
-                style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)" }}
-              >
-                <div>
-                  <div className="font-medium" style={{ color: "var(--ink)" }}>
-                    Scheduled background snapshots
-                  </div>
-                  <div className="text-[11px] font-mono" style={{ color: "var(--ink-3)" }}>
-                    dev.memorydeck.historian.plist
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={intervalMins}
-                    onChange={(e) => setIntervalMins(Number(e.target.value))}
-                    className="h-7 px-2 rounded-md border text-xs"
-                    style={{
-                      backgroundColor: "var(--surface)",
-                      borderColor: "var(--hairline)",
-                      color: "var(--ink)",
-                    }}
-                  >
-                    <option value={15}>15 min</option>
-                    <option value={30}>30 min</option>
-                    <option value={60}>60 min</option>
-                  </select>
-                  <button
-                    onClick={() => handleToggleAutoSnapshot(!snapshot.git.auto_snapshot_enabled)}
-                    className="h-7 px-3 rounded-md text-xs font-medium cursor-pointer border"
-                    style={{
-                      backgroundColor: snapshot.git.auto_snapshot_enabled ? "var(--ok)" : "var(--surface)",
-                      borderColor: snapshot.git.auto_snapshot_enabled ? "var(--ok)" : "var(--hairline)",
-                      color: snapshot.git.auto_snapshot_enabled ? "#ffffff" : "var(--ink)",
-                    }}
-                  >
-                    {snapshot.git.auto_snapshot_enabled ? "Enabled" : "Enable"}
-                  </button>
-                </div>
-              </div>
-            </>
-          ) : (
-            <p className="text-xs leading-relaxed" style={{ color: "var(--ink-2)" }}>
-              This Mac is a secondary node. Git history is committed exclusively by your primary historian to prevent packfile lock collisions.
-            </p>
-          )}
-        </section>
-      </div>
-
-      {/* Sync Conflicts */}
-      <section className="space-y-2.5">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-base font-semibold" style={{ color: "var(--ink)" }}>
-            Sync conflict resolver
-          </h2>
-          <span className="text-xs tabular" style={{ color: snapshot.conflicts.length > 0 ? "var(--err)" : "var(--ok)" }}>
-            {snapshot.conflicts.length === 0
-              ? "No conflict files"
-              : `${snapshot.conflicts.length} conflict(s) found`}
-          </span>
         </div>
+        <button
+          onClick={loadSyncthing}
+          disabled={loadingSync}
+          className="h-8 px-2.5 rounded-lg btn-ghost text-xs inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loadingSync ? "animate-spin" : ""}`} />
+          <span>Refresh</span>
+        </button>
+      </header>
 
-        {snapshot.conflicts.length > 0 && activeConflict && (
-          <div
-            className="p-4 rounded-lg border space-y-3"
-            style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <select
-                value={selectedConflictIdx}
-                onChange={(e) => setSelectedConflictIdx(Number(e.target.value))}
-                className="h-8 px-2.5 rounded-md border text-xs font-mono"
-                style={{
-                  backgroundColor: "var(--surface-subtle)",
-                  borderColor: "var(--hairline)",
-                  color: "var(--err)",
-                }}
-              >
-                {snapshot.conflicts.map((c, idx) => (
-                  <option key={c.conflict_rel_path} value={idx}>{c.conflict_rel_path}</option>
-                ))}
-              </select>
-
-              <div className="flex items-center gap-2">
-                <button onClick={() => handleResolveConflict("keep_local")} className="h-7 px-3 rounded-md border text-xs font-medium cursor-pointer" style={{ borderColor: "var(--hairline)", color: "var(--ink)" }}>
-                  Keep local
-                </button>
-                <button onClick={() => handleResolveConflict("keep_conflict")} className="h-7 px-3 rounded-md border text-xs font-medium cursor-pointer" style={{ borderColor: "var(--warn)", color: "var(--warn)" }}>
-                  Use conflict copy
-                </button>
-                <button onClick={() => handleResolveConflict("save_merged")} className="h-7 px-3 rounded-md text-xs font-medium text-white cursor-pointer" style={{ backgroundColor: "var(--accent)" }}>
-                  Save merged
-                </button>
-              </div>
+      {/* Conflict Resolver — ONLY appears when a conflict actually exists */}
+      {snapshot.conflicts.length > 0 && activeConflict && (
+        <section
+          className="p-5 rounded-xl border space-y-3"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--err)" }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold" style={{ color: "var(--err)" }}>
+              {snapshot.conflicts.length} sync conflict(s) need attention
+            </span>
+            <div className="flex items-center gap-2">
+              <button onClick={() => handleResolveConflict("keep_local")} className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer">
+                Keep local
+              </button>
+              <button onClick={() => handleResolveConflict("keep_conflict")} className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer">
+                Use incoming copy
+              </button>
+              <button onClick={() => handleResolveConflict("save_merged")} className="h-7 px-3 rounded-md btn-primary text-xs cursor-pointer">
+                Save merged
+              </button>
             </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              <div className="rounded-md border overflow-hidden" style={{ borderColor: "var(--hairline)" }}>
-                <div className="px-3 py-1.5 border-b text-[11px] font-mono" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink-2)" }}>
-                  Local: {activeConflict.original_rel_path}
-                </div>
-                <pre className="p-3 text-[11px] font-mono max-h-52 overflow-auto whitespace-pre-wrap" style={{ color: "var(--ink)" }}>
-                  {activeConflict.original_content}
-                </pre>
-              </div>
-              <div className="rounded-md border overflow-hidden" style={{ borderColor: "var(--err)" }}>
-                <div className="px-3 py-1.5 border-b text-[11px] font-mono" style={{ backgroundColor: "var(--err-soft)", borderColor: "var(--hairline)", color: "var(--err)" }}>
-                  Conflict: {activeConflict.conflict_rel_path}
-                </div>
-                <pre className="p-3 text-[11px] font-mono max-h-52 overflow-auto whitespace-pre-wrap" style={{ color: "var(--ink)" }}>
-                  {activeConflict.conflict_content}
-                </pre>
-              </div>
-            </div>
-
-            <textarea
-              value={mergedDraft}
-              onChange={(e) => setMergedDraft(e.target.value)}
-              className="w-full h-32 p-3 rounded-md border text-xs font-mono"
-              style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink)" }}
-            />
           </div>
-        )}
-      </section>
 
-      {/* Commit Timeline */}
-      {snapshot.git.commits.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="text-base font-semibold" style={{ color: "var(--ink)" }}>
-            Recent Git commits
-          </h2>
-          <div
-            className="rounded-lg border divide-y overflow-hidden max-h-52 overflow-y-auto"
-            style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
-          >
-            {snapshot.git.commits.map((c) => (
-              <div key={c.hash} className="px-4 py-2 flex items-center justify-between gap-4 text-xs" style={{ borderColor: "var(--hairline)" }}>
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="font-mono shrink-0" style={{ color: "var(--accent)" }}>{c.short_hash}</span>
-                  <span className="truncate" style={{ color: "var(--ink)" }}>{c.message}</span>
-                </div>
-                <span className="tabular text-[11px] shrink-0" style={{ color: "var(--ink-3)" }}>
-                  {c.date.slice(0, 16)}
-                </span>
-              </div>
-            ))}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] font-mono">
+            <pre className="p-3 rounded-lg max-h-44 overflow-auto whitespace-pre-wrap" style={{ backgroundColor: "var(--surface-subtle)" }}>
+              {activeConflict.original_content}
+            </pre>
+            <pre className="p-3 rounded-lg max-h-44 overflow-auto whitespace-pre-wrap" style={{ backgroundColor: "var(--err-soft)" }}>
+              {activeConflict.conflict_content}
+            </pre>
           </div>
+          <textarea
+            value={mergedDraft}
+            onChange={(e) => setMergedDraft(e.target.value)}
+            className="w-full h-28 p-3 rounded-lg border text-xs font-mono"
+            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink)" }}
+          />
         </section>
       )}
 
-      {/* MacBook Bootstrap Script */}
-      <section
-        className="p-5 rounded-lg border space-y-3"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-              Secondary Mac bootstrap script
-            </h2>
-            <p className="text-xs mt-0.5" style={{ color: "var(--ink-2)" }}>
-              Run this once on your MacBook after Syncthing finishes syncing ~/agent_vault.
-            </p>
-          </div>
+      {/* Multi-Mac Peer Sync & Git Snapshots (Clean 2-column hairline split, no heavy boxes) */}
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-10 pb-8 border-b" style={{ borderColor: "var(--hairline)" }}>
+        <div className="space-y-3">
           <div className="flex items-center gap-2">
+            <StatusDot status={syncthing?.running ? "green" : "amber"} />
+            <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+              Multi-Mac file sync
+            </h2>
+          </div>
+          <p className="text-xs leading-relaxed" style={{ color: "var(--ink-2)" }}>
+            {syncthing?.running
+              ? `Syncthing ${syncthing.version ?? ""} is running. Markdown syncs directly across your Macs while .git and local indexes stay isolated.`
+              : syncthing?.installed
+              ? "Syncthing is installed but paused. Start it with brew services start syncthing."
+              : "Install Syncthing (brew install syncthing) to sync ~/agent_vault peer-to-peer between Macs."}
+          </p>
+          <div className="flex items-center gap-2 pt-1">
             <button
-              onClick={async () => {
-                await navigator.clipboard.writeText("bash ~/agent_vault/scripts/bootstrap_secondary_mac.sh");
-                onNotify("Copied MacBook command");
-              }}
-              className="h-7 px-3 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-              style={{ borderColor: "var(--hairline)", color: "var(--ink)" }}
+              onClick={() => copyText("bash ~/agent_vault/scripts/bootstrap_secondary_mac.sh", "MacBook setup command")}
+              className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
               <ClipboardCopy className="w-3.5 h-3.5" />
-              <span>Copy command</span>
+              <span>Copy MacBook command</span>
             </button>
             <button
               onClick={handleExportBootstrap}
-              className="h-7 px-3 rounded-md text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
-              style={{ backgroundColor: "var(--accent)" }}
+              className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export script</span>
@@ -392,27 +231,229 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
           </div>
         </div>
 
-        <pre
-          className="px-3 py-2 rounded-md border font-mono text-xs overflow-x-auto"
-          style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink)" }}
-        >
-          bash ~/agent_vault/scripts/bootstrap_secondary_mac.sh
-        </pre>
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+              Git history ({snapshot.git.branch || "main"})
+            </h2>
+            <span className="text-xs tabular" style={{ color: "var(--ink-3)" }}>
+              {snapshot.git.dirty_files.length === 0
+                ? "Clean"
+                : `${snapshot.git.dirty_files.length} changed`}
+            </span>
+          </div>
 
-        {bootstrapScript && (
-          <details className="text-xs">
-            <summary className="cursor-pointer font-medium" style={{ color: "var(--ink-2)" }}>
-              Inspect generated script ({bootstrapScript.split("\n").length} lines)
-            </summary>
-            <pre
-              className="mt-2 p-3 rounded-md border font-mono text-[11px] max-h-56 overflow-auto"
-              style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink)" }}
+          {isPrimary ? (
+            <div className="space-y-3">
+              <form onSubmit={handleSnapshot} className="flex gap-2">
+                <input
+                  value={commitMsg}
+                  onChange={(e) => setCommitMsg(e.target.value)}
+                  placeholder="Optional snapshot note…"
+                  className="flex-1 h-8 px-2.5 rounded-lg border text-xs"
+                  style={{
+                    backgroundColor: "var(--surface)",
+                    borderColor: "var(--hairline)",
+                    color: "var(--ink)",
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={committing}
+                  className="h-8 px-3 rounded-lg btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <GitCommitHorizontal className="w-3.5 h-3.5" />
+                  <span>Snapshot</span>
+                </button>
+              </form>
+
+              <div className="flex items-center justify-between text-xs">
+                <span style={{ color: "var(--ink-2)" }}>Automatic snapshots</span>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={intervalMins}
+                    onChange={(e) => setIntervalMins(Number(e.target.value))}
+                    className="h-7 px-2 rounded-md text-xs btn-subtle cursor-pointer"
+                  >
+                    <option value={15}>Every 15m</option>
+                    <option value={30}>Every 30m</option>
+                    <option value={60}>Every 60m</option>
+                  </select>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={snapshot.git.auto_snapshot_enabled}
+                    data-checked={snapshot.git.auto_snapshot_enabled}
+                    onClick={() => handleToggleAutoSnapshot(!snapshot.git.auto_snapshot_enabled)}
+                    className="switch-track"
+                  >
+                    <span className="switch-thumb" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs" style={{ color: "var(--ink-2)" }}>
+              Managed automatically by your Git Backup Host to prevent multi-Mac merge conflicts.
+            </p>
+          )}
+        </div>
+      </section>
+
+      {/* Active Agent Locks (auto-flags stale >4h locks) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+            Active agent locks
+          </h2>
+          <button
+            onClick={() => setShowNewLock((v) => !v)}
+            className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Lock task</span>
+          </button>
+        </div>
+
+        {showNewLock && (
+          <form onSubmit={handleCreateLock} className="flex gap-2 text-xs">
+            <input
+              value={newTaskId}
+              onChange={(e) => setNewTaskId(e.target.value)}
+              placeholder="task-slug"
+              className="flex-1 h-8 px-2.5 rounded-lg border font-mono"
+              style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)", color: "var(--ink)" }}
+            />
+            <select
+              value={newAgent}
+              onChange={(e) => setNewAgent(e.target.value)}
+              className="h-8 px-2 rounded-lg border"
+              style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)", color: "var(--ink)" }}
             >
-              {bootstrapScript}
-            </pre>
-          </details>
+              {snapshot.manifest.agents.map((a) => (
+                <option key={a.id} value={a.id}>{a.display_name}</option>
+              ))}
+            </select>
+            <button type="submit" className="h-8 px-3 rounded-lg btn-primary font-medium cursor-pointer">
+              Lock
+            </button>
+          </form>
+        )}
+
+        {snapshot.claims.length === 0 ? (
+          <p className="text-xs" style={{ color: "var(--ink-3)" }}>
+            No active locks. Agents lock tasks here automatically before parallel edits.
+          </p>
+        ) : (
+          <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
+            {snapshot.claims.map((c) => {
+              const active = c.status === "in_progress";
+              const stale = active && isStaleClaim(c.started_at);
+              return (
+                <div key={c.task_id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-mono font-medium" style={{ color: "var(--ink)" }}>
+                      {c.task_id}
+                    </span>
+                    <span className="ml-2 text-[11px]" style={{ color: stale ? "var(--err)" : active ? "var(--warn)" : "var(--ok)" }}>
+                      {stale ? "stale (>4h)" : c.status}
+                    </span>
+                    <div className="text-[11px]" style={{ color: "var(--ink-3)" }}>
+                      {c.claimed_by_agent} on {c.claimed_on_machine} ({c.branch})
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {active && (
+                      <button
+                        onClick={() => handleRelease(c.task_id, false)}
+                        className="h-7 px-2.5 rounded-md btn-subtle inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Unlock className="w-3 h-3" />
+                        <span>Unlock</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleRelease(c.task_id, true)}
+                      className="text-xs btn-ghost px-2 py-1 rounded cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </section>
+
+      {/* Session Journals & Recent Commits */}
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-10">
+        <div className="space-y-2.5">
+          <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+            Session journals ({snapshot.journals.length})
+          </h2>
+          <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
+            {snapshot.journals.slice(0, 6).map((j) => (
+              <div key={j.rel_path} className="py-2.5 text-xs">
+                <div className="font-medium truncate" style={{ color: "var(--ink)" }}>
+                  {j.title}
+                </div>
+                <div className="text-[11px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
+                  {j.agent_id} on {j.hostname}, {j.modified_at.slice(0, 10)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2.5">
+          <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+            Recent Git snapshots
+          </h2>
+          <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
+            {snapshot.git.commits.slice(0, 6).map((c) => (
+              <div key={c.hash} className="py-2.5 flex items-baseline justify-between gap-3 text-xs">
+                <span className="truncate" style={{ color: "var(--ink)" }}>
+                  <span className="font-mono mr-2" style={{ color: "var(--ink-3)" }}>
+                    {c.short_hash}
+                  </span>
+                  {c.message}
+                </span>
+                <span className="text-[11px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
+                  {c.date.slice(0, 10)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Remote HTTPS / Gemini Web App Streamable HTTP Helper */}
+      <details className="pt-4 border-t text-xs" style={{ borderColor: "var(--hairline)" }}>
+        <summary className="cursor-pointer font-medium" style={{ color: "var(--ink-2)" }}>
+          Connect Gemini Web App (gemini.google.com) via Streamable HTTP MCP
+        </summary>
+        <div className="mt-3 space-y-2" style={{ color: "var(--ink-2)" }}>
+          <p>
+            Expose MemoryDeck over HTTPS with Tailscale Funnel or Cloudflare Tunnel, then add the{" "}
+            <span className="font-mono">/mcp</span> URL under Gemini Settings, Connected Apps, Custom apps:
+          </p>
+          <div className="flex items-center gap-2">
+            <pre
+              className="flex-1 px-3 py-2 rounded-lg font-mono text-[11px] overflow-x-auto"
+              style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink)" }}
+            >
+              memorydeck-mcp --http --port 7842 --token YOUR_SECRET
+            </pre>
+            <button
+              onClick={() => copyText("memorydeck-mcp --http --port 7842 --token YOUR_SECRET", "HTTP MCP command")}
+              className="h-8 px-2.5 rounded-lg btn-subtle cursor-pointer"
+            >
+              Copy
+            </button>
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
