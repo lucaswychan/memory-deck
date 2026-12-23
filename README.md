@@ -173,8 +173,8 @@ Most MCP servers silently burn **1,000–2,200+ tokens on every single turn** ju
 ### Build, Install & Launch from Source
 
 ```bash
-git clone https://github.com/lucaswychan/MemoryDeck.git
-cd MemoryDeck
+git clone https://github.com/lucaswychan/memory-deck.git
+cd memory-deck
 npm install
 
 # Run in hot-reload dev mode
