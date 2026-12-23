@@ -1,13 +1,5 @@
 import React, { useEffect, useState } from "react";
-import {
-  ExternalLink,
-  GitCommitHorizontal,
-  Layers3,
-  PlugZap,
-  Power,
-  Stethoscope,
-  Zap,
-} from "lucide-react";
+import { ExternalLink, GitCommitHorizontal, Power, RefreshCw, Stethoscope } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, McpHealthReport } from "../types";
 import { AgentIcon, StatusDot } from "./AgentIcon";
@@ -23,11 +15,15 @@ export function TrayPopover() {
       const s = await api.getSnapshot();
       setSnapshot(s);
     } catch (e) {
-      setToast(`Error: ${String(e)}`);
+      setToast(String(e));
     }
   };
 
   useEffect(() => {
+    // Sync theme with main window preference
+    if (localStorage.getItem("memorydeck-theme") === "dark") {
+      document.documentElement.classList.add("dark");
+    }
     load();
     const unsubs: Array<() => void> = [];
     api.onTrayOpened(() => load()).then((u) => unsubs.push(u));
@@ -45,10 +41,10 @@ export function TrayPopover() {
     setBusy("sync");
     try {
       const rep = await api.autoDiscoverSyncAll();
-      flash(`1-Click Synced ${rep.synced_agents} agent(s) (${rep.errors} errors)`);
+      flash(`Synced ${rep.synced_agents} agents (${rep.errors} errors)`);
       await load();
     } catch (e) {
-      flash(`Sync failed: ${String(e)}`);
+      flash(String(e));
     } finally {
       setBusy(null);
     }
@@ -58,10 +54,10 @@ export function TrayPopover() {
     setBusy(agentId);
     try {
       await api.connectAgentOneClick(agentId);
-      flash(`Connected & synced ${agentId}!`);
+      flash(`Connected ${agentId}`);
       await load();
     } catch (e) {
-      flash(`Connect failed: ${String(e)}`);
+      flash(String(e));
     } finally {
       setBusy(null);
     }
@@ -72,13 +68,9 @@ export function TrayPopover() {
     try {
       const rep = await api.checkMcpHealth();
       setMcpHealth(rep);
-      flash(
-        rep.reachable
-          ? `MCP OK (${rep.tool_count} tools · ${rep.latency_ms}ms)`
-          : `MCP unreachable: ${rep.message}`
-      );
+      flash(rep.reachable ? `MCP ready (${rep.tool_count} tools, ${rep.latency_ms} ms)` : rep.message);
     } catch (e) {
-      flash(`MCP check failed: ${String(e)}`);
+      flash(String(e));
     } finally {
       setBusy(null);
     }
@@ -98,47 +90,50 @@ export function TrayPopover() {
   };
 
   const b = snapshot?.budgets;
-  const memPct = b ? Math.min(100, Math.round((b.hermes_memory_chars / b.hermes_memory_limit) * 100)) : 0;
-  const usrPct = b ? Math.min(100, Math.round((b.hermes_user_chars / b.hermes_user_limit) * 100)) : 0;
 
   return (
-    <div className="h-screen w-screen bg-[#0c1018] text-slate-100 flex flex-col border border-slate-700/70 rounded-xl overflow-hidden">
+    <div
+      className="h-screen w-screen flex flex-col border rounded-xl overflow-hidden"
+      style={{ backgroundColor: "var(--canvas)", borderColor: "var(--hairline-strong)", color: "var(--ink)" }}
+    >
       {/* Header */}
-      <div className="px-4 py-3 bg-[#111726] border-b border-slate-800 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-sky-400 flex items-center justify-center">
-            <Layers3 className="w-4 h-4 text-white" />
-          </div>
-          <div>
-            <div className="text-[13px] font-semibold text-white leading-tight">MemoryDeck</div>
-            <div className="text-[10px] font-mono text-slate-400">
-              {snapshot?.config.hostname ?? "…"} ·{" "}
-              {snapshot?.ollama_status.model_ready ? "Hybrid RRF" : "Rust FTS5"}
-            </div>
+      <div
+        className="px-4 py-3 border-b flex items-center justify-between"
+        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+      >
+        <div>
+          <div className="text-[13px] font-semibold">MemoryDeck</div>
+          <div className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
+            {snapshot?.config.hostname ?? "Mac"} ({b ? `${b.total_per_turn_tokens_est} tok/turn` : "…"})
           </div>
         </div>
         <button
           onClick={() => api.openMainDashboard()}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-200 text-[11px] font-medium cursor-pointer"
+          className="h-7 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+          style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink)" }}
         >
-          Dashboard
+          <span>Open</span>
           <ExternalLink className="w-3 h-3" />
         </button>
       </div>
 
       {toast && (
-        <div className="mx-3 mt-2 px-2.5 py-1.5 rounded-md bg-indigo-950/90 border border-indigo-500/40 text-[11px] text-indigo-200">
+        <div
+          className="mx-3 mt-2 px-3 py-1.5 rounded-md text-xs border"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline-strong)", color: "var(--ink)" }}
+        >
           {toast}
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-2">
-        {/* New Unconnected Detected Agents in Tray */}
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
         {snapshot && snapshot.unconnected_detected.length > 0 && (
-          <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300 uppercase tracking-wider">
-              <PlugZap className="w-3 h-3" />
-              New Agent Detected
+          <div
+            className="p-2.5 rounded-md border space-y-1.5"
+            style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline-strong)" }}
+          >
+            <div className="text-xs font-medium" style={{ color: "var(--ink)" }}>
+              New agent detected
             </div>
             <div className="flex flex-wrap gap-1.5">
               {snapshot.unconnected_detected.map((a) => (
@@ -146,146 +141,120 @@ export function TrayPopover() {
                   key={a.id}
                   onClick={() => handleConnect(a.id)}
                   disabled={busy !== null}
-                  className="px-2 py-1 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-[11px] text-emerald-200 font-medium cursor-pointer"
+                  className="h-6 px-2 rounded border text-[11px] font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--ok-soft)",
+                    borderColor: "var(--hairline)",
+                    color: "var(--ok)",
+                  }}
                 >
-                  + Connect {a.display_name}
+                  Connect {a.display_name}
                 </button>
               ))}
             </div>
           </div>
         )}
 
-        <div className="flex items-center justify-between px-1">
-          <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
-            Connected Agents
-          </span>
-          <span className="text-[10px] font-mono text-slate-400">
-            {snapshot?.agents.filter((a) => a.overall_status === "green").length ?? 0}/
-            {snapshot?.agents.filter((a) => a.enabled).length ?? 0} healthy
-          </span>
-        </div>
-
-        <div className="space-y-1.5">
+        <div
+          className="rounded-md border divide-y overflow-hidden"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+        >
           {snapshot?.agents
             .filter((a) => a.enabled)
             .map((a) => (
               <div
                 key={a.id}
-                className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#121827] border border-slate-800/80"
+                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                style={{ borderColor: "var(--hairline)" }}
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <StatusDot status={a.overall_status} />
-                  <AgentIcon icon={a.icon} className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-100 truncate">
-                      {a.display_name}
-                    </div>
-                    <div className="text-[10px] text-slate-400 truncate">{a.mcp_detail}</div>
-                  </div>
+                  <AgentIcon icon={a.icon} className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-medium truncate">{a.display_name}</span>
                 </div>
-                <span className="text-[10px] font-mono text-slate-500 shrink-0 ml-2">
-                  {a.linked_skills_count}sk
+                <span className="text-[11px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
+                  {a.linked_skills_count} skills
                 </span>
               </div>
             ))}
         </div>
 
-        {/* Context & Hermes Compact Budget Strip */}
         {b && (
-          <div className="p-2.5 rounded-lg bg-[#121827] border border-slate-800/80 space-y-2">
-            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-slate-500">
-              <span>Context & Hermes Budgets</span>
-              <span className="font-mono text-slate-400">
-                AGENTS ~{b.agents_md_tokens_est} tok
+          <div
+            className="px-3 py-2.5 rounded-md border space-y-1.5 text-xs tabular"
+            style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+          >
+            <div className="flex justify-between">
+              <span style={{ color: "var(--ink-2)" }}>Hermes MEMORY.md</span>
+              <span style={{ color: b.hermes_memory_over_budget ? "var(--err)" : "var(--ink)" }}>
+                {b.hermes_memory_chars} / {b.hermes_memory_limit}
               </span>
             </div>
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-300">Hermes MEMORY.md</span>
-                <span className={`font-mono ${b.hermes_memory_over_budget ? "text-rose-400 font-semibold" : "text-slate-400"}`}>
-                  {b.hermes_memory_chars}/{b.hermes_memory_limit}
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    b.hermes_memory_over_budget ? "bg-rose-500" : memPct > 85 ? "bg-amber-400" : "bg-emerald-400"
-                  }`}
-                  style={{ width: `${memPct}%` }}
-                />
-              </div>
-            </div>
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-300">Hermes USER.md</span>
-                <span className={`font-mono ${b.hermes_user_over_budget ? "text-rose-400 font-semibold" : "text-slate-400"}`}>
-                  {b.hermes_user_chars}/{b.hermes_user_limit}
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    b.hermes_user_over_budget ? "bg-rose-500" : usrPct > 85 ? "bg-amber-400" : "bg-sky-400"
-                  }`}
-                  style={{ width: `${usrPct}%` }}
-                />
-              </div>
+            <div className="flex justify-between">
+              <span style={{ color: "var(--ink-2)" }}>Hermes USER.md</span>
+              <span style={{ color: b.hermes_user_over_budget ? "var(--err)" : "var(--ink)" }}>
+                {b.hermes_user_chars} / {b.hermes_user_limit}
+              </span>
             </div>
           </div>
         )}
 
         {mcpHealth && (
-          <div className="px-2.5 py-2 rounded-lg bg-[#121827] border border-slate-800/80 text-[11px] flex items-center justify-between">
-            <span className="text-slate-300 font-mono">{mcpHealth.engine_active}</span>
-            <span className={mcpHealth.reachable ? "text-emerald-400" : "text-rose-400"}>
-              {mcpHealth.reachable
-                ? `${mcpHealth.tool_count} tools · ${mcpHealth.latency_ms}ms`
-                : "Offline"}
+          <div className="px-1 text-[11px] tabular flex justify-between" style={{ color: "var(--ink-2)" }}>
+            <span>MCP search</span>
+            <span style={{ color: mcpHealth.reachable ? "var(--ok)" : "var(--err)" }}>
+              {mcpHealth.reachable ? `${mcpHealth.tool_count} tools (${mcpHealth.latency_ms} ms)` : "Offline"}
             </span>
           </div>
         )}
       </div>
 
-      {/* Footer Quick Actions */}
-      <div className="p-3 bg-[#101522] border-t border-slate-800 space-y-2">
+      <div
+        className="p-3 border-t space-y-2"
+        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+      >
         <div className="grid grid-cols-2 gap-2">
           <button
             onClick={handleAutoSync}
             disabled={busy !== null}
-            className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+            className="h-8 px-2.5 rounded-md text-xs font-medium text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: "var(--accent)" }}
           >
-            <Zap className="w-3.5 h-3.5" />
-            1-Click Sync
+            <RefreshCw className={`w-3.5 h-3.5 ${busy === "sync" ? "animate-spin" : ""}`} />
+            <span>Sync all</span>
           </button>
           <button
             onClick={handleHealth}
             disabled={busy !== null}
-            className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-medium border border-slate-700 cursor-pointer"
+            className="h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink)" }}
           >
-            <Stethoscope className="w-3.5 h-3.5 text-sky-400" />
-            Probe MCP
+            <Stethoscope className="w-3.5 h-3.5" />
+            <span>Check MCP</span>
           </button>
         </div>
 
-        <div className="flex items-center justify-between pt-0.5">
+        <div className="flex items-center justify-between pt-0.5 text-[11px]">
           {snapshot?.config.machine_role === "primary_historian" ? (
             <button
               onClick={handleSnapshot}
               disabled={busy !== null}
-              className="flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-sky-300 cursor-pointer"
+              className="inline-flex items-center gap-1 cursor-pointer hover:underline"
+              style={{ color: "var(--ink-2)" }}
             >
               <GitCommitHorizontal className="w-3.5 h-3.5" />
-              Snapshot Git ({snapshot.git.dirty_files.length} dirty)
+              <span>Snapshot Git ({snapshot.git.dirty_files.length})</span>
             </button>
           ) : (
-            <span className="text-[11px] text-slate-500">Secondary node (Syncthing)</span>
+            <span style={{ color: "var(--ink-3)" }}>Secondary node</span>
           )}
           <button
             onClick={() => api.quitApp()}
-            className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-rose-400 cursor-pointer"
+            className="inline-flex items-center gap-1 cursor-pointer hover:underline"
+            style={{ color: "var(--ink-3)" }}
           >
             <Power className="w-3 h-3" />
-            Quit
+            <span>Quit</span>
           </button>
         </div>
       </div>

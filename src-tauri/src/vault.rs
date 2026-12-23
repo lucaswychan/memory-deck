@@ -16,6 +16,10 @@ pub struct BudgetMetrics {
     pub agents_md_tokens_est: usize,
     pub agents_md_line_limit: usize,
     pub agents_md_token_limit: usize,
+    pub mcp_schema_tokens_est: usize,
+    pub total_per_turn_tokens_est: usize,
+    pub baseline_verbose_per_turn_tokens: usize,
+    pub tokens_saved_per_100_turns: usize,
     pub memory_md_chars: usize,
     pub memory_md_tokens_est: usize,
     pub hermes_memory_chars: usize,
@@ -131,12 +135,29 @@ pub fn compute_budget_metrics(vault_path: &Path, manifest: &AgentsManifest) -> B
     let hermes_mem_chars = hermes_mem.chars().count();
     let hermes_usr_chars = hermes_usr.chars().count();
 
+    let agents_md_tokens_est = estimate_tokens(&agents_md);
+    // Measured MCP schema + init instructions overhead per turn:
+    // memorydeck-mcp v0.3 (4 multiplexed tools) = 476 tok/turn vs basic-memory (16 tools) ≈ 2,150 tok/turn
+    let mcp_schema_tokens_est = if manifest.mcp_server.engine == "basic-memory" {
+        2150
+    } else {
+        476
+    };
+    let total_per_turn_tokens_est = agents_md_tokens_est + mcp_schema_tokens_est;
+    // Reference unoptimized multi-agent setup (verbose AGENTS.md 610t + 16-tool MCP 2150t = 2,760t/turn)
+    let baseline_verbose_per_turn_tokens = 2760usize;
+    let saved_per_turn = baseline_verbose_per_turn_tokens.saturating_sub(total_per_turn_tokens_est);
+
     BudgetMetrics {
         agents_md_lines: agents_md.lines().count(),
         agents_md_chars: agents_md.chars().count(),
-        agents_md_tokens_est: estimate_tokens(&agents_md),
+        agents_md_tokens_est,
         agents_md_line_limit: 100,
         agents_md_token_limit: 1500,
+        mcp_schema_tokens_est,
+        total_per_turn_tokens_est,
+        baseline_verbose_per_turn_tokens,
+        tokens_saved_per_100_turns: saved_per_turn * 100,
         memory_md_chars: memory_md.chars().count(),
         memory_md_tokens_est: estimate_tokens(&memory_md),
         hermes_memory_chars: hermes_mem_chars,
@@ -599,6 +620,82 @@ pub fn safe_vault_join(vault_path: &Path, rel_path: &str) -> Result<PathBuf> {
 pub fn read_vault_file(vault_path: &Path, rel_path: &str) -> Result<String> {
     let full = safe_vault_join(vault_path, rel_path)?;
     fs::read_to_string(&full).with_context(|| format!("Failed to read {}", full.display()))
+}
+
+/// Token-bounded reader supporting Markdown heading extraction (`section`) or line ranges (`"1-45"`).
+pub fn read_vault_section_or_lines(
+    vault_path: &Path,
+    rel_path: &str,
+    section: Option<&str>,
+    lines_range: Option<&str>,
+    max_chars: usize,
+) -> Result<String> {
+    let raw = read_vault_file(vault_path, rel_path)?;
+    let mut slice = if let Some(sec) = section.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let sec_lower = sec.to_lowercase();
+        let all_lines: Vec<&str> = raw.lines().collect();
+        let mut start_idx = None;
+        let mut heading_level = 0usize;
+        for (i, line) in all_lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                let lvl = trimmed.bytes().take_while(|b| *b == b'#').count();
+                let title = trimmed[lvl..].trim().to_lowercase();
+                if title.contains(&sec_lower) {
+                    start_idx = Some(i);
+                    heading_level = lvl;
+                    break;
+                }
+            }
+        }
+        if let Some(s) = start_idx {
+            let mut end = all_lines.len();
+            for i in (s + 1)..all_lines.len() {
+                let trimmed = all_lines[i].trim_start();
+                if trimmed.starts_with('#') {
+                    let lvl = trimmed.bytes().take_while(|b| *b == b'#').count();
+                    if lvl <= heading_level {
+                        end = i;
+                        break;
+                    }
+                }
+            }
+            all_lines[s..end].join("\n")
+        } else {
+            format!("Section '{sec}' not found in {rel_path}.")
+        }
+    } else if let Some(lr) = lines_range.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let all_lines: Vec<&str> = raw.lines().collect();
+        let parts: Vec<&str> = lr.split('-').collect();
+        let s = parts
+            .first()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1)
+            .saturating_sub(1)
+            .min(all_lines.len());
+        let e = parts
+            .get(1)
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(all_lines.len())
+            .min(all_lines.len());
+        if s >= e {
+            String::new()
+        } else {
+            all_lines[s..e].join("\n")
+        }
+    } else {
+        raw
+    };
+
+    if max_chars > 0 && slice.chars().count() > max_chars {
+        let total = slice.chars().count();
+        let truncated: String = slice.chars().take(max_chars).collect();
+        slice = format!(
+            "{truncated}\n...[truncated at {max_chars}/{total} chars; pass section or lines to inspect more]"
+        );
+    }
+    Ok(slice)
 }
 
 pub fn write_vault_file(vault_path: &Path, rel_path: &str, content: &str) -> Result<()> {

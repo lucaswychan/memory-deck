@@ -31,92 +31,6 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
       .map((s) => s.trim())
       .filter(Boolean);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanId = id
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-_]/g, "-");
-    if (!cleanId || !displayName.trim()) {
-      setError("Agent ID and Display Name are required.");
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const adapter: AgentAdapter = {
-        id: cleanId,
-        display_name: displayName.trim(),
-        icon,
-        enabled: true,
-        detect_paths: splitLines(detectPaths),
-        detect_cli: detectCli.trim() || null,
-        rules_mapping: {
-          mode: rulesMode,
-          source: "AGENTS.md",
-          targets: rulesMode === "none" ? [] : splitLines(rulesTargets),
-        },
-        skills_mapping: {
-          mode: skillsMode,
-          targets: skillsMode === "none" ? [] : splitLines(skillsTargets),
-          yaml_path: skillsMode === "yaml_array_inject" ? yamlPath.trim() : null,
-          disabled_skills: [],
-        },
-        memory_mapping: {
-          mode: "none",
-        },
-        mcp_mapping: {
-          targets: mcpPath.trim()
-            ? [
-                {
-                  config_path: mcpPath.trim(),
-                  format: mcpFormat,
-                  root_key: mcpRootKey.trim() || "mcpServers",
-                  entry_style: mcpStyle,
-                },
-              ]
-            : [],
-        },
-      };
-      await onSave(adapter);
-      onClose();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const applyPreset = (preset: {
-    id: string;
-    name: string;
-    icon: string;
-    detect: string;
-    cli: string;
-    rMode: string;
-    rTargets: string;
-    sMode: string;
-    sTargets: string;
-    mcpPath: string;
-    mcpFormat: string;
-    mcpRoot: string;
-    mcpStyle: string;
-  }) => {
-    setId(preset.id);
-    setDisplayName(preset.name);
-    setIcon(preset.icon);
-    setDetectPaths(preset.detect);
-    setDetectCli(preset.cli);
-    setRulesMode(preset.rMode);
-    setRulesTargets(preset.rTargets);
-    setSkillsMode(preset.sMode);
-    setSkillsTargets(preset.sTargets);
-    setMcpPath(preset.mcpPath);
-    setMcpFormat(preset.mcpFormat);
-    setMcpRootKey(preset.mcpRoot);
-    setMcpStyle(preset.mcpStyle);
-  };
-
   const quickPresets = [
     {
       id: "cline",
@@ -151,7 +65,7 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
     },
     {
       id: "continue",
-      name: "Continue.dev",
+      name: "Continue",
       icon: "bot",
       detect: "~/.continue",
       cli: "",
@@ -166,19 +80,89 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
     },
   ];
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanId = id.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-");
+    if (!cleanId || !displayName.trim()) {
+      setError("Enter both an agent ID and display name.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const adapter: AgentAdapter = {
+        id: cleanId,
+        display_name: displayName.trim(),
+        icon,
+        enabled: true,
+        detect_paths: splitLines(detectPaths),
+        detect_cli: detectCli.trim() || null,
+        rules_mapping: {
+          mode: rulesMode,
+          source: "AGENTS.md",
+          targets: rulesMode === "none" ? [] : splitLines(rulesTargets),
+        },
+        skills_mapping: {
+          mode: skillsMode,
+          targets: skillsMode === "none" ? [] : splitLines(skillsTargets),
+          yaml_path: skillsMode === "yaml_array_inject" ? yamlPath.trim() : null,
+          disabled_skills: [],
+        },
+        memory_mapping: { mode: "none" },
+        mcp_mapping: {
+          targets: mcpPath.trim()
+            ? [
+                {
+                  config_path: mcpPath.trim(),
+                  format: mcpFormat,
+                  root_key: mcpRootKey.trim() || "mcpServers",
+                  entry_style: mcpStyle,
+                },
+              ]
+            : [],
+        },
+      };
+      await onSave(adapter);
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const inputStyle = {
+    backgroundColor: "var(--surface-subtle)",
+    borderColor: "var(--hairline)",
+    color: "var(--ink)",
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-2xl bg-[#111624] border border-slate-700/80 shadow-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl rounded-xl border shadow-xl overflow-hidden"
+        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline-strong)" }}
+      >
+        <div
+          className="px-5 py-3.5 border-b flex items-center justify-between"
+          style={{ borderColor: "var(--hairline)" }}
+        >
           <div>
-            <h3 className="text-sm font-semibold text-white">Add Custom Agent Adapter</h3>
-            <p className="text-[11px] text-slate-400">
-              Writes declaratively to ~/agent_vault/registry/agents.manifest.yaml
+            <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+              Add agent adapter
+            </h3>
+            <p className="text-xs" style={{ color: "var(--ink-2)" }}>
+              Saved to registry/agents.manifest.yaml
             </p>
           </div>
           <button
             onClick={onClose}
-            className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            className="p-1 rounded-md cursor-pointer"
+            style={{ color: "var(--ink-2)" }}
           >
             <X className="w-4 h-4" />
           </button>
@@ -186,58 +170,58 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[78vh] overflow-y-auto text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mr-1">
-              Quick Templates:
-            </span>
+            <span style={{ color: "var(--ink-2)" }}>Start from template:</span>
             {quickPresets.map((p) => (
               <button
                 key={p.id}
                 type="button"
-                onClick={() => applyPreset(p)}
-                className="px-2 py-1 rounded-md bg-slate-800 hover:bg-indigo-600/30 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                onClick={() => {
+                  setId(p.id);
+                  setDisplayName(p.name);
+                  setIcon(p.icon);
+                  setDetectPaths(p.detect);
+                  setDetectCli(p.cli);
+                  setRulesMode(p.rMode);
+                  setRulesTargets(p.rTargets);
+                  setSkillsMode(p.sMode);
+                  setSkillsTargets(p.sTargets);
+                  setMcpPath(p.mcpPath);
+                  setMcpFormat(p.mcpFormat);
+                  setMcpRootKey(p.mcpRoot);
+                  setMcpStyle(p.mcpStyle);
+                }}
+                className="h-7 px-2.5 rounded-md border text-xs font-medium cursor-pointer"
+                style={inputStyle}
               >
                 {p.name}
               </button>
             ))}
           </div>
+
           {error && (
-            <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300">
+            <div className="p-2.5 rounded-md" style={{ backgroundColor: "var(--err-soft)", color: "var(--err)" }}>
               {error}
             </div>
           )}
 
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-slate-400 mb-1">Agent ID</label>
-              <input
-                value={id}
-                onChange={(e) => setId(e.target.value)}
-                placeholder="windsurf"
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100 font-mono"
-              />
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Agent ID</label>
+              <input value={id} onChange={(e) => setId(e.target.value)} placeholder="zed" className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">Display Name</label>
-              <input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Windsurf IDE"
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100"
-              />
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Display name</label>
+              <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Zed Editor" className="w-full h-8 px-2.5 rounded-md border" style={inputStyle} />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">Icon</label>
-              <select
-                value={icon}
-                onChange={(e) => setIcon(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100"
-              >
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Icon</label>
+              <select value={icon} onChange={(e) => setIcon(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
                 <option value="terminal">Terminal</option>
-                <option value="sparkles">Sparkles</option>
-                <option value="feather">Feather</option>
-                <option value="cpu">CPU</option>
                 <option value="code">Code</option>
                 <option value="layers">Layers</option>
+                <option value="cpu">CPU</option>
+                <option value="feather">Feather</option>
+                <option value="sparkles">Sparkles</option>
                 <option value="box">Box</option>
                 <option value="bot">Bot</option>
               </select>
@@ -246,56 +230,34 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-400 mb-1">Detect Paths (comma/newline)</label>
-              <input
-                value={detectPaths}
-                onChange={(e) => setDetectPaths(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100 font-mono"
-              />
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Detection paths</label>
+              <input value={detectPaths} onChange={(e) => setDetectPaths(e.target.value)} className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">Detect CLI Binary (optional)</label>
-              <input
-                value={detectCli}
-                onChange={(e) => setDetectCli(e.target.value)}
-                placeholder="windsurf"
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100 font-mono"
-              />
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>CLI binary (optional)</label>
+              <input value={detectCli} onChange={(e) => setDetectCli(e.target.value)} placeholder="zed" className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-800/80">
+          <div className="grid grid-cols-3 gap-3 pt-3 border-t" style={{ borderColor: "var(--hairline)" }}>
             <div>
-              <label className="block text-slate-400 mb-1">Rules Mapping Mode</label>
-              <select
-                value={rulesMode}
-                onChange={(e) => setRulesMode(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100"
-              >
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Rules mode</label>
+              <select value={rulesMode} onChange={(e) => setRulesMode(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
                 <option value="symlink">symlink</option>
                 <option value="copy">copy</option>
                 <option value="none">none</option>
               </select>
             </div>
             <div className="col-span-2">
-              <label className="block text-slate-400 mb-1">Rules Target Path(s)</label>
-              <input
-                value={rulesTargets}
-                onChange={(e) => setRulesTargets(e.target.value)}
-                disabled={rulesMode === "none"}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100 font-mono disabled:opacity-50"
-              />
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Rules target path(s)</label>
+              <input value={rulesTargets} onChange={(e) => setRulesTargets(e.target.value)} disabled={rulesMode === "none"} className="w-full h-8 px-2.5 rounded-md border font-mono disabled:opacity-45" style={inputStyle} />
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-800/80">
+          <div className="grid grid-cols-3 gap-3 pt-3 border-t" style={{ borderColor: "var(--hairline)" }}>
             <div>
-              <label className="block text-slate-400 mb-1">Skills Mapping Mode</label>
-              <select
-                value={skillsMode}
-                onChange={(e) => setSkillsMode(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100"
-              >
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Skills mode</label>
+              <select value={skillsMode} onChange={(e) => setSkillsMode(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
                 <option value="per_skill_symlink">per_skill_symlink</option>
                 <option value="dir_symlink">dir_symlink</option>
                 <option value="yaml_array_inject">yaml_array_inject</option>
@@ -303,45 +265,26 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
               </select>
             </div>
             <div className="col-span-2">
-              <label className="block text-slate-400 mb-1">
-                {skillsMode === "yaml_array_inject" ? "Target YAML File" : "Skills Directory Target(s)"}
-              </label>
-              <input
-                value={skillsTargets}
-                onChange={(e) => setSkillsTargets(e.target.value)}
-                disabled={skillsMode === "none"}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100 font-mono disabled:opacity-50"
-              />
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Skills target path</label>
+              <input value={skillsTargets} onChange={(e) => setSkillsTargets(e.target.value)} disabled={skillsMode === "none"} className="w-full h-8 px-2.5 rounded-md border font-mono disabled:opacity-45" style={inputStyle} />
             </div>
           </div>
 
           {skillsMode === "yaml_array_inject" && (
             <div>
-              <label className="block text-slate-400 mb-1">YAML Array Key Path</label>
-              <input
-                value={yamlPath}
-                onChange={(e) => setYamlPath(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100 font-mono"
-              />
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>YAML array key path</label>
+              <input value={yamlPath} onChange={(e) => setYamlPath(e.target.value)} className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800/80">
+          <div className="grid grid-cols-2 gap-3 pt-3 border-t" style={{ borderColor: "var(--hairline)" }}>
             <div className="col-span-2">
-              <label className="block text-slate-400 mb-1">MCP Config File Path</label>
-              <input
-                value={mcpPath}
-                onChange={(e) => setMcpPath(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100 font-mono"
-              />
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>MCP config path</label>
+              <input value={mcpPath} onChange={(e) => setMcpPath(e.target.value)} className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">Config Format</label>
-              <select
-                value={mcpFormat}
-                onChange={(e) => setMcpFormat(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100"
-              >
+              <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Format</label>
+              <select value={mcpFormat} onChange={(e) => setMcpFormat(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
                 <option value="json">JSON</option>
                 <option value="jsonc">JSONC</option>
                 <option value="toml">TOML</option>
@@ -350,20 +293,12 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-slate-400 mb-1">Root Key</label>
-                <input
-                  value={mcpRootKey}
-                  onChange={(e) => setMcpRootKey(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100 font-mono"
-                />
+                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Root key</label>
+                <input value={mcpRootKey} onChange={(e) => setMcpRootKey(e.target.value)} className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Entry Schema</label>
-                <select
-                  value={mcpStyle}
-                  onChange={(e) => setMcpStyle(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100"
-                >
+                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Schema</label>
+                <select value={mcpStyle} onChange={(e) => setMcpStyle(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
                   <option value="standard">standard</option>
                   <option value="opencode">opencode</option>
                 </select>
@@ -371,20 +306,12 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-            >
+          <div className="pt-3 border-t flex justify-end gap-2" style={{ borderColor: "var(--hairline)" }}>
+            <button type="button" onClick={onClose} className="h-8 px-3 rounded-md border text-xs font-medium cursor-pointer" style={inputStyle}>
               Cancel
             </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Register Agent Adapter"}
+            <button type="submit" disabled={saving} className="h-8 px-4 rounded-md text-xs font-medium text-white cursor-pointer disabled:opacity-50" style={{ backgroundColor: "var(--accent)" }}>
+              {saving ? "Saving…" : "Add agent"}
             </button>
           </div>
         </form>

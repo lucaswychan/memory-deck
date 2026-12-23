@@ -31,6 +31,10 @@ export default function App() {
 
 function DashboardApp() {
   const [tab, setTab] = useState<NavTab>("overview");
+  const [dark, setDark] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("memorydeck-theme") === "dark";
+  });
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [mcpHealth, setMcpHealth] = useState<McpHealthReport | null>(null);
   const [lastSyncReport, setLastSyncReport] = useState<SyncReport | null>(null);
@@ -41,11 +45,16 @@ function DashboardApp() {
   const [toast, setToast] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    localStorage.setItem("memorydeck-theme", dark ? "dark" : "light");
+  }, [dark]);
+
   const notify = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 5500);
+    }, 5000);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -65,11 +74,11 @@ function DashboardApp() {
       setMcpHealth(rep);
       notify(
         rep.reachable
-          ? `MCP healthy (${rep.engine_active}, ${rep.tool_count} tools, ${rep.latency_ms}ms)`
-          : `MCP probe warning: ${rep.message}`
+          ? `Search server ready (${rep.tool_count} tools, ${rep.latency_ms} ms)`
+          : rep.message
       );
     } catch (e) {
-      notify(`MCP check error: ${String(e)}`);
+      notify(`Health check failed: ${String(e)}`);
     } finally {
       setCheckingMcp(false);
     }
@@ -83,7 +92,7 @@ function DashboardApp() {
         setLastSyncReport(rep);
         await refresh();
         notify(
-          `Synced ${rep.synced_agents} agent(s) · ${rep.backed_up_files} backup(s) · ${rep.warnings} warn · ${rep.errors} err`
+          `Synced ${rep.synced_agents} agent(s), ${rep.backed_up_files} backup(s), ${rep.errors} errors`
         );
       } catch (e) {
         notify(`Sync failed: ${String(e)}`);
@@ -100,11 +109,9 @@ function DashboardApp() {
       const rep = await api.autoDiscoverSyncAll();
       setLastSyncReport(rep);
       await refresh();
-      notify(
-        `1-Click Sync complete: wired ${rep.synced_agents} detected agent(s) · ${rep.backed_up_files} backup(s)`
-      );
+      notify(`Synced ${rep.synced_agents} detected agent(s)`);
     } catch (e) {
-      notify(`Auto-discover sync failed: ${String(e)}`);
+      notify(`Sync failed: ${String(e)}`);
     } finally {
       setSyncing(false);
     }
@@ -117,9 +124,9 @@ function DashboardApp() {
         const rep = await api.connectAgentOneClick(agentId);
         setLastSyncReport(rep);
         await refresh();
-        notify(`Connected & synced '${agentId}' to ~/agent_vault!`);
+        notify(`Connected ${agentId}`);
       } catch (e) {
-        notify(`Connect '${agentId}' failed: ${String(e)}`);
+        notify(`Could not connect ${agentId}: ${String(e)}`);
       } finally {
         setSyncing(false);
       }
@@ -131,11 +138,9 @@ function DashboardApp() {
     try {
       const st = await api.reindexHybrid();
       await refresh();
-      notify(
-        `Indexed ${st.total_notes} notes (${st.total_vectors} Ollama vectors, ${st.embedded_now} newly embedded)`
-      );
+      notify(`Indexed ${st.total_notes} notes (${st.total_vectors} vectors)`);
     } catch (e) {
-      notify(`Re-index failed: ${String(e)}`);
+      notify(`Index refresh failed: ${String(e)}`);
     }
   }, [notify, refresh]);
 
@@ -154,18 +159,15 @@ function DashboardApp() {
       const rep = await api.bootstrapFreshVault();
       setLastSyncReport(rep);
       await refresh();
-      notify(`MemoryDeck initialized & synced ${rep.synced_agents} detected agent(s)!`);
+      notify(`Initialized vault and synced ${rep.synced_agents} agent(s)`);
     } catch (e) {
-      notify(`Bootstrap failed: ${String(e)}`);
+      notify(`Setup failed: ${String(e)}`);
     }
   }, [notify, refresh]);
 
   useEffect(() => {
     refresh();
-    api
-      .checkMcpHealth()
-      .then(setMcpHealth)
-      .catch(() => {});
+    api.checkMcpHealth().then(setMcpHealth).catch(() => {});
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -201,7 +203,10 @@ function DashboardApp() {
   }
 
   return (
-    <div className="flex h-screen w-screen bg-[#0b0e14] text-slate-100 overflow-hidden">
+    <div
+      className="flex h-screen w-screen overflow-hidden"
+      style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}
+    >
       <Sidebar
         active={tab}
         onSelect={setTab}
@@ -209,31 +214,44 @@ function DashboardApp() {
         syncing={syncing}
         onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
         onOpenPalette={() => setShowPalette(true)}
+        dark={dark}
+        onToggleTheme={() => setDark((d) => !d)}
       />
 
       <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        <header className="h-10 shrink-0 macos-drag border-b border-slate-800/60 bg-[#0d111a]/90 px-6 flex items-center justify-between">
-          <div className="text-[11px] font-mono text-slate-500">
-            MemoryDeck · Native Rust Hybrid Memory Bank (FTS5 + Local Ollama RRF)
-          </div>
+        {/* Clean macOS drag bar + ephemeral action toast */}
+        <header
+          className="h-10 shrink-0 macos-drag border-b px-8 flex items-center justify-end"
+          style={{ borderColor: "var(--hairline)", backgroundColor: "var(--canvas)" }}
+        >
           {toast && (
-            <div className="macos-no-drag px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/35 text-[11px] text-indigo-200 max-w-xl truncate">
+            <div
+              className="macos-no-drag px-3 py-1 rounded-md border text-xs max-w-lg truncate"
+              style={{
+                backgroundColor: "var(--surface)",
+                borderColor: "var(--hairline-strong)",
+                color: "var(--ink)",
+              }}
+            >
               {toast}
             </div>
           )}
         </header>
 
-        <div className="flex-1 overflow-y-auto px-7 py-6">
+        <div className="flex-1 overflow-y-auto px-8 py-7">
           {loadErr ? (
-            <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
-              Failed to load MemoryDeck snapshot: {loadErr}
+            <div
+              className="p-4 rounded-lg text-xs"
+              style={{ backgroundColor: "var(--err-soft)", color: "var(--err)" }}
+            >
+              Could not load vault telemetry: {loadErr}
             </div>
           ) : !snapshot ? (
-            <div className="h-full flex items-center justify-center text-sm text-slate-400">
-              Loading MemoryDeck telemetry…
+            <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--ink-3)" }}>
+              Loading…
             </div>
           ) : (
-            <div className="max-w-6xl mx-auto pb-10">
+            <div className="max-w-5xl mx-auto pb-12">
               {tab === "overview" && (
                 <OverviewView
                   snapshot={snapshot}

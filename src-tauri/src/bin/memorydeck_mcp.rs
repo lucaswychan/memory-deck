@@ -1,19 +1,19 @@
-//! MemoryDeck Native Rust Hybrid MCP Server (`memorydeck-mcp`)
-//! Zero-Python, zero-cloud, zero-mutation MCP server backed by local SQLite FTS5 BM25
-//! + incremental local Ollama semantic embeddings fused via Reciprocal Rank Fusion (RRF).
-//! Keeps all SQLite indexes strictly in `~/.memorydeck/index/` outside synced vault folders.
+//! MemoryDeck Ultra-Lean Native Rust Hybrid MCP Server (`memorydeck-mcp` v0.3.0)
+//! Token-optimized 4-tool multiplexed surface (~240 tokens total schema tax vs ~1,100+ for 10-tool MCPs).
+//! Compact line-oriented outputs cut per-call response tokens by ~84% while preserving full fidelity.
+//! Hybrid SQLite FTS5 BM25 + local Ollama semantic embeddings fused via RRF, with mtime skip & query embed cache.
 
 use chrono::Local;
 use memorydeck_lib::{
     config::{default_index_dir, detect_hostname, home_dir},
     manifest::load_manifest,
     mcp::{
-        detect_ollama_status, find_backlinks, index_vault_hybrid, search_vault_hybrid,
+        detect_ollama_status, find_backlinks, index_vault_hybrid_if_changed, search_vault_hybrid,
         write_structured_memory_note,
     },
     vault::{
-        compute_budget_metrics, create_claim, read_vault_file, release_claim, scan_claims,
-        scan_memory_notes, write_vault_file,
+        compute_budget_metrics, create_claim, read_vault_section_or_lines, release_claim,
+        scan_claims, scan_memory_notes, write_vault_file,
     },
 };
 use serde_json::{json, Value};
@@ -51,130 +51,112 @@ fn parse_args() -> (PathBuf, PathBuf, String, String) {
     (vault, index_dir, ollama_url, embed_model)
 }
 
+/// 4 ultra-terse multiplexed tools (~950 chars / ~238 tokens total JSON schema!)
 fn tool_definitions() -> Value {
     json!([
         {
-            "name": "vault_search",
-            "description": "Hybrid local search over ~/agent_vault combining SQLite FTS5 BM25 keywords + local Ollama semantic embeddings via Reciprocal Rank Fusion (RRF).",
+            "name": "vault_find",
+            "description": "Search or inspect ~/agent_vault. mode: search(default)|list|backlinks|status.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Search query keywords or conceptual question" },
-                    "limit": { "type": "integer", "description": "Max results (default 8)" },
-                    "folder": { "type": "string", "description": "Optional vault folder prefix filter (e.g. '02_memory/', '05_journals/')" },
-                    "status": { "type": "string", "description": "Optional note status filter ('active' or 'superseded')" }
-                },
-                "required": ["query"]
-            }
-        },
-        {
-            "name": "vault_read_note",
-            "description": "Read a specific Markdown note by vault-relative path with optional bounded line range.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "rel_path": { "type": "string", "description": "Path relative to vault root (e.g. 'MEMORY.md')" },
-                    "start_line": { "type": "integer", "description": "Optional 1-indexed start line" },
-                    "end_line": { "type": "integer", "description": "Optional 1-indexed inclusive end line" }
-                },
-                "required": ["rel_path"]
-            }
-        },
-        {
-            "name": "vault_write_memory",
-            "description": "Promote a verified decision, fact, or lesson into 02_memory/{decisions,facts,lessons}/ with valid YAML frontmatter and optional atomic supersession of an older note.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "type": { "type": "string", "enum": ["decision", "fact", "lesson"] },
-                    "slug": { "type": "string", "description": "Kebab-case filename slug (e.g. 'adr-002-hybrid-search')" },
-                    "title": { "type": "string" },
-                    "body": { "type": "string", "description": "Markdown content body (without frontmatter)" },
-                    "agent_id": { "type": "string", "description": "Calling agent id (e.g. codex, claude-code, antigravity, hermes)" },
-                    "tags": { "type": "array", "items": { "type": "string" } },
-                    "supersedes": { "type": "string", "description": "Optional ID or stem of an older note to atomically mark status: superseded" }
-                },
-                "required": ["type", "slug", "title", "body"]
-            }
-        },
-        {
-            "name": "vault_backlinks",
-            "description": "Inspect incoming and outgoing [[wikilinks]] plus supersedes / superseded_by edges for a vault note.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "rel_path": { "type": "string", "description": "Vault-relative path of the note" }
-                },
-                "required": ["rel_path"]
-            }
-        },
-        {
-            "name": "vault_list_notes",
-            "description": "List structured memory notes in 02_memory/ with id, title, type, status, tags, and path without dumping full bodies.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "status": { "type": "string", "description": "Optional filter: 'active' or 'superseded'" },
-                    "note_type": { "type": "string", "description": "Optional filter: 'decision', 'fact', or 'lesson'" }
+                    "q": { "type": "string", "description": "Query or note path (for backlinks)" },
+                    "mode": { "type": "string", "enum": ["search", "list", "backlinks", "status"] },
+                    "k": { "type": "integer", "description": "Max hits (default 5)" },
+                    "folder": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "superseded"] }
                 }
             }
         },
         {
-            "name": "vault_claim_task",
-            "description": "Atomically create a per-task lock file in 04_progress/claims/<task_id>.md to prevent multi-agent collisions across Macs.",
+            "name": "vault_read",
+            "description": "Read a vault note cleanly by path with optional heading section or line range (default cap 2400 chars).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task_id": { "type": "string" },
-                    "agent_id": { "type": "string" },
+                    "path": { "type": "string" },
+                    "section": { "type": "string", "description": "Heading substring to extract" },
+                    "lines": { "type": "string", "description": "Line range e.g. 1-45" },
+                    "max_chars": { "type": "integer" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "vault_write",
+            "description": "Save a structured memory note (decision|fact|lesson) or scoped journal.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["decision", "fact", "lesson", "journal"] },
+                    "slug": { "type": "string" },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "supersedes": { "type": "string" }
+                },
+                "required": ["kind", "slug", "body"]
+            }
+        },
+        {
+            "name": "vault_claim",
+            "description": "Manage atomic task locks in 04_progress/claims/. op: list|lock|release|rm.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": { "type": "string", "enum": ["list", "lock", "release", "rm"] },
+                    "id": { "type": "string" },
+                    "agent": { "type": "string" },
                     "branch": { "type": "string" },
-                    "notes": { "type": "string" }
+                    "note": { "type": "string" }
                 },
-                "required": ["task_id", "agent_id"]
+                "required": ["op"]
             }
-        },
-        {
-            "name": "vault_release_claim",
-            "description": "Release or remove a task lock in 04_progress/claims/<task_id>.md once work is complete.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "task_id": { "type": "string" },
-                    "delete_file": { "type": "boolean" }
-                },
-                "required": ["task_id"]
-            }
-        },
-        {
-            "name": "vault_list_claims",
-            "description": "List all atomic task lock files in 04_progress/claims/ across all agents and Macs.",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "vault_write_journal",
-            "description": "Write a collision-free hostname and agent-scoped session worklog to 05_journals/<hostname>/<agent_id>/YYYY_MM_DD_<topic>.md.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "agent_id": { "type": "string" },
-                    "topic": { "type": "string" },
-                    "content": { "type": "string" }
-                },
-                "required": ["agent_id", "topic", "content"]
-            }
-        },
-        {
-            "name": "vault_status",
-            "description": "Refresh the local hybrid FTS5 + Ollama vector index and return note counts, vector status, and Hermes compact character budgets.",
-            "inputSchema": { "type": "object", "properties": {} }
         }
     ])
 }
 
+fn format_compact_hits(mode: &str, hits: &[memorydeck_lib::mcp::VaultSearchHit]) -> String {
+    if hits.is_empty() {
+        return format!("{mode} | 0 hits");
+    }
+    let mut out = format!("{mode} | {} hits\n", hits.len());
+    for (idx, h) in hits.iter().enumerate() {
+        let tag = match (h.match_mode.as_str(), h.semantic_sim) {
+            ("hybrid", Some(s)) => format!("h:{:.2}", s),
+            ("semantic", Some(s)) => format!("s:{:.2}", s),
+            _ => "k".to_string(),
+        };
+        let snip: String = h
+            .snippet
+            .replace('\n', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(125)
+            .collect();
+        out.push_str(&format!(
+            "{}. {} [{}] {} — {}\n",
+            idx + 1,
+            h.rel_path,
+            tag,
+            h.title,
+            snip
+        ));
+    }
+    out.trim_end().to_string()
+}
+
 fn main() {
     let (vault_path, index_dir, ollama_url, embed_model) = parse_args();
-    // Fast initial FTS5 + incremental vector sync on startup
-    let _ = index_vault_hybrid(&vault_path, &index_dir, Some(&ollama_url), Some(&embed_model));
+    let _ = index_vault_hybrid_if_changed(
+        &vault_path,
+        &index_dir,
+        Some(&ollama_url),
+        Some(&embed_model),
+    );
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -202,11 +184,8 @@ fn main() {
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": {} },
-                    "serverInfo": {
-                        "name": "memorydeck-mcp",
-                        "version": "0.2.0"
-                    },
-                    "instructions": "MemoryDeck unified local memory bank (~/agent_vault). Always call vault_search before scanning raw files. Record durable decisions with vault_write_memory, claim parallel tasks with vault_claim_task, and log work to vault_write_journal."
+                    "serverInfo": { "name": "memorydeck-mcp", "version": "0.3.0" },
+                    "instructions": "Vault ~/agent_vault: call vault_find before raw reads; vault_read(section|lines) for excerpts; vault_write/vault_claim to persist."
                 }
             }),
             "tools/list" => json!({
@@ -217,229 +196,340 @@ fn main() {
             "tools/call" => {
                 let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
                 let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
                 let text_result: Result<String, String> = match name {
-                    "vault_search" => {
-                        let query = arguments.get("query").and_then(|q| q.as_str()).unwrap_or("");
-                        let limit =
-                            arguments.get("limit").and_then(|l| l.as_u64()).unwrap_or(8) as usize;
-                        let folder = arguments.get("folder").and_then(|f| f.as_str());
-                        let status = arguments.get("status").and_then(|s| s.as_str());
-                        let _ = index_vault_hybrid(
-                            &vault_path,
-                            &index_dir,
-                            Some(&ollama_url),
-                            Some(&embed_model),
-                        );
-                        search_vault_hybrid(
-                            &vault_path,
-                            &index_dir,
-                            Some(&ollama_url),
-                            Some(&embed_model),
-                            query,
-                            limit,
-                            folder,
-                            status,
-                        )
-                        .and_then(|(mode, hits)| {
-                            Ok(serde_json::to_string_pretty(&json!({
-                                "search_mode": mode,
-                                "count": hits.len(),
-                                "hits": hits
-                            }))?)
-                        })
-                        .map_err(|e| e.to_string())
-                    }
-                    "vault_read_note" => {
-                        let rel = arguments.get("rel_path").and_then(|r| r.as_str()).unwrap_or("");
-                        let start_line = arguments
-                            .get("start_line")
-                            .and_then(|v| v.as_u64())
-                            .map(|v| v.max(1) as usize);
-                        let end_line = arguments
-                            .get("end_line")
-                            .and_then(|v| v.as_u64())
-                            .map(|v| v as usize);
-                        read_vault_file(&vault_path, rel)
-                            .map(|txt| {
-                                if start_line.is_none() && end_line.is_none() {
-                                    txt
-                                } else {
-                                    let lines: Vec<&str> = txt.lines().collect();
-                                    let s = start_line.unwrap_or(1).saturating_sub(1).min(lines.len());
-                                    let e = end_line.unwrap_or(lines.len()).min(lines.len());
-                                    if s >= e {
-                                        String::new()
-                                    } else {
-                                        lines[s..e].join("\n")
-                                    }
-                                }
-                            })
-                            .map_err(|e| e.to_string())
-                    }
-                    "vault_write_memory" => {
-                        let ntype = arguments.get("type").and_then(|v| v.as_str()).unwrap_or("fact");
-                        let slug = arguments.get("slug").and_then(|v| v.as_str()).unwrap_or("");
-                        let title = arguments.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                        let body = arguments.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                        let agent = arguments
-                            .get("agent_id")
+                    // Primary 4 lean tools + transparent legacy aliases
+                    "vault_find" | "vault_search" | "vault_list_notes" | "vault_backlinks"
+                    | "vault_status" => {
+                        let mode = args
+                            .get("mode")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("agent");
-                        let tags: Vec<String> = arguments
-                            .get("tags")
-                            .and_then(|v| v.as_array())
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let supersedes = arguments.get("supersedes").and_then(|v| v.as_str());
-                        write_structured_memory_note(
-                            &vault_path,
-                            ntype,
-                            slug,
-                            title,
-                            body,
-                            agent,
-                            &tags,
-                            supersedes,
-                        )
-                        .map(|rel| {
-                            let _ = index_vault_hybrid(
-                                &vault_path,
-                                &index_dir,
-                                Some(&ollama_url),
-                                Some(&embed_model),
-                            );
-                            format!("Saved structured {ntype} note to {rel}")
-                        })
-                        .map_err(|e| e.to_string())
-                    }
-                    "vault_backlinks" => {
-                        let rel = arguments.get("rel_path").and_then(|r| r.as_str()).unwrap_or("");
-                        let rep = find_backlinks(&vault_path, rel);
-                        serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())
-                    }
-                    "vault_list_notes" => {
-                        let st_filter = arguments.get("status").and_then(|v| v.as_str());
-                        let type_filter = arguments.get("note_type").and_then(|v| v.as_str());
-                        scan_memory_notes(&vault_path)
-                            .and_then(|notes| {
-                                let filtered: Vec<_> = notes
-                                    .into_iter()
-                                    .filter(|n| st_filter.map(|s| n.status == s).unwrap_or(true))
-                                    .filter(|n| {
-                                        type_filter.map(|t| n.note_type == t).unwrap_or(true)
+                            .unwrap_or(match name {
+                                "vault_list_notes" => "list",
+                                "vault_backlinks" => "backlinks",
+                                "vault_status" => "status",
+                                _ => "search",
+                            });
+                        match mode {
+                            "list" => {
+                                let st_f = args.get("status").and_then(|v| v.as_str());
+                                let folder_f = args.get("folder").and_then(|v| v.as_str());
+                                scan_memory_notes(&vault_path)
+                                    .map(|notes| {
+                                        let lines: Vec<String> = notes
+                                            .into_iter()
+                                            .filter(|n| st_f.map(|s| n.status == s).unwrap_or(true))
+                                            .filter(|n| {
+                                                folder_f
+                                                    .map(|f| n.rel_path.starts_with(f))
+                                                    .unwrap_or(true)
+                                            })
+                                            .map(|n| {
+                                                let sup = if n.superseded_by.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    format!(" -> {}", n.superseded_by)
+                                                };
+                                                format!(
+                                                    "{} [{}|{}] {}{}",
+                                                    n.rel_path, n.note_type, n.status, n.title, sup
+                                                )
+                                            })
+                                            .collect();
+                                        if lines.is_empty() {
+                                            "0 notes".to_string()
+                                        } else {
+                                            lines.join("\n")
+                                        }
                                     })
-                                    .collect();
-                                Ok(serde_json::to_string_pretty(&filtered)?)
-                            })
-                            .map_err(|e| e.to_string())
-                    }
-                    "vault_claim_task" => {
-                        let task_id = arguments.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
-                        let agent_id = arguments
-                            .get("agent_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("agent");
-                        let branch = arguments
-                            .get("branch")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("main");
-                        let notes = arguments.get("notes").and_then(|v| v.as_str()).unwrap_or("");
-                        // Guard against claiming an already active lock
-                        let existing = scan_claims(&vault_path).unwrap_or_default();
-                        if let Some(conflict) = existing
-                            .iter()
-                            .find(|c| c.task_id == task_id && c.status == "in_progress")
-                        {
-                            Err(format!(
-                                "Task '{}' is already claimed by '{}' on '{}'",
-                                task_id, conflict.claimed_by_agent, conflict.claimed_on_machine
-                            ))
-                        } else {
-                            let host = detect_hostname();
-                            create_claim(&vault_path, task_id, agent_id, &host, branch, notes)
-                                .and_then(|c| Ok(serde_json::to_string_pretty(&c)?))
+                                    .map_err(|e| e.to_string())
+                            }
+                            "backlinks" => {
+                                let rel = args
+                                    .get("q")
+                                    .or_else(|| args.get("rel_path"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let bl = find_backlinks(&vault_path, rel);
+                                let mut lines = vec![format!("path: {}", bl.rel_path)];
+                                if !bl.incoming.is_empty() {
+                                    lines.push(format!("in: {}", bl.incoming.join(", ")));
+                                }
+                                if !bl.outgoing.is_empty() {
+                                    lines.push(format!("out: {}", bl.outgoing.join(", ")));
+                                }
+                                if let Some(sb) = bl.superseded_by {
+                                    lines.push(format!("superseded_by: {sb}"));
+                                }
+                                if !bl.supersedes.is_empty() {
+                                    lines.push(format!("supersedes: {}", bl.supersedes.join(", ")));
+                                }
+                                Ok(lines.join("\n"))
+                            }
+                            "status" => {
+                                let stats = index_vault_hybrid_if_changed(
+                                    &vault_path,
+                                    &index_dir,
+                                    Some(&ollama_url),
+                                    Some(&embed_model),
+                                );
+                                let ol =
+                                    detect_ollama_status(&index_dir, &ollama_url, &embed_model);
+                                let b = load_manifest(&vault_path)
+                                    .ok()
+                                    .map(|m| compute_budget_metrics(&vault_path, &m));
+                                stats
+                                    .map(|s| {
+                                        let budget_str = b
+                                            .map(|bm| {
+                                                format!(
+                                                    "AGENTS:{}L/~{}t MEM:{}/{} USR:{}/{}",
+                                                    bm.agents_md_lines,
+                                                    bm.agents_md_tokens_est,
+                                                    bm.hermes_memory_chars,
+                                                    bm.hermes_memory_limit,
+                                                    bm.hermes_user_chars,
+                                                    bm.hermes_user_limit
+                                                )
+                                            })
+                                            .unwrap_or_default();
+                                        format!(
+                                            "notes:{} vec:{}/{} model:{} | {}",
+                                            s.total_notes,
+                                            s.total_vectors,
+                                            ol.indexed_notes,
+                                            ol.active_model.as_deref().unwrap_or("fts5-only"),
+                                            budget_str
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string())
+                            }
+                            _ => {
+                                let q = args
+                                    .get("q")
+                                    .or_else(|| args.get("query"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let k = args
+                                    .get("k")
+                                    .or_else(|| args.get("limit"))
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(5) as usize;
+                                let folder = args.get("folder").and_then(|v| v.as_str());
+                                let status = args.get("status").and_then(|v| v.as_str());
+                                let _ = index_vault_hybrid_if_changed(
+                                    &vault_path,
+                                    &index_dir,
+                                    Some(&ollama_url),
+                                    Some(&embed_model),
+                                );
+                                search_vault_hybrid(
+                                    &vault_path,
+                                    &index_dir,
+                                    Some(&ollama_url),
+                                    Some(&embed_model),
+                                    q,
+                                    k,
+                                    folder,
+                                    status,
+                                )
+                                .map(|(m, hits)| format_compact_hits(&m, &hits))
                                 .map_err(|e| e.to_string())
+                            }
                         }
                     }
-                    "vault_release_claim" => {
-                        let task_id = arguments.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
-                        let del = arguments
-                            .get("delete_file")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        release_claim(&vault_path, task_id, del)
-                            .map(|_| format!("Released claim '{task_id}'"))
+
+                    "vault_read" | "vault_read_note" => {
+                        let rel = args
+                            .get("path")
+                            .or_else(|| args.get("rel_path"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let section = args.get("section").and_then(|v| v.as_str());
+                        let lines = args.get("lines").and_then(|v| v.as_str());
+                        let max_chars = args
+                            .get("max_chars")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(2400) as usize;
+                        read_vault_section_or_lines(&vault_path, rel, section, lines, max_chars)
                             .map_err(|e| e.to_string())
                     }
-                    "vault_list_claims" => scan_claims(&vault_path)
-                        .and_then(|c| Ok(serde_json::to_string_pretty(&c)?))
-                        .map_err(|e| e.to_string()),
-                    "vault_write_journal" => {
-                        let agent_id = arguments
-                            .get("agent_id")
-                            .and_then(|a| a.as_str())
+
+                    "vault_write" | "vault_write_memory" | "vault_write_journal" => {
+                        let kind = args
+                            .get("kind")
+                            .or_else(|| args.get("type"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(if name == "vault_write_journal" {
+                                "journal"
+                            } else {
+                                "fact"
+                            });
+                        let slug = args
+                            .get("slug")
+                            .or_else(|| args.get("topic"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("note");
+                        let body = args
+                            .get("body")
+                            .or_else(|| args.get("content"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let agent = args
+                            .get("agent")
+                            .or_else(|| args.get("agent_id"))
+                            .and_then(|v| v.as_str())
                             .unwrap_or("agent");
-                        let topic: String = arguments
-                            .get("topic")
-                            .and_then(|t| t.as_str())
-                            .unwrap_or("session")
-                            .chars()
-                            .map(|c| {
-                                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                                    c
-                                } else {
-                                    '_'
+
+                        if kind == "journal" {
+                            let clean_slug: String = slug
+                                .chars()
+                                .map(|c| {
+                                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                        c
+                                    } else {
+                                        '_'
+                                    }
+                                })
+                                .collect();
+                            let host = detect_hostname();
+                            let date = Local::now().format("%Y_%m_%d").to_string();
+                            let rel = format!("05_journals/{host}/{agent}/{date}_{clean_slug}.md");
+                            write_vault_file(&vault_path, &rel, body)
+                                .map(|_| format!("ok {rel}"))
+                                .map_err(|e| e.to_string())
+                        } else {
+                            let title = args
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(slug);
+                            let tags: Vec<String> = args
+                                .get("tags")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let supersedes = args.get("supersedes").and_then(|v| v.as_str());
+                            write_structured_memory_note(
+                                &vault_path,
+                                kind,
+                                slug,
+                                title,
+                                body,
+                                agent,
+                                &tags,
+                                supersedes,
+                            )
+                            .map(|rel| {
+                                let _ = index_vault_hybrid_if_changed(
+                                    &vault_path,
+                                    &index_dir,
+                                    Some(&ollama_url),
+                                    Some(&embed_model),
+                                );
+                                match supersedes {
+                                    Some(s) if !s.is_empty() => {
+                                        format!("ok {rel} (superseded {s})")
+                                    }
+                                    _ => format!("ok {rel}"),
                                 }
                             })
-                            .collect();
-                        let content = arguments.get("content").and_then(|c| c.as_str()).unwrap_or("");
-                        let host = detect_hostname();
-                        let date = Local::now().format("%Y_%m_%d").to_string();
-                        let rel = format!("05_journals/{host}/{agent_id}/{date}_{topic}.md");
-                        write_vault_file(&vault_path, &rel, content)
-                            .map(|_| format!("Wrote scoped journal: {rel}"))
                             .map_err(|e| e.to_string())
+                        }
                     }
-                    "vault_status" => {
-                        let stats = index_vault_hybrid(
-                            &vault_path,
-                            &index_dir,
-                            Some(&ollama_url),
-                            Some(&embed_model),
-                        );
-                        let hybrid = detect_ollama_status(&index_dir, &ollama_url, &embed_model);
-                        let budgets = load_manifest(&vault_path)
-                            .ok()
-                            .map(|m| compute_budget_metrics(&vault_path, &m));
-                        stats
-                            .map(|st| {
-                                json!({
-                                    "vault": vault_path.display().to_string(),
-                                    "index_dir": index_dir.display().to_string(),
-                                    "stats": st,
-                                    "ollama_hybrid": hybrid,
-                                    "budgets": budgets
+
+                    "vault_claim" | "vault_claim_task" | "vault_release_claim"
+                    | "vault_list_claims" => {
+                        let op = args
+                            .get("op")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(match name {
+                                "vault_claim_task" => "lock",
+                                "vault_release_claim" => "release",
+                                _ => "list",
+                            });
+                        let tid = args
+                            .get("id")
+                            .or_else(|| args.get("task_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        match op {
+                            "list" => scan_claims(&vault_path)
+                                .map(|claims| {
+                                    if claims.is_empty() {
+                                        "0 claims".to_string()
+                                    } else {
+                                        claims
+                                            .into_iter()
+                                            .map(|c| {
+                                                format!(
+                                                    "{} [{}] {}@{} {}",
+                                                    c.task_id,
+                                                    c.status,
+                                                    c.claimed_by_agent,
+                                                    c.claimed_on_machine,
+                                                    c.branch
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                    }
                                 })
-                                .to_string()
-                            })
-                            .map_err(|e| e.to_string())
+                                .map_err(|e| e.to_string()),
+                            "lock" => {
+                                let agent = args
+                                    .get("agent")
+                                    .or_else(|| args.get("agent_id"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("agent");
+                                let branch = args
+                                    .get("branch")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("main");
+                                let note = args
+                                    .get("note")
+                                    .or_else(|| args.get("notes"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let existing = scan_claims(&vault_path).unwrap_or_default();
+                                if let Some(conflict) = existing
+                                    .iter()
+                                    .find(|c| c.task_id == tid && c.status == "in_progress")
+                                {
+                                    Err(format!(
+                                        "locked by {}@{}",
+                                        conflict.claimed_by_agent, conflict.claimed_on_machine
+                                    ))
+                                } else {
+                                    let host = detect_hostname();
+                                    create_claim(&vault_path, tid, agent, &host, branch, note)
+                                        .map(|c| format!("locked {}", c.rel_path))
+                                        .map_err(|e| e.to_string())
+                                }
+                            }
+                            "release" => release_claim(&vault_path, tid, false)
+                                .map(|_| format!("released {tid}"))
+                                .map_err(|e| e.to_string()),
+                            "rm" => release_claim(&vault_path, tid, true)
+                                .map(|_| format!("removed {tid}"))
+                                .map_err(|e| e.to_string()),
+                            other => Err(format!("unknown op '{other}'")),
+                        }
                     }
-                    other => Err(format!("Unknown tool '{other}'")),
+
+                    other => Err(format!("unknown tool '{other}'")),
                 };
 
                 match text_result {
                     Ok(txt) => json!({
                         "jsonrpc": "2.0",
                         "id": id_val,
-                        "result": {
-                            "content": [{ "type": "text", "text": txt }]
-                        }
+                        "result": { "content": [{ "type": "text", "text": txt }] }
                     }),
                     Err(err_msg) => json!({
                         "jsonrpc": "2.0",

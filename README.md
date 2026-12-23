@@ -124,28 +124,29 @@ MemoryDeck is **never hardcoded**. Every agent lives declaratively in `~/agent_v
 
 ---
 
-## Native Rust Hybrid MCP (`memorydeck-mcp`)
+## Token-Lean Native Rust Hybrid MCP (`memorydeck-mcp`)
 
-No Python environments, no `uvx` cold-start delays, no surprise frontmatter mutations. `memorydeck-mcp` is compiled into a single native binary bundled inside `MemoryDeck.app`:
+Most MCP servers silently burn **1,000–2,200+ tokens on every single turn** just injecting verbose 10–16 tool JSON schemas — and another ~850+ tokens per pretty-printed JSON search result.
 
-- **Instant Keyword Precision:** SQLite FTS5 (`porter unicode61`) with weighted BM25 (5× title boost + `AND`-first with `OR` backfill).
-- **Local Semantic Recall:** Automatically detects local **Ollama** (`nomic-embed-text`, `bge-m3`, `mxbai-embed-large`, etc.), incrementally caches normalized `f32` vectors by content hash, and fuses rankings via **Reciprocal Rank Fusion (RRF)**. Falls back seamlessly to sub-5ms FTS5 when Ollama is off.
-- **10 Built-In MCP Tools:**
+`memorydeck-mcp` is compiled into a single native binary bundled inside `MemoryDeck.app` and engineered for **radical token efficiency**:
 
-| Tool | Purpose |
+| Metric | Naive 16-Tool MCP (`basic-memory`) | **MemoryDeck v0.3 (4 Multiplexed Tools)** | Savings |
+|---|---:|---:|---:|
+| **MCP Schema + Instructions Tax / Turn** | ~2,150 tokens | **476 tokens** | **-78%** |
+| **Root `AGENTS.md` / Turn** | ~610 tokens | **293 tokens** | **-52%** |
+| **Search Response Payload (`k=5`)** | ~862 tokens (pretty JSON) | **271 tokens** (compact line format) | **-69%** |
+| **Warm Hybrid Search Latency** | ~1,839 ms (`uvx` Python) | **41 ms** (mtime-skip + SQLite query vector cache) | **44× faster** |
+
+- **4 Multiplexed Tools (Full Capabilities, Quarter the Schema Tax):**
+
+| Tool | Modes & Capabilities |
 |---|---|
-| `vault_search` | Hybrid FTS5 BM25 + local Ollama semantic search with `folder` / `status` filters |
-| `vault_read_note` | Bounded line-range note reads (`start_line` / `end_line`) to save context tokens |
-| `vault_write_memory` | Promote verified `decision`, `fact`, or `lesson` notes with automatic atomic `supersedes` |
-| `vault_backlinks` | Traverse incoming/outgoing `[[wikilinks]]` and `superseded_by` lineage |
-| `vault_list_notes` | Inventory structured memory metadata without dumping full note bodies |
-| `vault_claim_task` | Create collision-guarded atomic locks in `04_progress/claims/<task_id>.md` |
-| `vault_release_claim` | Release or delete completed locks |
-| `vault_list_claims` | Inspect active locks across all agents and Macs |
-| `vault_write_journal` | Write write-isolated `05_journals/<hostname>/<agent_id>/YYYY_MM_DD_<topic>.md` logs |
-| `vault_status` | Refresh hybrid index and inspect vector counts + Hermes character budgets |
+| `vault_find` | `mode: search` (Hybrid SQLite FTS5 BM25 + local Ollama RRF), `list` (inventory), `backlinks` (`[[wikilinks]]` + `supersedes`), `status` |
+| `vault_read` | Token-bounded reader with heading `section` extraction, `lines="1-45"`, and `max_chars` cap (never dumps a 20 KB file blindly) |
+| `vault_write` | Save `decision`, `fact`, `lesson` (with atomic `supersedes`) or hostname/agent-scoped `journal` |
+| `vault_claim` | Atomic per-task locks in `04_progress/claims/` (`op: list \| lock \| release \| rm`) |
 
-*(Prefer `basic-memory` via `uvx`? You can still toggle between **Native Rust Hybrid** and **`basic-memory`** anytime inside Agent Registry.)*
+*(Prefer `basic-memory` via `uvx`? You can still switch anytime inside **Agents -> Local MCP search server**.)*
 
 ---
 

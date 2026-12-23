@@ -8,71 +8,70 @@ import {
   Layers,
   Box,
   Bot,
-  CheckCircle2,
+  Check,
   AlertTriangle,
-  XCircle,
-  MinusCircle,
+  X,
+  Minus,
 } from "lucide-react";
 
 export function AgentIcon({ icon, className = "w-4 h-4" }: { icon: string; className?: string }) {
   switch (icon) {
     case "terminal":
-      return <Terminal className={className} />;
+      return <Terminal className={className} strokeWidth={1.75} />;
     case "sparkles":
-      return <Sparkles className={className} />;
+      return <Sparkles className={className} strokeWidth={1.75} />;
     case "feather":
-      return <Feather className={className} />;
+      return <Feather className={className} strokeWidth={1.75} />;
     case "cpu":
-      return <Cpu className={className} />;
+      return <Cpu className={className} strokeWidth={1.75} />;
     case "code":
-      return <Code2 className={className} />;
+      return <Code2 className={className} strokeWidth={1.75} />;
     case "layers":
-      return <Layers className={className} />;
+      return <Layers className={className} strokeWidth={1.75} />;
     case "box":
-      return <Box className={className} />;
+      return <Box className={className} strokeWidth={1.75} />;
     default:
-      return <Bot className={className} />;
+      return <Bot className={className} strokeWidth={1.75} />;
   }
 }
 
-export function StatusPill({
-  status,
-  label,
-}: {
-  status: string;
-  label: string;
-}) {
-  const styles: Record<string, string> = {
-    ok: "bg-emerald-500/12 text-emerald-300 border-emerald-500/25",
-    green: "bg-emerald-500/12 text-emerald-300 border-emerald-500/25",
-    warn: "bg-amber-500/12 text-amber-300 border-amber-500/25",
-    amber: "bg-amber-500/12 text-amber-300 border-amber-500/25",
-    error: "bg-rose-500/12 text-rose-300 border-rose-500/25",
-    red: "bg-rose-500/12 text-rose-300 border-rose-500/25",
-    na: "bg-slate-800/70 text-slate-400 border-slate-700/60",
-    disabled: "bg-slate-800/70 text-slate-400 border-slate-700/60",
-  };
-  const cls = styles[status] ?? styles.na;
+export function StatusIndicator({ status, label }: { status: string; label?: string }) {
+  const isOk = status === "ok" || status === "green";
+  const isWarn = status === "warn" || status === "amber";
+  const isErr = status === "error" || status === "red";
+
+  const color = isOk
+    ? "var(--ok)"
+    : isWarn
+    ? "var(--warn)"
+    : isErr
+    ? "var(--err)"
+    : "var(--ink-3)";
 
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${cls}`}>
-      {(status === "ok" || status === "green") && <CheckCircle2 className="w-3 h-3" />}
-      {(status === "warn" || status === "amber") && <AlertTriangle className="w-3 h-3" />}
-      {(status === "error" || status === "red") && <XCircle className="w-3 h-3" />}
-      {(status === "na" || status === "disabled") && <MinusCircle className="w-3 h-3" />}
-      <span>{label}</span>
+    <span className="inline-flex items-center gap-1.5 text-xs" style={{ color }}>
+      {isOk && <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />}
+      {isWarn && <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />}
+      {isErr && <X className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />}
+      {!isOk && !isWarn && !isErr && <Minus className="w-3 h-3 shrink-0 opacity-60" />}
+      {label && <span className="font-medium">{label}</span>}
     </span>
   );
 }
 
 export function StatusDot({ status }: { status: string }) {
-  const color =
+  const bg =
     status === "green" || status === "ok"
-      ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.65)]"
+      ? "var(--ok)"
       : status === "amber" || status === "warn"
-      ? "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.65)]"
+      ? "var(--warn)"
       : status === "red" || status === "error"
-      ? "bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.65)]"
-      : "bg-slate-600";
-  return <span className={`inline-block w-2 h-2 rounded-full ${color}`} />;
+      ? "var(--err)"
+      : "var(--hairline-strong)";
+  return (
+    <span
+      className="inline-block w-2 h-2 rounded-full shrink-0"
+      style={{ backgroundColor: bg }}
+    />
+  );
 }

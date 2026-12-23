@@ -140,6 +140,10 @@ export interface BudgetMetrics {
   agents_md_tokens_est: number;
   agents_md_line_limit: number;
   agents_md_token_limit: number;
+  mcp_schema_tokens_est: number;
+  total_per_turn_tokens_est: number;
+  baseline_verbose_per_turn_tokens: number;
+  tokens_saved_per_100_turns: number;
   memory_md_chars: number;
   memory_md_tokens_est: number;
   hermes_memory_chars: number;

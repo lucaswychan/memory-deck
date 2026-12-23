@@ -440,6 +440,15 @@ fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
              content_hash TEXT NOT NULL,
              dims INTEGER NOT NULL,
              vector BLOB NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS index_state (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS query_embed_cache (
+             query_key TEXT PRIMARY KEY,
+             model TEXT NOT NULL,
+             vector BLOB NOT NULL
          );",
     )?;
     // Upgrade older notes_meta tables safely if columns are missing
@@ -618,6 +627,94 @@ pub fn index_vault_hybrid(
     })
 }
 
+/// Fast vault mtime+size fingerprint so repeated MCP queries skip full re-indexing when unchanged.
+fn compute_vault_fingerprint(vault_path: &Path) -> String {
+    let mut acc: u64 = 0xcbf29ce484222325;
+    let mut mix = |s: &str| {
+        for b in s.as_bytes() {
+            acc ^= *b as u64;
+            acc = acc.wrapping_mul(0x100000001b3);
+        }
+    };
+    for entry in WalkDir::new(vault_path).into_iter().filter_entry(|e| {
+        let n = e.file_name().to_string_lossy();
+        !matches!(n.as_ref(), ".git" | ".obsidian" | ".trash" | ".index" | "node_modules")
+    }) {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext != "md" && ext != "yaml" && ext != "yml" {
+            continue;
+        }
+        if let Ok(meta) = fs::metadata(path) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            mix(&format!("{}|{}|{}\n", path.display(), meta.len(), mtime));
+        }
+    }
+    format!("{acc:016x}")
+}
+
+/// Skip re-indexing completely when vault files haven't changed (sub-10ms hot queries!).
+pub fn index_vault_hybrid_if_changed(
+    vault_path: &Path,
+    index_dir: &Path,
+    ollama_url: Option<&str>,
+    preferred_model: Option<&str>,
+) -> Result<HybridIndexStats> {
+    let db_path = index_dir.join("memorydeck_fts5.db");
+    let fp = compute_vault_fingerprint(vault_path);
+    if db_path.is_file() {
+        if let Ok(conn) = Connection::open(&db_path) {
+            let _ = ensure_sqlite_schema(&conn);
+            let prev: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM index_state WHERE key = 'vault_fp'",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            if prev.as_deref() == Some(fp.as_str()) {
+                let total_notes = conn
+                    .query_row("SELECT COUNT(*) FROM notes_meta", [], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0) as usize;
+                let total_vectors = conn
+                    .query_row("SELECT COUNT(*) FROM notes_embeddings", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .unwrap_or(0) as usize;
+                let active_model: Option<String> = conn
+                    .query_row("SELECT model FROM notes_embeddings LIMIT 1", [], |r| r.get(0))
+                    .ok();
+                return Ok(HybridIndexStats {
+                    total_notes,
+                    embedded_now: 0,
+                    total_vectors,
+                    active_embedding_model: active_model,
+                });
+            }
+        }
+    }
+    let stats = index_vault_hybrid(vault_path, index_dir, ollama_url, preferred_model)?;
+    if let Ok(conn) = Connection::open(&db_path) {
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO index_state (key, value) VALUES ('vault_fp', ?1)",
+            params![fp],
+        );
+    }
+    Ok(stats)
+}
+
 pub fn index_vault_fts5(vault_path: &Path, index_dir: &Path) -> Result<usize> {
     let stats = index_vault_hybrid(vault_path, index_dir, None, None)?;
     Ok(stats.total_notes)
@@ -709,7 +806,29 @@ pub fn search_vault_hybrid(
     if let (Some(url), Some(pref)) = (ollama_url, preferred_model) {
         let status = detect_ollama_status(index_dir, url, pref);
         if let Some(model) = status.active_model {
-            if let Ok(q_vec) = ollama_embed_text(url, &model, query) {
+            let q_key = format!("{}|{}", model, fnv1a_hex(query.trim()));
+            let cached_vec: Option<Vec<f32>> = conn
+                .query_row(
+                    "SELECT vector FROM query_embed_cache WHERE query_key = ?1",
+                    params![&q_key],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .ok()
+                .map(|b| blob_to_vec(&b));
+
+            let q_vec_opt = if let Some(v) = cached_vec {
+                Some(v)
+            } else if let Ok(v) = ollama_embed_text(url, &model, query) {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO query_embed_cache (query_key, model, vector) VALUES (?1, ?2, ?3)",
+                    params![&q_key, &model, vec_to_blob(&v)],
+                );
+                Some(v)
+            } else {
+                None
+            };
+
+            if let Some(q_vec) = q_vec_opt {
                 let mut stmt = conn.prepare(
                     "SELECT e.rel_path, e.vector, m.status
                      FROM notes_embeddings e
@@ -1400,7 +1519,7 @@ pub fn live_mcp_search(
             json!({ "query": query, "project": spec.project_name }),
         )
     } else {
-        ("vault_search", json!({ "query": query, "limit": 8 }))
+        ("vault_find", json!({ "q": query, "k": 5 }))
     };
 
     let raw_mcp_output = match run_mcp_stdio_session(

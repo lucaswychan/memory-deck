@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Network, Plus, Sparkles, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, GraphNode } from "../types";
 
@@ -9,15 +9,15 @@ interface KnowledgeGraphViewProps {
   onNotify: (msg: string) => void;
 }
 
-const CATEGORY_COLORS: Record<string, { fill: string; stroke: string; badge: string }> = {
-  root: { fill: "#38bdf8", stroke: "#7dd3fc", badge: "bg-sky-500/20 text-sky-300" },
-  context: { fill: "#818cf8", stroke: "#a5b4fc", badge: "bg-indigo-500/20 text-indigo-300" },
-  decision: { fill: "#34d399", stroke: "#6ee7b7", badge: "bg-emerald-500/20 text-emerald-300" },
-  fact: { fill: "#60a5fa", stroke: "#93c5fd", badge: "bg-blue-500/20 text-blue-300" },
-  lesson: { fill: "#fbbf24", stroke: "#fcd34d", badge: "bg-amber-500/20 text-amber-300" },
-  skill: { fill: "#c084fc", stroke: "#d8b4fe", badge: "bg-purple-500/20 text-purple-300" },
-  journal: { fill: "#94a3b8", stroke: "#cbd5e1", badge: "bg-slate-700 text-slate-300" },
-  claim: { fill: "#fb7185", stroke: "#fda4af", badge: "bg-rose-500/20 text-rose-300" },
+const NODE_COLORS: Record<string, string> = {
+  root: "#0055ff",
+  context: "#475569",
+  decision: "#15803d",
+  fact: "#0369a1",
+  lesson: "#b45309",
+  skill: "#6d28d9",
+  journal: "#64748b",
+  claim: "#b91c1c",
 };
 
 export function KnowledgeGraphView({
@@ -32,12 +32,11 @@ export function KnowledgeGraphView({
   const [catFilter, setCatFilter] = useState<string>("all");
   const [showCreate, setShowCreate] = useState(false);
 
-  // New memory note form state
   const [noteType, setNoteType] = useState<"decision" | "fact" | "lesson">("decision");
   const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [tags, setTags] = useState("architecture, vault");
+  const [tags, setTags] = useState("architecture");
   const [supersedesId, setSupersedesId] = useState("");
   const [creating, setCreating] = useState(false);
 
@@ -48,10 +47,8 @@ export function KnowledgeGraphView({
 
   const positions = useMemo(() => {
     const map = new Map<string, { x: number; y: number }>();
-    const w = 720;
-    const h = 440;
-    const cx = w / 2;
-    const cy = h / 2;
+    const cx = 360;
+    const cy = 225;
 
     const roots = visibleNodes.filter((n) => n.category === "root");
     const inner = visibleNodes.filter((n) =>
@@ -62,26 +59,28 @@ export function KnowledgeGraphView({
     );
 
     roots.forEach((n, i) => {
-      const angle = (i / Math.max(1, roots.length)) * Math.PI * 2 - Math.PI / 2;
-      const r = roots.length === 1 ? 0 : 62;
-      map.set(n.id, { x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r });
+      const a = (i / Math.max(1, roots.length)) * Math.PI * 2 - Math.PI / 2;
+      const r = roots.length === 1 ? 0 : 60;
+      map.set(n.id, { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
     });
     inner.forEach((n, i) => {
-      const angle = (i / Math.max(1, inner.length)) * Math.PI * 2 - Math.PI / 3;
-      map.set(n.id, { x: cx + Math.cos(angle) * 145, y: cy + Math.sin(angle) * 130 });
+      const a = (i / Math.max(1, inner.length)) * Math.PI * 2 - Math.PI / 3;
+      map.set(n.id, { x: cx + Math.cos(a) * 145, y: cy + Math.sin(a) * 130 });
     });
     outer.forEach((n, i) => {
-      const angle = (i / Math.max(1, outer.length)) * Math.PI * 2 + Math.PI / 6;
-      map.set(n.id, { x: cx + Math.cos(angle) * 265, y: cy + Math.sin(angle) * 185 });
+      const a = (i / Math.max(1, outer.length)) * Math.PI * 2 + Math.PI / 6;
+      map.set(n.id, { x: cx + Math.cos(a) * 265, y: cy + Math.sin(a) * 185 });
     });
     return map;
   }, [visibleNodes]);
 
-  const visibleEdges = useMemo(() => {
-    return snapshot.knowledge_graph.edges.filter(
-      (e) => positions.has(e.source) && positions.has(e.target)
-    );
-  }, [snapshot.knowledge_graph.edges, positions]);
+  const visibleEdges = useMemo(
+    () =>
+      snapshot.knowledge_graph.edges.filter(
+        (e) => positions.has(e.source) && positions.has(e.target)
+      ),
+    [snapshot.knowledge_graph.edges, positions]
+  );
 
   const selectNode = async (node: GraphNode) => {
     setSelectedNode(node);
@@ -89,7 +88,7 @@ export function KnowledgeGraphView({
       const txt = await api.readVaultFile(node.rel_path);
       setNoteContent(txt);
     } catch (e) {
-      setNoteContent(`Error loading ${node.rel_path}: ${String(e)}`);
+      setNoteContent(`Could not read ${node.rel_path}: ${String(e)}`);
     }
   };
 
@@ -116,9 +115,9 @@ export function KnowledgeGraphView({
       setSupersedesId("");
       setShowCreate(false);
       await onRefresh();
-      onNotify(`Saved & indexed new ${noteType}: ${rel}`);
+      onNotify(`Saved ${rel}`);
     } catch (err) {
-      onNotify(`Failed saving note: ${String(err)}`);
+      onNotify(`Could not save note: ${String(err)}`);
     } finally {
       setCreating(false);
     }
@@ -130,77 +129,80 @@ export function KnowledgeGraphView({
       )
     : [];
 
+  const inputStyle = {
+    backgroundColor: "var(--surface-subtle)",
+    borderColor: "var(--hairline)",
+    color: "var(--ink)",
+  };
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-white tracking-tight">
-            Knowledge Graph & Memory Studio
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Live <span className="font-mono text-slate-300">[[wikilink]]</span> &{" "}
-            <span className="font-mono text-amber-300">superseded_by</span> graph across{" "}
-            {snapshot.knowledge_graph.nodes.length} vault notes and{" "}
-            {snapshot.knowledge_graph.edges.length} edges — zero Obsidian.app required
+          <h1 className="text-2xl font-semibold" style={{ color: "var(--ink)" }}>
+            Knowledge graph
+          </h1>
+          <p className="text-[13px] mt-1" style={{ color: "var(--ink-2)" }}>
+            Inspect links and decision supersession across {snapshot.knowledge_graph.nodes.length} vault notes.
           </p>
         </div>
 
         <button
-          onClick={() => setShowCreate((v) => !v)}
-          className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+          onClick={() => setShowCreate(true)}
+          className="h-8 px-3.5 rounded-md text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
+          style={{ backgroundColor: "var(--accent)" }}
         >
           <Plus className="w-3.5 h-3.5" />
-          New Memory Note
+          <span>New memory note</span>
         </button>
       </div>
 
-      {/* Category Filter Strip */}
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        {["all", "root", "context", "decision", "fact", "lesson", "skill", "journal"].map((c) => (
-          <button
-            key={c}
-            onClick={() => setCatFilter(c)}
-            className={`px-2.5 py-1 rounded-full border capitalize cursor-pointer transition-colors ${
-              catFilter === c
-                ? "bg-indigo-600/25 border-indigo-400/50 text-white"
-                : "bg-[#111623] border-slate-800 text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            {c}
-          </button>
-        ))}
+      {/* Filter pills */}
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        {["all", "root", "context", "decision", "fact", "lesson", "skill", "journal"].map((c) => {
+          const active = catFilter === c;
+          return (
+            <button
+              key={c}
+              onClick={() => setCatFilter(c)}
+              className="h-7 px-2.5 rounded-md border capitalize cursor-pointer transition-colors"
+              style={{
+                backgroundColor: active ? "var(--accent-soft)" : "var(--surface)",
+                borderColor: active ? "var(--accent)" : "var(--hairline)",
+                color: active ? "var(--accent)" : "var(--ink-2)",
+                fontWeight: active ? 600 : 450,
+              }}
+            >
+              {c}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Interactive SVG Graph + Inspector */}
-      <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
-        <div className="xl:col-span-3 rounded-xl bg-[#0d121e] border border-slate-800/80 overflow-hidden relative">
-          <div className="px-4 py-2.5 border-b border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
-            <span className="flex items-center gap-1.5">
-              <Network className="w-3.5 h-3.5 text-sky-400" />
-              Interactive Vault Topology
-            </span>
-            <span className="font-mono">
-              Solid = [[wikilink]] · Dashed amber = supersedes
-            </span>
+      {/* Split Graph + Inspector */}
+      <div
+        className="rounded-lg border overflow-hidden grid grid-cols-1 xl:grid-cols-12"
+        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+      >
+        <div
+          className="xl:col-span-7 border-b xl:border-b-0 xl:border-r"
+          style={{ borderColor: "var(--hairline)" }}
+        >
+          <div
+            className="px-4 py-2 border-b flex items-center justify-between text-[11px]"
+            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink-2)" }}
+          >
+            <span>{visibleNodes.length} notes, {visibleEdges.length} connections</span>
+            <span>Solid line = wikilink, dashed = supersedes</span>
           </div>
 
-          <svg viewBox="0 0 720 440" className="w-full h-[440px] bg-[#090d16]">
-            <defs>
-              <radialGradient id="vaultGlow" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#6366f1" stopOpacity="0.16" />
-                <stop offset="100%" stopColor="#090d16" stopOpacity="0" />
-              </radialGradient>
-            </defs>
-            <circle cx="360" cy="220" r="220" fill="url(#vaultGlow)" />
-
-            {/* Edges */}
+          <svg viewBox="0 0 720 450" className="w-full h-[450px]" style={{ backgroundColor: "var(--surface)" }}>
             {visibleEdges.map((edge, idx) => {
               const s = positions.get(edge.source)!;
               const t = positions.get(edge.target)!;
-              const highlighted =
-                selectedNode &&
-                (edge.source === selectedNode.id || edge.target === selectedNode.id);
-              const isSupersede = edge.kind === "supersedes";
+              const active =
+                selectedNode && (edge.source === selectedNode.id || edge.target === selectedNode.id);
+              const isSup = edge.kind === "supersedes";
               return (
                 <line
                   key={idx}
@@ -208,60 +210,53 @@ export function KnowledgeGraphView({
                   y1={s.y}
                   x2={t.x}
                   y2={t.y}
-                  stroke={isSupersede ? "#fbbf24" : highlighted ? "#38bdf8" : "#334155"}
-                  strokeWidth={highlighted ? 2.1 : 1.1}
-                  strokeOpacity={highlighted ? 0.95 : 0.45}
-                  strokeDasharray={isSupersede ? "5 4" : undefined}
+                  stroke={isSup ? "#b45309" : active ? "#0055ff" : "var(--hairline-strong)"}
+                  strokeWidth={active ? 2 : 1}
+                  strokeOpacity={active ? 0.95 : 0.65}
+                  strokeDasharray={isSup ? "4 3" : undefined}
                 />
               );
             })}
 
-            {/* Nodes */}
             {visibleNodes.map((node) => {
               const pos = positions.get(node.id);
               if (!pos) return null;
-              const style = CATEGORY_COLORS[node.category] ?? CATEGORY_COLORS.context;
-              const isSelected = selectedNode?.id === node.id;
-              const isSuperseded = node.status === "superseded";
-              const r = node.category === "root" ? 11 : isSelected ? 10 : 7.5;
-              const shortLabel =
-                node.label.length > 22 ? `${node.label.slice(0, 20)}…` : node.label;
+              const fill = NODE_COLORS[node.category] ?? "#475569";
+              const isSel = selectedNode?.id === node.id;
+              const isSup = node.status === "superseded";
+              const r = node.category === "root" ? 9 : isSel ? 8.5 : 6;
+              const label = node.label.length > 22 ? `${node.label.slice(0, 20)}…` : node.label;
 
               return (
-                <g
-                  key={node.id}
-                  onClick={() => selectNode(node)}
-                  className="cursor-pointer"
-                >
-                  {isSelected && (
+                <g key={node.id} onClick={() => selectNode(node)} className="cursor-pointer">
+                  {isSel && (
                     <circle
                       cx={pos.x}
                       cy={pos.y}
-                      r={r + 6}
+                      r={r + 5}
                       fill="none"
-                      stroke={style.stroke}
+                      stroke={fill}
                       strokeWidth="1.5"
-                      strokeOpacity="0.7"
                     />
                   )}
                   <circle
                     cx={pos.x}
                     cy={pos.y}
                     r={r}
-                    fill={style.fill}
-                    fillOpacity={isSuperseded ? 0.35 : 0.92}
-                    stroke={isSelected ? "#ffffff" : style.stroke}
-                    strokeWidth={isSelected ? 2 : 1}
+                    fill={fill}
+                    fillOpacity={isSup ? 0.3 : 1}
+                    stroke="var(--surface)"
+                    strokeWidth="1.5"
                   />
                   <text
                     x={pos.x}
                     y={pos.y + r + 13}
                     textAnchor="middle"
-                    fill={isSelected ? "#f8fafc" : "#94a3b8"}
+                    fill={isSel ? "var(--ink)" : "var(--ink-2)"}
+                    fontWeight={isSel ? 600 : 400}
                     fontSize="9.5"
-                    fontFamily="ui-monospace, SFMono-Regular, monospace"
                   >
-                    {shortLabel}
+                    {label}
                   </text>
                 </g>
               );
@@ -269,167 +264,111 @@ export function KnowledgeGraphView({
           </svg>
         </div>
 
-        {/* Selected Node Inspector */}
-        <div className="xl:col-span-2 rounded-xl bg-[#111623] border border-slate-800/80 flex flex-col overflow-hidden">
+        {/* Right Markdown Reader */}
+        <div className="xl:col-span-5 flex flex-col" style={{ backgroundColor: "var(--surface-subtle)" }}>
           {selectedNode ? (
             <>
-              <div className="px-4 py-3 border-b border-slate-800 space-y-1">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded ${
-                      (CATEGORY_COLORS[selectedNode.category] ?? CATEGORY_COLORS.context).badge
-                    }`}
-                  >
-                    {selectedNode.category}
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-400">
-                    {selectedNode.status}
-                  </span>
-                </div>
-                <div className="text-sm font-semibold text-white truncate">
+              <div className="px-4 py-3 border-b space-y-0.5" style={{ borderColor: "var(--hairline)" }}>
+                <div className="text-sm font-semibold truncate" style={{ color: "var(--ink)" }}>
                   {selectedNode.label}
                 </div>
-                <div className="text-[11px] font-mono text-slate-500 truncate">
-                  {selectedNode.rel_path}
+                <div className="text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
+                  {selectedNode.rel_path} ({selectedNode.category}, {selectedNode.status})
                 </div>
               </div>
 
               {connectedEdges.length > 0 && (
-                <div className="px-4 py-2 border-b border-slate-800/70 bg-[#0c101a] text-[11px] space-y-1">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                    Connected Links ({connectedEdges.length})
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {connectedEdges.slice(0, 6).map((e, i) => {
-                      const otherId = e.source === selectedNode.id ? e.target : e.source;
-                      const dir = e.source === selectedNode.id ? "→" : "←";
-                      return (
-                        <button
-                          key={i}
-                          onClick={() => {
-                            const targetNode = snapshot.knowledge_graph.nodes.find(
-                              (n) => n.id === otherId
-                            );
-                            if (targetNode) selectNode(targetNode);
-                          }}
-                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-indigo-500/25 font-mono text-[10px] text-sky-300 cursor-pointer"
-                        >
-                          {dir} {otherId.split("/").pop()}
-                        </button>
-                      );
-                    })}
-                  </div>
+                <div className="px-4 py-2 border-b flex flex-wrap gap-1.5" style={{ borderColor: "var(--hairline)" }}>
+                  {connectedEdges.slice(0, 6).map((e, i) => {
+                    const otherId = e.source === selectedNode.id ? e.target : e.source;
+                    return (
+                      <button
+                        key={i}
+                        onClick={() => {
+                          const target = snapshot.knowledge_graph.nodes.find((n) => n.id === otherId);
+                          if (target) selectNode(target);
+                        }}
+                        className="px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer"
+                        style={{
+                          backgroundColor: "var(--surface)",
+                          borderColor: "var(--hairline)",
+                          color: "var(--accent)",
+                        }}
+                      >
+                        {otherId.split("/").pop()}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
-              <pre className="flex-1 p-4 bg-[#0a0d14] text-[11px] font-mono text-slate-300 whitespace-pre-wrap overflow-y-auto max-h-[320px]">
-                {noteContent || "Click a node on the graph to preview its full Markdown note."}
+              <pre
+                className="flex-1 p-4 text-[11px] font-mono whitespace-pre-wrap overflow-y-auto max-h-[360px]"
+                style={{ color: "var(--ink)" }}
+              >
+                {noteContent || "Select any node in the graph to read its Markdown note."}
               </pre>
             </>
           ) : (
-            <div className="p-6 text-xs text-slate-500">
-              Click any node to inspect its Markdown content and backlinks.
+            <div className="p-5 text-xs" style={{ color: "var(--ink-3)" }}>
+              Select a node to inspect its note.
             </div>
           )}
         </div>
       </div>
 
-      {/* Create Memory Modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-[#111624] border border-slate-700/80 shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-sky-400" />
-                <h3 className="text-sm font-semibold text-white">Promote Structured Memory Note</h3>
-              </div>
-              <button
-                onClick={() => setShowCreate(false)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
+        <div onClick={() => setShowCreate(false)} className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-xl border shadow-xl overflow-hidden"
+            style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline-strong)" }}
+          >
+            <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: "var(--hairline)" }}>
+              <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+                New memory note
+              </h3>
+              <button onClick={() => setShowCreate(false)} className="p-1 cursor-pointer" style={{ color: "var(--ink-2)" }}>
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleCreateMemory} className="p-5 space-y-3 text-xs">
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Type</label>
-                  <select
-                    value={noteType}
-                    onChange={(e) => setNoteType(e.target.value as "decision" | "fact" | "lesson")}
-                    className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100"
-                  >
-                    <option value="decision">Decision (ADR)</option>
+                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Type</label>
+                  <select value={noteType} onChange={(e) => setNoteType(e.target.value as "decision" | "fact" | "lesson")} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
+                    <option value="decision">Decision</option>
                     <option value="fact">Fact</option>
-                    <option value="lesson">Lesson Learned</option>
+                    <option value="lesson">Lesson</option>
                   </select>
                 </div>
                 <div className="col-span-2">
-                  <label className="block text-slate-400 mb-1">Slug</label>
-                  <input
-                    value={slug}
-                    onChange={(e) => setSlug(e.target.value)}
-                    placeholder="002-rust-hybrid-mcp"
-                    className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 font-mono text-slate-100"
-                  />
+                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Filename slug</label>
+                  <input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="adr-002-hybrid-search" className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
                 </div>
               </div>
-
               <div>
-                <label className="block text-slate-400 mb-1">Title</label>
-                <input
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Adopt Native Rust Hybrid Search (FTS5 + Ollama RRF)"
-                  className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 text-slate-100"
-                />
+                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Title</label>
+                <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Decision or lesson title" className="w-full h-8 px-2.5 rounded-md border" style={inputStyle} />
               </div>
-
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 mb-1">Tags (comma separated)</label>
-                  <input
-                    value={tags}
-                    onChange={(e) => setTags(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 font-mono text-slate-100"
-                  />
+                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Tags</label>
+                  <input value={tags} onChange={(e) => setTags(e.target.value)} className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Supersedes Note ID (optional)</label>
-                  <input
-                    value={supersedesId}
-                    onChange={(e) => setSupersedesId(e.target.value)}
-                    placeholder="ADR-001-..."
-                    className="w-full px-2.5 py-2 rounded-lg bg-[#0b0e16] border border-slate-700 font-mono text-slate-100"
-                  />
+                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Supersedes ID (optional)</label>
+                  <input value={supersedesId} onChange={(e) => setSupersedesId(e.target.value)} placeholder="ADR-001" className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
                 </div>
               </div>
-
               <div>
-                <label className="block text-slate-400 mb-1">Markdown Body (supports [[wikilinks]])</label>
-                <textarea
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  rows={5}
-                  placeholder="## Context&#10;Why this matters...&#10;&#10;## Decision&#10;Concrete details..."
-                  className="w-full p-2.5 rounded-lg bg-[#0b0e16] border border-slate-700 font-mono text-slate-100"
-                />
+                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Markdown body</label>
+                <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={5} className="w-full p-2.5 rounded-md border font-mono" style={inputStyle} />
               </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowCreate(false)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {creating ? "Indexing…" : "Save & Vectorize Note"}
+              <div className="pt-2 border-t flex justify-end gap-2" style={{ borderColor: "var(--hairline)" }}>
+                <button type="button" onClick={() => setShowCreate(false)} className="h-8 px-3 rounded-md border cursor-pointer" style={inputStyle}>Cancel</button>
+                <button type="submit" disabled={creating} className="h-8 px-4 rounded-md text-white font-medium cursor-pointer disabled:opacity-50" style={{ backgroundColor: "var(--accent)" }}>
+                  {creating ? "Saving…" : "Save note"}
                 </button>
               </div>
             </form>

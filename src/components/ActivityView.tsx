@@ -1,14 +1,5 @@
 import React, { useState } from "react";
-import {
-  ArrowRight,
-  BookMarked,
-  Clock,
-  Lock,
-  Plus,
-  Radio,
-  ScrollText,
-  Unlock,
-} from "lucide-react";
+import { Plus, Unlock } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, VaultChangeEvent } from "../types";
 
@@ -25,7 +16,6 @@ export function ActivityView({ snapshot, liveEvents, onRefresh, onNotify }: Acti
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [previewContent, setPreviewContent] = useState<string>("");
 
-  // Quick claim creator state
   const [showNewClaim, setShowNewClaim] = useState(false);
   const [newTaskId, setNewTaskId] = useState("");
   const [newAgent, setNewAgent] = useState("antigravity");
@@ -38,7 +28,7 @@ export function ActivityView({ snapshot, liveEvents, onRefresh, onNotify }: Acti
       const txt = await api.readVaultFile(relPath);
       setPreviewContent(txt);
     } catch (e) {
-      setPreviewContent(`Failed to read ${relPath}: ${String(e)}`);
+      setPreviewContent(`Could not read ${relPath}: ${String(e)}`);
     }
   };
 
@@ -46,13 +36,9 @@ export function ActivityView({ snapshot, liveEvents, onRefresh, onNotify }: Acti
     try {
       await api.releaseClaim(taskId, deleteFile);
       await onRefresh();
-      onNotify(
-        deleteFile
-          ? `Deleted stale lock '${taskId}'`
-          : `Marked task claim '${taskId}' as released`
-      );
+      onNotify(deleteFile ? `Removed lock ${taskId}` : `Released lock ${taskId}`);
     } catch (e) {
-      onNotify(`Release failed: ${String(e)}`);
+      onNotify(`Could not release lock: ${String(e)}`);
     }
   };
 
@@ -65,9 +51,9 @@ export function ActivityView({ snapshot, liveEvents, onRefresh, onNotify }: Acti
       setNewNotes("");
       setShowNewClaim(false);
       await onRefresh();
-      onNotify(`Created atomic task lock '${newTaskId.trim()}'`);
+      onNotify(`Locked task ${newTaskId.trim()}`);
     } catch (err) {
-      onNotify(`Failed creating claim: ${String(err)}`);
+      onNotify(`Could not lock task: ${String(err)}`);
     }
   };
 
@@ -75,208 +61,226 @@ export function ActivityView({ snapshot, liveEvents, onRefresh, onNotify }: Acti
     statusFilter === "all" ? true : n.status === statusFilter
   );
 
+  const inputStyle = {
+    backgroundColor: "var(--surface)",
+    borderColor: "var(--hairline)",
+    color: "var(--ink)",
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-white tracking-tight">
-            Live Activity Feed & Atomic Task Claims
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Real-time Rust <span className="font-mono text-slate-300">notify</span> stream over <span className="font-mono text-slate-300">05_journals/</span>, <span className="font-mono text-slate-300">02_memory/</span>, and <span className="font-mono text-slate-300">04_progress/claims/</span>
+          <h1 className="text-2xl font-semibold" style={{ color: "var(--ink)" }}>
+            Activity & locks
+          </h1>
+          <p className="text-[13px] mt-1" style={{ color: "var(--ink-2)" }}>
+            Monitor file activity across machines, release stale task claims, and browse scoped session logs.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs">
-          <Radio className="w-3.5 h-3.5 animate-pulse" />
-          <span>File Watcher Live</span>
-        </div>
+        <span className="inline-flex items-center gap-2 text-xs" style={{ color: "var(--ok)" }}>
+          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: "var(--ok)" }} />
+          Watching ~/agent_vault
+        </span>
       </div>
 
-      {/* Live Watcher Ticker */}
       {liveEvents.length > 0 && (
-        <div className="p-3 rounded-xl bg-[#0e1526] border border-sky-500/30 space-y-1">
-          <div className="text-[10px] uppercase tracking-wider font-semibold text-sky-300">
-            Real-Time Vault File Events
+        <div
+          className="px-4 py-2.5 rounded-lg border text-xs space-y-1"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+        >
+          <div className="font-medium" style={{ color: "var(--ink)" }}>
+            Recent file changes
           </div>
-          {liveEvents.slice(0, 4).map((ev, i) => (
-            <div key={i} className="text-[11px] font-mono text-slate-300 flex items-center justify-between gap-2">
-              <span className="truncate">
-                [{ev.kind}] {ev.paths.join(", ")}
+          {liveEvents.slice(0, 3).map((ev, i) => (
+            <div key={i} className="flex justify-between font-mono text-[11px]" style={{ color: "var(--ink-2)" }}>
+              <span className="truncate">{ev.paths.join(", ")}</span>
+              <span className="tabular shrink-0 ml-3" style={{ color: "var(--ink-3)" }}>
+                {ev.timestamp.slice(11, 19)}
               </span>
-              <span className="text-slate-500 shrink-0">{ev.timestamp.slice(11, 19)}</span>
             </div>
           ))}
         </div>
       )}
 
       {/* Atomic Task Claims */}
-      <section className="p-4 rounded-xl bg-[#111623] border border-slate-800/80 space-y-3">
+      <section className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-amber-400" />
-            <h3 className="text-sm font-semibold text-white">
-              Atomic Task Claims (`04_progress/claims/*.md`)
-            </h3>
-          </div>
+          <h2 className="text-base font-semibold" style={{ color: "var(--ink)" }}>
+            Atomic task claims
+          </h2>
           <button
             onClick={() => setShowNewClaim((v) => !v)}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+            className="h-7 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+            style={inputStyle}
           >
             <Plus className="w-3.5 h-3.5" />
-            New Claim
+            <span>New lock</span>
           </button>
         </div>
 
         {showNewClaim && (
           <form
             onSubmit={handleCreateClaim}
-            className="p-3 rounded-lg bg-[#0c101a] border border-slate-800 grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs"
+            className="p-3.5 rounded-lg border grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs"
+            style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
           >
             <input
               value={newTaskId}
               onChange={(e) => setNewTaskId(e.target.value)}
-              placeholder="task-slug (e.g. backtest-vol-fix)"
-              className="px-2.5 py-1.5 rounded bg-[#0a0d14] border border-slate-700 font-mono text-slate-100"
+              placeholder="task-slug"
+              className="h-8 px-2.5 rounded-md border font-mono"
+              style={inputStyle}
             />
             <select
               value={newAgent}
               onChange={(e) => setNewAgent(e.target.value)}
-              className="px-2.5 py-1.5 rounded bg-[#0a0d14] border border-slate-700 text-slate-100"
+              className="h-8 px-2 rounded-md border"
+              style={inputStyle}
             >
               {snapshot.manifest.agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.display_name}
-                </option>
+                <option key={a.id} value={a.id}>{a.display_name}</option>
               ))}
             </select>
             <input
               value={newBranch}
               onChange={(e) => setNewBranch(e.target.value)}
-              placeholder="branch (main)"
-              className="px-2.5 py-1.5 rounded bg-[#0a0d14] border border-slate-700 font-mono text-slate-100"
+              placeholder="branch"
+              className="h-8 px-2.5 rounded-md border font-mono"
+              style={inputStyle}
             />
             <button
               type="submit"
-              className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer"
+              className="h-8 px-3 rounded-md text-xs font-medium text-white cursor-pointer"
+              style={{ backgroundColor: "var(--accent)" }}
             >
-              Lock Task
+              Lock task
             </button>
             <input
               value={newNotes}
               onChange={(e) => setNewNotes(e.target.value)}
-              placeholder="Optional scope / notes…"
-              className="md:col-span-4 px-2.5 py-1.5 rounded bg-[#0a0d14] border border-slate-700 text-slate-100"
+              placeholder="Scope or notes (optional)"
+              className="md:col-span-4 h-8 px-2.5 rounded-md border"
+              style={inputStyle}
             />
           </form>
         )}
 
-        {snapshot.claims.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            No active task locks in <span className="font-mono">04_progress/claims/</span>.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-            {snapshot.claims.map((claim) => {
+        <div
+          className="rounded-lg border divide-y overflow-hidden"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+        >
+          {snapshot.claims.length === 0 ? (
+            <div className="p-4 text-xs" style={{ color: "var(--ink-3)" }}>
+              No task claims in 04_progress/claims/.
+            </div>
+          ) : (
+            snapshot.claims.map((claim) => {
               const active = claim.status === "in_progress";
               return (
                 <div
                   key={claim.task_id}
-                  className={`p-3 rounded-lg border flex items-start justify-between gap-3 ${
-                    active
-                      ? "bg-[#12192b] border-amber-500/30"
-                      : "bg-[#0c101a] border-slate-800/80 opacity-75"
-                  }`}
+                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  style={{ borderColor: "var(--hairline)" }}
                 >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-mono font-semibold text-white">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold" style={{ color: "var(--ink)" }}>
                         {claim.task_id}
                       </span>
                       <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${
-                          active
-                            ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                            : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                        }`}
+                        className="text-[11px] font-medium"
+                        style={{ color: active ? "var(--warn)" : "var(--ok)" }}
                       >
                         {claim.status}
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono text-slate-400">
-                      {claim.claimed_by_agent} @ {claim.claimed_on_machine} · branch:{" "}
-                      <span className="text-sky-300">{claim.branch}</span>
-                    </div>
-                    <div className="text-[10px] text-slate-500 flex items-center gap-1">
-                      <Clock className="w-3 h-3" />
-                      {claim.started_at}
+                    <div className="text-[11px]" style={{ color: "var(--ink-2)" }}>
+                      {claim.claimed_by_agent} on {claim.claimed_on_machine}, branch{" "}
+                      <span className="font-mono">{claim.branch}</span>
                     </div>
                   </div>
 
-                  <div className="flex flex-col gap-1 shrink-0">
+                  <div className="flex items-center gap-2">
                     {active && (
                       <button
                         onClick={() => handleRelease(claim.task_id, false)}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-[11px] font-medium cursor-pointer"
+                        className="h-7 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          backgroundColor: "var(--surface-subtle)",
+                          borderColor: "var(--hairline)",
+                          color: "var(--ink)",
+                        }}
                       >
                         <Unlock className="w-3 h-3" />
-                        Release Lock
+                        <span>Release lock</span>
                       </button>
                     )}
                     <button
                       onClick={() => handleRelease(claim.task_id, true)}
-                      className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-[11px] cursor-pointer"
+                      className="text-xs cursor-pointer hover:underline"
+                      style={{ color: "var(--ink-3)" }}
                     >
                       Remove
                     </button>
                   </div>
                 </div>
               );
-            })}
-          </div>
-        )}
+            })
+          )}
+        </div>
       </section>
 
-      {/* Journals & Memory Notes Split Panel */}
-      <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
-        <div className="xl:col-span-3 rounded-xl bg-[#111623] border border-slate-800/80 overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 bg-[#0b0f18] p-1 rounded-lg border border-slate-800">
+      {/* Journals & Memory Ledger */}
+      <div
+        className="rounded-lg border overflow-hidden grid grid-cols-1 xl:grid-cols-12"
+        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+      >
+        <div
+          className="xl:col-span-7 border-b xl:border-b-0 xl:border-r"
+          style={{ borderColor: "var(--hairline)" }}
+        >
+          <div
+            className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2"
+            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)" }}
+          >
+            <div className="flex items-center gap-1 text-xs">
               <button
                 onClick={() => setFeedTab("journals")}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                  feedTab === "journals"
-                    ? "bg-indigo-600 text-white"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                className="h-7 px-2.5 rounded-md font-medium cursor-pointer"
+                style={{
+                  backgroundColor: feedTab === "journals" ? "var(--surface)" : "transparent",
+                  color: feedTab === "journals" ? "var(--ink)" : "var(--ink-2)",
+                  border: feedTab === "journals" ? "1px solid var(--hairline)" : "1px solid transparent",
+                }}
               >
-                <ScrollText className="w-3.5 h-3.5" />
-                Scoped Journals ({snapshot.journals.length})
+                Session journals ({snapshot.journals.length})
               </button>
               <button
                 onClick={() => setFeedTab("memory")}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                  feedTab === "memory"
-                    ? "bg-indigo-600 text-white"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                className="h-7 px-2.5 rounded-md font-medium cursor-pointer"
+                style={{
+                  backgroundColor: feedTab === "memory" ? "var(--surface)" : "transparent",
+                  color: feedTab === "memory" ? "var(--ink)" : "var(--ink-2)",
+                  border: feedTab === "memory" ? "1px solid var(--hairline)" : "1px solid transparent",
+                }}
               >
-                <BookMarked className="w-3.5 h-3.5" />
-                Memory Notes ({snapshot.memory_notes.length})
+                Memory notes ({snapshot.memory_notes.length})
               </button>
             </div>
 
             {feedTab === "memory" && (
-              <div className="flex items-center gap-1 text-[11px]">
+              <div className="flex items-center gap-1 text-xs">
                 {(["all", "active", "superseded"] as const).map((st) => (
                   <button
                     key={st}
                     onClick={() => setStatusFilter(st)}
-                    className={`px-2 py-0.5 rounded cursor-pointer capitalize ${
-                      statusFilter === st
-                        ? "bg-slate-700 text-white"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
+                    className="px-2 py-0.5 rounded capitalize cursor-pointer"
+                    style={{
+                      backgroundColor: statusFilter === st ? "var(--accent-soft)" : "transparent",
+                      color: statusFilter === st ? "var(--accent)" : "var(--ink-3)",
+                    }}
                   >
                     {st}
                   </button>
@@ -285,94 +289,84 @@ export function ActivityView({ snapshot, liveEvents, onRefresh, onNotify }: Acti
             )}
           </div>
 
-          <div className="divide-y divide-slate-800/70 max-h-[420px] overflow-y-auto">
+          <div className="divide-y max-h-[420px] overflow-y-auto" style={{ borderColor: "var(--hairline)" }}>
             {feedTab === "journals"
               ? snapshot.journals.map((j) => (
                   <button
                     key={j.rel_path}
                     onClick={() => openPreview(j.rel_path)}
-                    className={`w-full text-left px-4 py-3 hover:bg-slate-800/35 transition-colors cursor-pointer ${
-                      previewPath === j.rel_path ? "bg-indigo-500/10" : ""
-                    }`}
+                    className="w-full text-left px-4 py-3 cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: previewPath === j.rel_path ? "var(--accent-soft)" : "transparent",
+                      borderColor: "var(--hairline)",
+                    }}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-white truncate">{j.title}</span>
-                      <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-semibold truncate" style={{ color: "var(--ink)" }}>
+                        {j.title}
+                      </span>
+                      <span className="text-[11px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
                         {j.modified_at.slice(0, 16).replace("T", " ")}
                       </span>
                     </div>
-                    <div className="mt-1 flex items-center gap-1.5 text-[10px] font-mono">
-                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
-                        {j.agent_id}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                        {j.hostname}
-                      </span>
-                      <span className="text-slate-500 truncate">{j.filename}</span>
+                    <div className="mt-0.5 text-[11px]" style={{ color: "var(--ink-3)" }}>
+                      {j.agent_id} on {j.hostname}
                     </div>
-                    <p className="mt-1.5 text-[11px] text-slate-400 line-clamp-2">{j.snippet}</p>
+                    <p className="mt-1 text-xs line-clamp-2 max-w-[72ch]" style={{ color: "var(--ink-2)" }}>
+                      {j.snippet}
+                    </p>
                   </button>
                 ))
               : filteredNotes.map((n) => (
                   <button
                     key={n.rel_path}
                     onClick={() => openPreview(n.rel_path)}
-                    className={`w-full text-left px-4 py-3 hover:bg-slate-800/35 transition-colors cursor-pointer ${
-                      previewPath === n.rel_path ? "bg-indigo-500/10" : ""
-                    }`}
+                    className="w-full text-left px-4 py-3 cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: previewPath === n.rel_path ? "var(--accent-soft)" : "transparent",
+                      borderColor: "var(--hairline)",
+                    }}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold uppercase ${
-                            n.status === "superseded"
-                              ? "bg-slate-800 text-slate-400 line-through"
-                              : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                          }`}
-                        >
-                          {n.status}
-                        </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 uppercase">
-                          {n.note_type}
-                        </span>
-                        <span className="text-xs font-semibold text-white truncate">
-                          {n.title}
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-mono text-slate-500 shrink-0">
-                        {n.updated_by}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span
+                        className={`text-xs font-semibold truncate ${n.status === "superseded" ? "line-through opacity-65" : ""}`}
+                        style={{ color: "var(--ink)" }}
+                      >
+                        {n.title}
+                      </span>
+                      <span
+                        className="text-[11px] shrink-0"
+                        style={{ color: n.status === "superseded" ? "var(--ink-3)" : "var(--ok)" }}
+                      >
+                        {n.note_type}, {n.status}
                       </span>
                     </div>
                     {n.superseded_by && (
-                      <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-mono text-amber-300">
-                        <ArrowRight className="w-3 h-3" /> Superseded by {n.superseded_by}
+                      <div className="mt-0.5 text-[11px]" style={{ color: "var(--warn)" }}>
+                        Replaced by {n.superseded_by}
                       </div>
                     )}
-                    <p className="mt-1 text-[11px] text-slate-400 line-clamp-2">{n.snippet}</p>
-                    <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                      {n.tags.map((t) => (
-                        <span
-                          key={t}
-                          className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800/90 text-slate-400"
-                        >
-                          #{t}
-                        </span>
-                      ))}
-                    </div>
+                    <p className="mt-1 text-xs line-clamp-2 max-w-[72ch]" style={{ color: "var(--ink-2)" }}>
+                      {n.snippet}
+                    </p>
                   </button>
                 ))}
           </div>
         </div>
 
-        {/* Note Preview Pane */}
-        <div className="xl:col-span-2 rounded-xl bg-[#111623] border border-slate-800/80 overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-slate-800 text-xs font-mono text-slate-300 truncate">
-            {previewPath ?? "Select a journal or memory note to inspect"}
+        {/* Preview Pane */}
+        <div className="xl:col-span-5 flex flex-col" style={{ backgroundColor: "var(--surface-subtle)" }}>
+          <div
+            className="px-4 py-2.5 border-b text-xs font-mono truncate"
+            style={{ borderColor: "var(--hairline)", color: "var(--ink-2)" }}
+          >
+            {previewPath ?? "Select an item to read"}
           </div>
-          <pre className="flex-1 p-4 bg-[#0a0d14] text-[11px] font-mono text-slate-300 whitespace-pre-wrap overflow-y-auto max-h-[420px]">
-            {previewPath
-              ? previewContent
-              : "Click any scoped journal entry or structured memory note on the left to inspect its full YAML frontmatter and Markdown content."}
+          <pre
+            className="flex-1 p-4 text-[11px] font-mono whitespace-pre-wrap overflow-y-auto max-h-[420px]"
+            style={{ color: "var(--ink)" }}
+          >
+            {previewPath ? previewContent : "Select a journal entry or memory note to read its Markdown source."}
           </pre>
         </div>
       </div>
