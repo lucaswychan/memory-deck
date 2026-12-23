@@ -1,0 +1,68 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AgentAdapter,
+  AgentsManifest,
+  AppConfig,
+  BudgetMetrics,
+  DashboardSnapshot,
+  GitHistorianStatus,
+  McpHealthReport,
+  McpSearchResponse,
+  SyncReport,
+  SyncthingStatus,
+  TaskClaim,
+  VaultChangeEvent,
+} from "./types";
+
+export const api = {
+  getSnapshot: () => invoke<DashboardSnapshot>("get_dashboard_snapshot"),
+  syncAll: (onlyAgentId?: string | null) =>
+    invoke<SyncReport>("sync_all_cmd", { onlyAgentId: onlyAgentId ?? null }),
+  checkMcpHealth: () => invoke<McpHealthReport>("check_mcp_health_cmd"),
+  searchMcp: (query: string) => invoke<McpSearchResponse>("search_mcp_cmd", { query }),
+  setMcpEngine: (engine: string) => invoke<AgentsManifest>("set_mcp_engine_cmd", { engine }),
+  toggleAgent: (agentId: string, enabled: boolean) =>
+    invoke<AgentsManifest>("toggle_agent_cmd", { agentId, enabled }),
+  upsertAgent: (adapter: AgentAdapter) => invoke<AgentsManifest>("upsert_agent_cmd", { adapter }),
+  deleteAgent: (agentId: string) => invoke<AgentsManifest>("delete_agent_cmd", { agentId }),
+  toggleSkill: (skillName: string, agentId: string | null, enabled: boolean) =>
+    invoke<SyncReport>("toggle_skill_cmd", { skillName, agentId, enabled }),
+  restoreBackup: (backupId: string) => invoke<string[]>("restore_backup_cmd", { backupId }),
+  readVaultFile: (relPath: string) => invoke<string>("read_vault_file_cmd", { relPath }),
+  writeVaultFile: (relPath: string, content: string) =>
+    invoke<BudgetMetrics>("write_vault_file_cmd", { relPath, content }),
+  createClaim: (taskId: string, agentId: string, branch: string, notes: string) =>
+    invoke<TaskClaim>("create_claim_cmd", { taskId, agentId, branch, notes }),
+  releaseClaim: (taskId: string, deleteFile: boolean) =>
+    invoke<void>("release_claim_cmd", { taskId, deleteFile }),
+  getSyncthingStatus: () => invoke<SyncthingStatus>("get_syncthing_status_cmd"),
+  resolveConflict: (
+    conflictRelPath: string,
+    originalRelPath: string,
+    resolution: "keep_local" | "keep_conflict" | "save_merged",
+    mergedContent?: string | null
+  ) =>
+    invoke<string>("resolve_conflict_cmd", {
+      conflictRelPath,
+      originalRelPath,
+      resolution,
+      mergedContent: mergedContent ?? null,
+    }),
+  gitSnapshot: (agentTag: string, summary?: string | null) =>
+    invoke<string>("git_snapshot_cmd", { agentTag, summary: summary ?? null }),
+  toggleAutoSnapshot: (enabled: boolean, intervalMinutes: number) =>
+    invoke<GitHistorianStatus>("toggle_auto_snapshot_cmd", { enabled, intervalMinutes }),
+  getBootstrapScript: () => invoke<string>("get_bootstrap_script_cmd"),
+  exportBootstrapScript: () => invoke<string>("export_bootstrap_script_cmd"),
+  updateAppConfig: (config: AppConfig) => invoke<AppConfig>("update_app_config_cmd", { config }),
+  openMainDashboard: () => invoke<void>("open_main_dashboard_cmd"),
+  hideTrayPopover: () => invoke<void>("hide_tray_popover_cmd"),
+  quitApp: () => invoke<void>("quit_app_cmd"),
+  onVaultChanged: (cb: (ev: VaultChangeEvent) => void): Promise<UnlistenFn> =>
+    listen<VaultChangeEvent>("vault-changed", (e) => cb(e.payload)),
+  onTrayOpened: (cb: () => void): Promise<UnlistenFn> =>
+    listen("tray-popover-opened", () => cb()),
+  onTraySyncComplete: (cb: () => void): Promise<UnlistenFn> =>
+    listen("tray-sync-complete", () => cb()),
+};

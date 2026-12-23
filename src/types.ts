@@ -1,0 +1,289 @@
+export type MachineRole = "primary_historian" | "secondary_node";
+
+export interface AppConfig {
+  vault_path: string;
+  repo_path: string;
+  machine_role: MachineRole;
+  hostname: string;
+  auto_snapshot_enabled: boolean;
+  auto_snapshot_interval_minutes: number;
+  syncthing_url: string;
+}
+
+export interface McpServerSpec {
+  server_id: string;
+  engine: string;
+  fallback_engine: string;
+  project_name: string;
+  uvx_path?: string | null;
+  index_dir: string;
+  extra_env: Record<string, string>;
+}
+
+export interface RulesMapping {
+  mode: "symlink" | "copy" | "none" | string;
+  source: string;
+  targets: string[];
+}
+
+export interface SkillsMapping {
+  mode: "per_skill_symlink" | "dir_symlink" | "yaml_array_inject" | "none" | string;
+  targets: string[];
+  yaml_path?: string | null;
+  disabled_skills: string[];
+}
+
+export interface MemoryMapping {
+  mode: "none" | "hermes_compact" | "pointer_note" | string;
+  memory_target?: string | null;
+  user_target?: string | null;
+  memory_char_limit?: number | null;
+  user_char_limit?: number | null;
+}
+
+export interface McpTarget {
+  config_path: string;
+  format: "json" | "jsonc" | "toml" | "yaml" | string;
+  root_key: string;
+  entry_style: "standard" | "opencode" | string;
+}
+
+export interface McpMapping {
+  targets: McpTarget[];
+}
+
+export interface AgentAdapter {
+  id: string;
+  display_name: string;
+  icon: string;
+  enabled: boolean;
+  detect_paths: string[];
+  detect_cli?: string | null;
+  rules_mapping: RulesMapping;
+  skills_mapping: SkillsMapping;
+  memory_mapping: MemoryMapping;
+  mcp_mapping: McpMapping;
+}
+
+export interface AgentsManifest {
+  schema_version: number;
+  global_disabled_skills: string[];
+  mcp_server: McpServerSpec;
+  agents: AgentAdapter[];
+}
+
+export interface AgentHealthCard {
+  id: string;
+  display_name: string;
+  icon: string;
+  enabled: boolean;
+  detected: boolean;
+  detected_paths_found: string[];
+  cli_path?: string | null;
+  rules_status: "ok" | "warn" | "error" | "na" | string;
+  rules_detail: string;
+  rules_targets: string[];
+  skills_status: "ok" | "warn" | "error" | "na" | string;
+  skills_detail: string;
+  skills_targets: string[];
+  linked_skills_count: number;
+  memory_status: "ok" | "warn" | "error" | "na" | string;
+  memory_detail: string;
+  mcp_status: "ok" | "warn" | "error" | "na" | string;
+  mcp_detail: string;
+  mcp_targets: string[];
+  last_journal_at?: string | null;
+  overall_status: "green" | "amber" | "red" | "disabled" | string;
+}
+
+export interface BudgetMetrics {
+  agents_md_lines: number;
+  agents_md_chars: number;
+  agents_md_tokens_est: number;
+  agents_md_line_limit: number;
+  agents_md_token_limit: number;
+  memory_md_chars: number;
+  memory_md_tokens_est: number;
+  hermes_memory_chars: number;
+  hermes_memory_limit: number;
+  hermes_memory_over_budget: boolean;
+  user_md_chars: number;
+  user_md_tokens_est: number;
+  hermes_user_chars: number;
+  hermes_user_limit: number;
+  hermes_user_over_budget: boolean;
+}
+
+export interface SkillValidation {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface SkillEntry {
+  dir_name: string;
+  name: string;
+  description: string;
+  rel_path: string;
+  abs_path: string;
+  char_count: number;
+  validation: SkillValidation;
+  globally_enabled: boolean;
+  agent_enabled: Record<string, boolean>;
+}
+
+export interface JournalEntry {
+  hostname: string;
+  agent_id: string;
+  filename: string;
+  rel_path: string;
+  title: string;
+  modified_at: string;
+  snippet: string;
+}
+
+export interface MemoryNote {
+  id: string;
+  title: string;
+  note_type: "decision" | "fact" | "lesson" | string;
+  status: "active" | "superseded" | string;
+  superseded_by: string;
+  updated_at: string;
+  updated_by: string;
+  machine: string;
+  tags: string[];
+  rel_path: string;
+  snippet: string;
+}
+
+export interface TaskClaim {
+  task_id: string;
+  status: string;
+  claimed_by_agent: string;
+  claimed_on_machine: string;
+  started_at: string;
+  branch: string;
+  rel_path: string;
+  body: string;
+}
+
+export interface BackupSummary {
+  id: string;
+  created_at: string;
+  label: string;
+  path: string;
+  file_count: number;
+  files: string[];
+}
+
+export interface SyncConflict {
+  conflict_rel_path: string;
+  original_rel_path: string;
+  original_exists: boolean;
+  conflict_content: string;
+  original_content: string;
+  modified_at: string;
+}
+
+export interface GitCommitItem {
+  hash: string;
+  short_hash: string;
+  date: string;
+  author: string;
+  message: string;
+}
+
+export interface GitHistorianStatus {
+  machine_role: MachineRole;
+  is_git_repo: boolean;
+  branch: string;
+  dirty_files: string[];
+  commits: GitCommitItem[];
+  auto_snapshot_enabled: boolean;
+  auto_snapshot_interval_minutes: number;
+  launch_agent_installed: boolean;
+  launch_agent_path: string;
+}
+
+export interface DashboardSnapshot {
+  config: AppConfig;
+  manifest: AgentsManifest;
+  agents: AgentHealthCard[];
+  budgets: BudgetMetrics;
+  skills: SkillEntry[];
+  journals: JournalEntry[];
+  memory_notes: MemoryNote[];
+  claims: TaskClaim[];
+  backups: BackupSummary[];
+  conflicts: SyncConflict[];
+  git: GitHistorianStatus;
+}
+
+export interface SyncActionLog {
+  agent_id: string;
+  category: string;
+  status: "ok" | "warn" | "error" | "skipped" | string;
+  message: string;
+}
+
+export interface SyncReport {
+  backup_id?: string | null;
+  backed_up_files: number;
+  synced_agents: number;
+  warnings: number;
+  errors: number;
+  logs: SyncActionLog[];
+}
+
+export interface McpHealthReport {
+  reachable: boolean;
+  engine_active: string;
+  command: string;
+  args: string[];
+  index_dir: string;
+  index_outside_vault: boolean;
+  tool_count: number;
+  tools: string[];
+  latency_ms: number;
+  message: string;
+}
+
+export interface VaultSearchHit {
+  rel_path: string;
+  title: string;
+  snippet: string;
+  score: number;
+}
+
+export interface McpSearchResponse {
+  engine_used: string;
+  query: string;
+  latency_ms: number;
+  raw_mcp_output?: string | null;
+  hits: VaultSearchHit[];
+}
+
+export interface SyncthingFolderStatus {
+  id: string;
+  label: string;
+  state: string;
+  need_bytes: number;
+  global_files: number;
+  local_files: number;
+}
+
+export interface SyncthingStatus {
+  installed: boolean;
+  running: boolean;
+  api_url: string;
+  version?: string | null;
+  device_id?: string | null;
+  folders: SyncthingFolderStatus[];
+  message: string;
+}
+
+export interface VaultChangeEvent {
+  kind: string;
+  paths: string[];
+  timestamp: string;
+}

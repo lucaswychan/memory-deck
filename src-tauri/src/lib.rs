@@ -1,0 +1,181 @@
+pub mod adapter;
+pub mod backup;
+pub mod commands;
+pub mod config;
+pub mod config_merge;
+pub mod manifest;
+pub mod mcp;
+pub mod sync_git;
+pub mod vault;
+pub mod watcher;
+
+use std::path::PathBuf;
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, PhysicalPosition, WindowEvent,
+};
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let cfg = config::load_config();
+            let vault_path = PathBuf::from(&cfg.vault_path);
+
+            // Start real-time notify watcher on ~/agent_vault
+            watcher::start_vault_watcher(app.handle().clone(), vault_path);
+
+            // Build native macOS Menu Bar right-click menu
+            let open_item =
+                MenuItem::with_id(app, "open_dashboard", "Open MemoryDeck Dashboard", true, None::<&str>)?;
+            let sync_item =
+                MenuItem::with_id(app, "sync_all", "Sync / Repair All Agents", true, None::<&str>)?;
+            let snapshot_item =
+                MenuItem::with_id(app, "git_snapshot", "Snapshot Vault (Git)", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item =
+                MenuItem::with_id(app, "quit", "Quit MemoryDeck", true, None::<&str>)?;
+
+            let tray_menu = Menu::with_items(
+                app,
+                &[&open_item, &sync_item, &snapshot_item, &sep, &quit_item],
+            )?;
+
+            let tray_icon_img =
+                Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
+
+            let _tray = TrayIconBuilder::with_id("memorydeck-tray")
+                .icon_templated(tray_icon_img)
+                .tooltip("MemoryDeck — Shared AI Agent Memory & Skills")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open_dashboard" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "sync_all" => {
+                        let app_handle = app.clone();
+                        std::thread::spawn(move || {
+                            let cfg = config::load_config();
+                            let vault = PathBuf::from(&cfg.vault_path);
+                            let repo = PathBuf::from(&cfg.repo_path);
+                            if let Ok(m) = manifest::load_manifest(&vault) {
+                                let _ = adapter::sync_agents(&vault, Some(&repo), &m, None);
+                                let _ = app_handle.emit("tray-sync-complete", ());
+                            }
+                        });
+                    }
+                    "git_snapshot" => {
+                        let app_handle = app.clone();
+                        std::thread::spawn(move || {
+                            let cfg = config::load_config();
+                            let _ = sync_git::run_git_snapshot(&cfg, "memorydeck", None);
+                            let _ = app_handle.emit("vault-changed", ());
+                        });
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(pop) = app.get_webview_window("tray-popover") {
+                            let is_visible = pop.is_visible().unwrap_or(false);
+                            if is_visible {
+                                let _ = pop.hide();
+                            } else {
+                                // Position popover directly beneath the clicked macOS tray icon
+                                let scale = pop.scale_factor().unwrap_or(2.0);
+                                let pop_width = (388.0 * scale) as i32;
+                                let icon_x = match rect.position {
+                                    tauri::Position::Physical(p) => p.x,
+                                    tauri::Position::Logical(l) => (l.x * scale) as i32,
+                                };
+                                let icon_y = match rect.position {
+                                    tauri::Position::Physical(p) => p.y,
+                                    tauri::Position::Logical(l) => (l.y * scale) as i32,
+                                };
+                                let icon_w = match rect.size {
+                                    tauri::Size::Physical(s) => s.width as i32,
+                                    tauri::Size::Logical(s) => (s.width * scale) as i32,
+                                };
+                                let icon_h = match rect.size {
+                                    tauri::Size::Physical(s) => s.height as i32,
+                                    tauri::Size::Logical(s) => (s.height * scale) as i32,
+                                };
+                                let x = (icon_x + icon_w / 2 - pop_width / 2).max(12);
+                                let y = icon_y + icon_h + (6.0 * scale) as i32;
+                                let _ = pop.set_position(PhysicalPosition::new(x, y));
+                                let _ = pop.show();
+                                let _ = pop.set_focus();
+                                let _ = app.emit("tray-popover-opened", ());
+                            }
+                        }
+                    }
+                })
+                .build(app)?;
+
+            // Auto-hide tray popover on blur; hide main window to tray on close button
+            if let Some(pop) = app.get_webview_window("tray-popover") {
+                let pop_clone = pop.clone();
+                pop.on_window_event(move |event| {
+                    if let WindowEvent::Focused(false) = event {
+                        let _ = pop_clone.hide();
+                    }
+                });
+            }
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                let main_clone = main_win.clone();
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = main_clone.hide();
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_dashboard_snapshot,
+            commands::sync_all_cmd,
+            commands::check_mcp_health_cmd,
+            commands::search_mcp_cmd,
+            commands::set_mcp_engine_cmd,
+            commands::toggle_agent_cmd,
+            commands::upsert_agent_cmd,
+            commands::delete_agent_cmd,
+            commands::toggle_skill_cmd,
+            commands::restore_backup_cmd,
+            commands::read_vault_file_cmd,
+            commands::write_vault_file_cmd,
+            commands::create_claim_cmd,
+            commands::release_claim_cmd,
+            commands::get_syncthing_status_cmd,
+            commands::resolve_conflict_cmd,
+            commands::git_snapshot_cmd,
+            commands::toggle_auto_snapshot_cmd,
+            commands::get_bootstrap_script_cmd,
+            commands::export_bootstrap_script_cmd,
+            commands::update_app_config_cmd,
+            commands::open_main_dashboard_cmd,
+            commands::hide_tray_popover_cmd,
+            commands::quit_app_cmd,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running MemoryDeck application");
+}

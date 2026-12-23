@@ -1,0 +1,170 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineRole {
+    PrimaryHistorian,
+    SecondaryNode,
+}
+
+impl Default for MachineRole {
+    fn default() -> Self {
+        MachineRole::PrimaryHistorian
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub vault_path: String,
+    pub repo_path: String,
+    pub machine_role: MachineRole,
+    pub hostname: String,
+    #[serde(default)]
+    pub auto_snapshot_enabled: bool,
+    #[serde(default = "default_snapshot_interval")]
+    pub auto_snapshot_interval_minutes: u32,
+    #[serde(default = "default_syncthing_url")]
+    pub syncthing_url: String,
+}
+
+fn default_snapshot_interval() -> u32 {
+    30
+}
+
+fn default_syncthing_url() -> String {
+    "http://127.0.0.1:8384".to_string()
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        let home = home_dir();
+        Self {
+            vault_path: home.join("agent_vault").to_string_lossy().to_string(),
+            repo_path: home.join("code/memorydeck").to_string_lossy().to_string(),
+            machine_role: MachineRole::PrimaryHistorian,
+            hostname: detect_hostname(),
+            auto_snapshot_enabled: false,
+            auto_snapshot_interval_minutes: 30,
+            syncthing_url: default_syncthing_url(),
+        }
+    }
+}
+
+pub fn home_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+pub fn state_dir() -> PathBuf {
+    home_dir().join(".memorydeck")
+}
+
+pub fn backups_root() -> PathBuf {
+    state_dir().join("backups")
+}
+
+pub fn default_index_dir() -> PathBuf {
+    state_dir().join("index")
+}
+
+pub fn config_file_path() -> PathBuf {
+    state_dir().join("config.json")
+}
+
+pub fn detect_hostname() -> String {
+    if let Ok(out) = Command::new("scutil").args(["--get", "LocalHostName"]).output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    if let Ok(out) = Command::new("hostname").arg("-s").output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    "mac-node".to_string()
+}
+
+pub fn expand_path(raw: &str, vault_path: Option<&Path>) -> PathBuf {
+    let mut s = raw.trim().to_string();
+    if let Some(vp) = vault_path {
+        s = s.replace("<VAULT_PATH>", &vp.to_string_lossy());
+    }
+    if s == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = s.strip_prefix("~/") {
+        return home_dir().join(rest);
+    }
+    if let Some(rest) = s.strip_prefix("$HOME/") {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(s)
+}
+
+pub fn load_config() -> AppConfig {
+    let path = config_file_path();
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
+            return cfg;
+        }
+    }
+    let cfg = AppConfig::default();
+    let _ = save_config(&cfg);
+    cfg
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<()> {
+    let path = config_file_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let content = serde_json::to_string_pretty(cfg)?;
+    fs::write(&path, format!("{content}\n"))?;
+    Ok(())
+}
+
+/// Resolve an executable to an absolute path even when launched from a macOS GUI app
+/// that does not inherit interactive shell `$PATH`.
+pub fn resolve_binary_abs(binary: &str) -> Option<PathBuf> {
+    let expanded = expand_path(binary, None);
+    if expanded.is_absolute() && expanded.is_file() {
+        return Some(expanded);
+    }
+
+    let home = home_dir();
+    let mut search_dirs: Vec<PathBuf> = vec![
+        home.join(".local/bin"),
+        home.join(".cargo/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ];
+
+    if let Ok(path_env) = std::env::var("PATH") {
+        for p in std::env::split_paths(&path_env) {
+            if !search_dirs.contains(&p) {
+                search_dirs.push(p);
+            }
+        }
+    }
+
+    for dir in search_dirs {
+        let candidate = dir.join(binary);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}

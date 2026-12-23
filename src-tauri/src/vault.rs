@@ -1,0 +1,622 @@
+use anyhow::{Context, Result};
+use chrono::Local;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use walkdir::WalkDir;
+
+use crate::manifest::AgentsManifest;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetMetrics {
+    pub agents_md_lines: usize,
+    pub agents_md_chars: usize,
+    pub agents_md_tokens_est: usize,
+    pub agents_md_line_limit: usize,
+    pub agents_md_token_limit: usize,
+    pub memory_md_chars: usize,
+    pub memory_md_tokens_est: usize,
+    pub hermes_memory_chars: usize,
+    pub hermes_memory_limit: usize,
+    pub hermes_memory_over_budget: bool,
+    pub user_md_chars: usize,
+    pub user_md_tokens_est: usize,
+    pub hermes_user_chars: usize,
+    pub hermes_user_limit: usize,
+    pub hermes_user_over_budget: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillValidation {
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillEntry {
+    pub dir_name: String,
+    pub name: String,
+    pub description: String,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub char_count: usize,
+    pub validation: SkillValidation,
+    pub globally_enabled: bool,
+    pub agent_enabled: BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub hostname: String,
+    pub agent_id: String,
+    pub filename: String,
+    pub rel_path: String,
+    pub title: String,
+    pub modified_at: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryNote {
+    pub id: String,
+    pub title: String,
+    pub note_type: String, // decision | fact | lesson
+    pub status: String,    // active | superseded
+    pub superseded_by: String,
+    pub updated_at: String,
+    pub updated_by: String,
+    pub machine: String,
+    pub tags: Vec<String>,
+    pub rel_path: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskClaim {
+    pub task_id: String,
+    pub status: String,
+    pub claimed_by_agent: String,
+    pub claimed_on_machine: String,
+    pub started_at: String,
+    pub branch: String,
+    pub rel_path: String,
+    pub body: String,
+}
+
+/// Extract the `## Hermes Compact Summary` block from MEMORY.md or USER.md.
+/// Falls back to full trimmed content if the heading is absent.
+pub fn extract_hermes_compact(markdown: &str) -> String {
+    let re = Regex::new(r"(?m)^##\s+Hermes Compact Summary\s*$").unwrap();
+    if let Some(m) = re.find(markdown) {
+        let after = &markdown[m.end()..];
+        let next_h2 = Regex::new(r"(?m)^##\s+").unwrap();
+        let body = if let Some(nm) = next_h2.find(after) {
+            &after[..nm.start()]
+        } else {
+            after
+        };
+        return body.trim().to_string();
+    }
+    markdown.trim().to_string()
+}
+
+pub fn estimate_tokens(text: &str) -> usize {
+    // Practical approximation (~4 chars/token for English + Markdown syntax)
+    (text.chars().count() + 3) / 4
+}
+
+pub fn compute_budget_metrics(vault_path: &Path, manifest: &AgentsManifest) -> BudgetMetrics {
+    let agents_md = fs::read_to_string(vault_path.join("AGENTS.md")).unwrap_or_default();
+    let memory_md = fs::read_to_string(vault_path.join("MEMORY.md")).unwrap_or_default();
+    let user_md = fs::read_to_string(vault_path.join("USER.md")).unwrap_or_default();
+
+    let hermes_limits = manifest
+        .agents
+        .iter()
+        .find(|a| a.memory_mapping.mode == "hermes_compact")
+        .map(|a| {
+            (
+                a.memory_mapping.memory_char_limit.unwrap_or(2200),
+                a.memory_mapping.user_char_limit.unwrap_or(1375),
+            )
+        })
+        .unwrap_or((2200, 1375));
+
+    let hermes_mem = extract_hermes_compact(&memory_md);
+    let hermes_usr = extract_hermes_compact(&user_md);
+
+    let hermes_mem_chars = hermes_mem.chars().count();
+    let hermes_usr_chars = hermes_usr.chars().count();
+
+    BudgetMetrics {
+        agents_md_lines: agents_md.lines().count(),
+        agents_md_chars: agents_md.chars().count(),
+        agents_md_tokens_est: estimate_tokens(&agents_md),
+        agents_md_line_limit: 100,
+        agents_md_token_limit: 1500,
+        memory_md_chars: memory_md.chars().count(),
+        memory_md_tokens_est: estimate_tokens(&memory_md),
+        hermes_memory_chars: hermes_mem_chars,
+        hermes_memory_limit: hermes_limits.0,
+        hermes_memory_over_budget: hermes_mem_chars > hermes_limits.0,
+        user_md_chars: user_md.chars().count(),
+        user_md_tokens_est: estimate_tokens(&user_md),
+        hermes_user_chars: hermes_usr_chars,
+        hermes_user_limit: hermes_limits.1,
+        hermes_user_over_budget: hermes_usr_chars > hermes_limits.1,
+    }
+}
+
+pub fn parse_frontmatter(raw: &str) -> (Option<serde_yaml::Value>, String) {
+    let normalized = raw.replace("\r\n", "\n");
+    if let Some(rest) = normalized.strip_prefix("---\n") {
+        if let Some(end_idx) = rest.find("\n---") {
+            let yaml_part = &rest[..end_idx];
+            let body_part = rest[end_idx + 4..].trim_start_matches('\n').to_string();
+            let parsed = serde_yaml::from_str::<serde_yaml::Value>(yaml_part).ok();
+            return (parsed, body_part);
+        }
+    }
+    (None, normalized)
+}
+
+fn first_heading_or_fallback(body: &str, fallback: &str) -> String {
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("# ") {
+            return h.trim().to_string();
+        }
+    }
+    fallback.to_string()
+}
+
+fn make_snippet(body: &str, max_chars: usize) -> String {
+    let cleaned: Vec<&str> = body
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("---"))
+        .take(4)
+        .collect();
+    let joined = cleaned.join(" ");
+    if joined.chars().count() > max_chars {
+        let s: String = joined.chars().take(max_chars).collect();
+        format!("{s}…")
+    } else {
+        joined
+    }
+}
+
+pub fn scan_skills(vault_path: &Path, manifest: &AgentsManifest) -> Result<Vec<SkillEntry>> {
+    let skills_root = vault_path.join("03_skills");
+    if !skills_root.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let slug_re = Regex::new(r"^[a-z0-9][a-z0-9-]{0,63}$").unwrap();
+    let abs_path_re = Regex::new(r"(/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+|C:\\Users\\)").unwrap();
+    let mut skills = Vec::new();
+
+    for entry in fs::read_dir(&skills_root)? {
+        let entry = entry?;
+        let dir_path = entry.path();
+        if !dir_path.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().to_string();
+        if dir_name.starts_with('.') {
+            continue;
+        }
+        let skill_md = dir_path.join("SKILL.md");
+        if !skill_md.is_file() {
+            continue;
+        }
+
+        let raw = fs::read_to_string(&skill_md).unwrap_or_default();
+        let (fm_opt, body) = parse_frontmatter(&raw);
+
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+
+        let mut name = String::new();
+        let mut description = String::new();
+
+        match fm_opt {
+            None => {
+                errors.push("Missing or invalid YAML frontmatter block (--- ... ---)".to_string());
+            }
+            Some(fm) => {
+                name = fm
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                description = fm
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+
+                if name.is_empty() {
+                    errors.push("Frontmatter missing required 'name' field".to_string());
+                } else {
+                    if !slug_re.is_match(&name) {
+                        errors.push(format!(
+                            "Skill name '{name}' must be lowercase alphanumeric + hyphens (agentskills.io)"
+                        ));
+                    }
+                    if name != dir_name {
+                        warnings.push(format!(
+                            "Frontmatter name '{name}' differs from folder name '{dir_name}'"
+                        ));
+                    }
+                }
+
+                if description.is_empty() {
+                    errors.push("Frontmatter missing required 'description' field".to_string());
+                } else {
+                    let dlen = description.chars().count();
+                    if dlen > 1024 {
+                        errors.push(format!(
+                            "Description exceeds 1,024 char agentskills.io limit ({dlen} chars)"
+                        ));
+                    } else if dlen < 24 {
+                        warnings.push(format!(
+                            "Description is very short ({dlen} chars); add trigger criteria"
+                        ));
+                    }
+                }
+            }
+        }
+
+        if abs_path_re.is_match(&body) {
+            warnings.push(
+                "Skill body contains a machine-specific absolute home path; prefer relative or ~/ paths"
+                    .to_string(),
+            );
+        }
+
+        let globally_enabled = !manifest.global_disabled_skills.iter().any(|s| s == &dir_name);
+        let mut agent_enabled = BTreeMap::new();
+        for agent in &manifest.agents {
+            let per_agent =
+                globally_enabled && !agent.skills_mapping.disabled_skills.iter().any(|s| s == &dir_name);
+            agent_enabled.insert(agent.id.clone(), per_agent);
+        }
+
+        skills.push(SkillEntry {
+            dir_name: dir_name.clone(),
+            name: if name.is_empty() { dir_name.clone() } else { name },
+            description,
+            rel_path: format!("03_skills/{dir_name}/SKILL.md"),
+            abs_path: skill_md.to_string_lossy().to_string(),
+            char_count: raw.chars().count(),
+            validation: SkillValidation {
+                valid: errors.is_empty(),
+                errors,
+                warnings,
+            },
+            globally_enabled,
+            agent_enabled,
+        });
+    }
+
+    skills.sort_by(|a, b| a.dir_name.cmp(&b.dir_name));
+    Ok(skills)
+}
+
+pub fn scan_journals(vault_path: &Path) -> Result<(Vec<JournalEntry>, BTreeMap<String, String>)> {
+    let root = vault_path.join("05_journals");
+    if !root.is_dir() {
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
+
+    let mut entries = Vec::new();
+    let mut last_by_agent: BTreeMap<String, String> = BTreeMap::new();
+
+    for w in WalkDir::new(&root).min_depth(1).into_iter().flatten() {
+        if !w.file_type().is_file() {
+            continue;
+        }
+        let path = w.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let rel_to_journals = match path.strip_prefix(&root) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let comps: Vec<String> = rel_to_journals
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        let (hostname, agent_id, filename) = match comps.as_slice() {
+            [h, a, f, ..] => (h.clone(), a.clone(), f.clone()),
+            [a, f] => ("unknown".to_string(), a.clone(), f.clone()),
+            [f] => ("unknown".to_string(), "unknown".to_string(), f.clone()),
+            _ => continue,
+        };
+
+        let raw = fs::read_to_string(path).unwrap_or_default();
+        let (fm_opt, body) = parse_frontmatter(&raw);
+        let title = first_heading_or_fallback(&body, &filename);
+        let modified_at = fm_opt
+            .as_ref()
+            .and_then(|fm| fm.get("timestamp_hkt").or_else(|| fm.get("updated_at")))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                fs::metadata(path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .map(|t| {
+                        let dt: chrono::DateTime<Local> = t.into();
+                        dt.to_rfc3339()
+                    })
+                    .unwrap_or_default()
+            });
+
+        let rel_path = path
+            .strip_prefix(vault_path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .to_string();
+
+        match last_by_agent.get(&agent_id) {
+            Some(prev) if prev >= &modified_at => {}
+            _ => {
+                last_by_agent.insert(agent_id.clone(), modified_at.clone());
+            }
+        }
+
+        entries.push(JournalEntry {
+            hostname,
+            agent_id,
+            filename,
+            rel_path,
+            title,
+            modified_at,
+            snippet: make_snippet(&body, 200),
+        });
+    }
+
+    entries.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    Ok((entries, last_by_agent))
+}
+
+pub fn scan_memory_notes(vault_path: &Path) -> Result<Vec<MemoryNote>> {
+    let root = vault_path.join("02_memory");
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut notes = Vec::new();
+    for category in ["decisions", "facts", "lessons"] {
+        let dir = root.join(category);
+        if !dir.is_dir() {
+            continue;
+        }
+        let default_type = match category {
+            "decisions" => "decision",
+            "facts" => "fact",
+            _ => "lesson",
+        };
+        for w in WalkDir::new(&dir).min_depth(1).into_iter().flatten() {
+            if !w.file_type().is_file() {
+                continue;
+            }
+            let path = w.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let raw = fs::read_to_string(path).unwrap_or_default();
+            let (fm_opt, body) = parse_frontmatter(&raw);
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("note")
+                .to_string();
+
+            let str_field = |key: &str, fallback: &str| -> String {
+                fm_opt
+                    .as_ref()
+                    .and_then(|fm| fm.get(key))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(fallback)
+                    .to_string()
+            };
+
+            let tags = fm_opt
+                .as_ref()
+                .and_then(|fm| fm.get("tags"))
+                .and_then(|v| v.as_sequence())
+                .map(|seq| {
+                    seq.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let rel_path = path
+                .strip_prefix(vault_path)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .to_string();
+
+            notes.push(MemoryNote {
+                id: str_field("id", &stem),
+                title: str_field("title", &first_heading_or_fallback(&body, &stem)),
+                note_type: str_field("type", default_type),
+                status: str_field("status", "active"),
+                superseded_by: str_field("superseded_by", ""),
+                updated_at: str_field("updated_at", ""),
+                updated_by: str_field("updated_by", "unknown"),
+                machine: str_field("machine", "unknown"),
+                tags,
+                rel_path,
+                snippet: make_snippet(&body, 220),
+            });
+        }
+    }
+
+    notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+    Ok(notes)
+}
+
+pub fn scan_claims(vault_path: &Path) -> Result<Vec<TaskClaim>> {
+    let dir = vault_path.join("04_progress").join("claims");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut claims = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("task")
+            .to_string();
+        let raw = fs::read_to_string(&path).unwrap_or_default();
+        let (fm_opt, body) = parse_frontmatter(&raw);
+        let str_field = |key: &str, fallback: &str| -> String {
+            fm_opt
+                .as_ref()
+                .and_then(|fm| fm.get(key))
+                .and_then(|v| v.as_str())
+                .unwrap_or(fallback)
+                .to_string()
+        };
+
+        let rel_path = path
+            .strip_prefix(vault_path)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+
+        claims.push(TaskClaim {
+            task_id: str_field("task_id", &stem),
+            status: str_field("status", "in_progress"),
+            claimed_by_agent: str_field("claimed_by_agent", "unknown"),
+            claimed_on_machine: str_field("claimed_on_machine", "unknown"),
+            started_at: str_field("started_at", ""),
+            branch: str_field("branch", "main"),
+            rel_path,
+            body: body.trim().to_string(),
+        });
+    }
+    claims.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    Ok(claims)
+}
+
+pub fn create_claim(
+    vault_path: &Path,
+    task_id: &str,
+    agent_id: &str,
+    machine: &str,
+    branch: &str,
+    notes: &str,
+) -> Result<TaskClaim> {
+    let clean_id: String = task_id
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if clean_id.is_empty() {
+        anyhow::bail!("task_id cannot be empty");
+    }
+    let dir = vault_path.join("04_progress").join("claims");
+    fs::create_dir_all(&dir)?;
+    let file_path = dir.join(format!("{clean_id}.md"));
+    let now = Local::now().to_rfc3339();
+    let content = format!(
+        "---\ntask_id: \"{clean_id}\"\nstatus: \"in_progress\"\nclaimed_by_agent: \"{agent_id}\"\nclaimed_on_machine: \"{machine}\"\nstarted_at: \"{now}\"\nbranch: \"{branch}\"\n---\n\n# Task Claim: {clean_id}\n\n{}\n",
+        if notes.trim().is_empty() {
+            "- Atomic lock created via MemoryDeck."
+        } else {
+            notes.trim()
+        }
+    );
+    fs::write(&file_path, content)?;
+    Ok(TaskClaim {
+        task_id: clean_id.clone(),
+        status: "in_progress".to_string(),
+        claimed_by_agent: agent_id.to_string(),
+        claimed_on_machine: machine.to_string(),
+        started_at: now,
+        branch: branch.to_string(),
+        rel_path: format!("04_progress/claims/{clean_id}.md"),
+        body: notes.trim().to_string(),
+    })
+}
+
+pub fn release_claim(vault_path: &Path, task_id: &str, delete_file: bool) -> Result<()> {
+    let file_path = vault_path
+        .join("04_progress")
+        .join("claims")
+        .join(format!("{task_id}.md"));
+    if !file_path.is_file() {
+        anyhow::bail!("Claim file not found for task '{task_id}'");
+    }
+    if delete_file {
+        fs::remove_file(&file_path)?;
+    } else {
+        let raw = fs::read_to_string(&file_path)?;
+        let updated = raw.replacen("status: \"in_progress\"", "status: \"released\"", 1);
+        let updated = if updated == raw {
+            raw.replacen("status: in_progress", "status: released", 1)
+        } else {
+            updated
+        };
+        fs::write(&file_path, updated)?;
+    }
+    Ok(())
+}
+
+pub fn safe_vault_join(vault_path: &Path, rel_path: &str) -> Result<PathBuf> {
+    let rel = Path::new(rel_path);
+    for c in rel.components() {
+        if matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+            anyhow::bail!("Illegal vault relative path: {rel_path}");
+        }
+    }
+    Ok(vault_path.join(rel))
+}
+
+pub fn read_vault_file(vault_path: &Path, rel_path: &str) -> Result<String> {
+    let full = safe_vault_join(vault_path, rel_path)?;
+    fs::read_to_string(&full).with_context(|| format!("Failed to read {}", full.display()))
+}
+
+pub fn write_vault_file(vault_path: &Path, rel_path: &str, content: &str) -> Result<()> {
+    let full = safe_vault_join(vault_path, rel_path)?;
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&full, content).with_context(|| format!("Failed to write {}", full.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_hermes_compact() {
+        let md = "# Memory\n\nIntro\n\n## Hermes Compact Summary\n\nFact A.\n§\nFact B.\n\n## Deeper Vault Pointers\n\n- [[link]]\n";
+        let compact = extract_hermes_compact(md);
+        assert_eq!(compact, "Fact A.\n§\nFact B.");
+    }
+}

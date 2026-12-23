@@ -1,0 +1,46 @@
+[package]
+name = "memorydeck"
+version = "0.1.0"
+description = "MemoryDeck — Local-first macOS Dashboard & Menu Bar app for shared AI agent memory, skills, rules, claims, and MCP wiring"
+authors = ["Lucas Chan"]
+edition = "2021"
+default-run = "memorydeck"
+
+[lib]
+name = "memorydeck_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "memorydeck"
+path = "src/main.rs"
+
+[[bin]]
+name = "memorydeck-cli"
+path = "src/bin/memorydeck_cli.rs"
+
+[[bin]]
+name = "memorydeck-mcp"
+path = "src/bin/memorydeck_mcp.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml_edit = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+walkdir = "2"
+notify = "8"
+rusqlite = { version = "0.35", features = ["bundled"] }
+anyhow = "1"
+thiserror = "2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+regex = "1"
+urlencoding = "2"
+
+[dev-dependencies]
+tempfile = "3"
