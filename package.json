@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "build:dmg": "npm run tauri:build && mkdir -p src-tauri/target/release/bundle/dmg && rm -rf /tmp/memorydeck_dmg_stage && mkdir -p /tmp/memorydeck_dmg_stage && cp -R src-tauri/target/release/bundle/macos/MemoryDeck.app /tmp/memorydeck_dmg_stage/ && ln -s /Applications /tmp/memorydeck_dmg_stage/Applications && hdiutil create -volname MemoryDeck -srcfolder /tmp/memorydeck_dmg_stage -ov -format UDZO src-tauri/target/release/bundle/dmg/MemoryDeck_0.1.0_aarch64.dmg && rm -rf /tmp/memorydeck_dmg_stage"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",
