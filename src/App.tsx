@@ -9,10 +9,13 @@ import type {
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { TrayPopover } from "./components/TrayPopover";
 import { OverviewView } from "./components/OverviewView";
+import { KnowledgeGraphView } from "./components/KnowledgeGraphView";
 import { RegistryView } from "./components/RegistryView";
 import { SkillsRulesView } from "./components/SkillsRulesView";
 import { ActivityView } from "./components/ActivityView";
 import { SyncGitView } from "./components/SyncGitView";
+import { OnboardingView } from "./components/OnboardingView";
+import { CommandPalette } from "./components/CommandPalette";
 
 export default function App() {
   const isTray =
@@ -34,6 +37,7 @@ function DashboardApp() {
   const [liveEvents, setLiveEvents] = useState<VaultChangeEvent[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [checkingMcp, setCheckingMcp] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
 
@@ -90,13 +94,90 @@ function DashboardApp() {
     [notify, refresh]
   );
 
+  const handleAutoDiscoverSyncAll = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const rep = await api.autoDiscoverSyncAll();
+      setLastSyncReport(rep);
+      await refresh();
+      notify(
+        `1-Click Sync complete: wired ${rep.synced_agents} detected agent(s) · ${rep.backed_up_files} backup(s)`
+      );
+    } catch (e) {
+      notify(`Auto-discover sync failed: ${String(e)}`);
+    } finally {
+      setSyncing(false);
+    }
+  }, [notify, refresh]);
+
+  const handleConnectAgent = useCallback(
+    async (agentId: string) => {
+      setSyncing(true);
+      try {
+        const rep = await api.connectAgentOneClick(agentId);
+        setLastSyncReport(rep);
+        await refresh();
+        notify(`Connected & synced '${agentId}' to ~/agent_vault!`);
+      } catch (e) {
+        notify(`Connect '${agentId}' failed: ${String(e)}`);
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [notify, refresh]
+  );
+
+  const handleReindex = useCallback(async () => {
+    try {
+      const st = await api.reindexHybrid();
+      await refresh();
+      notify(
+        `Indexed ${st.total_notes} notes (${st.total_vectors} Ollama vectors, ${st.embedded_now} newly embedded)`
+      );
+    } catch (e) {
+      notify(`Re-index failed: ${String(e)}`);
+    }
+  }, [notify, refresh]);
+
+  const handleSnapshotGit = useCallback(async () => {
+    try {
+      const msg = await api.gitSnapshot("memorydeck");
+      await refresh();
+      notify(msg);
+    } catch (e) {
+      notify(String(e));
+    }
+  }, [notify, refresh]);
+
+  const handleBootstrap = useCallback(async () => {
+    try {
+      const rep = await api.bootstrapFreshVault();
+      setLastSyncReport(rep);
+      await refresh();
+      notify(`MemoryDeck initialized & synced ${rep.synced_agents} detected agent(s)!`);
+    } catch (e) {
+      notify(`Bootstrap failed: ${String(e)}`);
+    }
+  }, [notify, refresh]);
+
   useEffect(() => {
     refresh();
-    // Run a non-blocking initial MCP health check on startup
     api
       .checkMcpHealth()
       .then(setMcpHealth)
       .catch(() => {});
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((prev) => !prev);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        refresh();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
 
     const unsubs: Array<() => void> = [];
     api
@@ -109,8 +190,15 @@ function DashboardApp() {
       .then((u) => unsubs.push(u));
     api.onTraySyncComplete(() => refresh()).then((u) => unsubs.push(u));
 
-    return () => unsubs.forEach((u) => u());
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      unsubs.forEach((u) => u());
+    };
   }, [refresh]);
+
+  if (snapshot && !snapshot.vault_initialized) {
+    return <OnboardingView snapshot={snapshot} onBootstrap={handleBootstrap} />;
+  }
 
   return (
     <div className="flex h-screen w-screen bg-[#0b0e14] text-slate-100 overflow-hidden">
@@ -119,17 +207,17 @@ function DashboardApp() {
         onSelect={setTab}
         snapshot={snapshot}
         syncing={syncing}
-        onSyncAll={() => handleSyncAll()}
+        onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
+        onOpenPalette={() => setShowPalette(true)}
       />
 
       <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        {/* Top macOS drag strip + live notification toast */}
         <header className="h-10 shrink-0 macos-drag border-b border-slate-800/60 bg-[#0d111a]/90 px-6 flex items-center justify-between">
           <div className="text-[11px] font-mono text-slate-500">
-            MemoryDeck · Local-First Multi-Agent Vault Infrastructure
+            MemoryDeck · Native Rust Hybrid Memory Bank (FTS5 + Local Ollama RRF)
           </div>
           {toast && (
-            <div className="macos-no-drag px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/35 text-[11px] text-indigo-200 max-w-lg truncate">
+            <div className="macos-no-drag px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/35 text-[11px] text-indigo-200 max-w-xl truncate">
               {toast}
             </div>
           )}
@@ -152,9 +240,20 @@ function DashboardApp() {
                   mcpHealth={mcpHealth}
                   onRefresh={refresh}
                   onSyncAll={handleSyncAll}
+                  onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
+                  onConnectAgent={handleConnectAgent}
                   onCheckMcp={checkMcp}
+                  onReindex={handleReindex}
+                  onNotify={notify}
                   checkingMcp={checkingMcp}
                   syncing={syncing}
+                />
+              )}
+              {tab === "graph" && (
+                <KnowledgeGraphView
+                  snapshot={snapshot}
+                  onRefresh={refresh}
+                  onNotify={notify}
                 />
               )}
               {tab === "registry" && (
@@ -193,6 +292,20 @@ function DashboardApp() {
           )}
         </div>
       </main>
+
+      {showPalette && snapshot && (
+        <CommandPalette
+          snapshot={snapshot}
+          onClose={() => setShowPalette(false)}
+          onNavigate={setTab}
+          onSyncAll={() => handleSyncAll()}
+          onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
+          onConnectAgent={handleConnectAgent}
+          onCheckMcp={checkMcp}
+          onSnapshotGit={handleSnapshotGit}
+          onReindex={handleReindex}
+        />
+      )}
     </div>
   );
 }

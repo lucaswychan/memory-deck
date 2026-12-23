@@ -7,6 +7,7 @@ import type {
   BudgetMetrics,
   DashboardSnapshot,
   GitHistorianStatus,
+  HybridIndexStats,
   McpHealthReport,
   McpSearchResponse,
   SyncReport,
@@ -17,10 +18,16 @@ import type {
 
 export const api = {
   getSnapshot: () => invoke<DashboardSnapshot>("get_dashboard_snapshot"),
+  bootstrapFreshVault: () => invoke<SyncReport>("bootstrap_fresh_vault_cmd"),
   syncAll: (onlyAgentId?: string | null) =>
     invoke<SyncReport>("sync_all_cmd", { onlyAgentId: onlyAgentId ?? null }),
+  autoDiscoverSyncAll: () => invoke<SyncReport>("auto_discover_sync_all_cmd"),
+  connectAgentOneClick: (agentId: string) =>
+    invoke<SyncReport>("connect_agent_one_click_cmd", { agentId }),
   checkMcpHealth: () => invoke<McpHealthReport>("check_mcp_health_cmd"),
   searchMcp: (query: string) => invoke<McpSearchResponse>("search_mcp_cmd", { query }),
+  reindexHybrid: () => invoke<HybridIndexStats>("reindex_hybrid_cmd"),
+  pullOllamaModel: (model: string) => invoke<string>("pull_ollama_model_cmd", { model }),
   setMcpEngine: (engine: string) => invoke<AgentsManifest>("set_mcp_engine_cmd", { engine }),
   toggleAgent: (agentId: string, enabled: boolean) =>
     invoke<AgentsManifest>("toggle_agent_cmd", { agentId, enabled }),
@@ -32,6 +39,24 @@ export const api = {
   readVaultFile: (relPath: string) => invoke<string>("read_vault_file_cmd", { relPath }),
   writeVaultFile: (relPath: string, content: string) =>
     invoke<BudgetMetrics>("write_vault_file_cmd", { relPath, content }),
+  writeMemoryNote: (params: {
+    noteType: string;
+    slug: string;
+    title: string;
+    body: string;
+    agentId: string;
+    tags: string[];
+    supersedesId?: string | null;
+  }) =>
+    invoke<string>("write_memory_note_cmd", {
+      noteType: params.noteType,
+      slug: params.slug,
+      title: params.title,
+      body: params.body,
+      agentId: params.agentId,
+      tags: params.tags,
+      supersedesId: params.supersedesId ?? null,
+    }),
   createClaim: (taskId: string, agentId: string, branch: string, notes: string) =>
     invoke<TaskClaim>("create_claim_cmd", { taskId, agentId, branch, notes }),
   releaseClaim: (taskId: string, deleteFile: boolean) =>

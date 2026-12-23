@@ -622,7 +622,18 @@ cat > "$STATE/config.json" <<EOF
 EOF
 echo "✓ Wrote $STATE/config.json (role: secondary_node)"
 
-# 2. Resolve absolute uvx or memorydeck-mcp binary path
+# 2. Resolve native Rust memorydeck-mcp binary (preferred) or uvx fallback
+MCP_ABS=""
+for candidate in \
+  "/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp" \
+  "$HOME/.memorydeck/bin/memorydeck-mcp" \
+  "$HOME/code/memorydeck/src-tauri/target/release/memorydeck-mcp"; do
+  if [ -x "$candidate" ]; then
+    MCP_ABS="$candidate"
+    break
+  fi
+done
+
 UVX_ABS=""
 for candidate in "$HOME/.local/bin/uvx" "/opt/homebrew/bin/uvx" "/usr/local/bin/uvx" "$(command -v uvx 2>/dev/null || true)"; do
   if [ -n "$candidate" ] && [ -x "$candidate" ]; then
@@ -631,7 +642,9 @@ for candidate in "$HOME/.local/bin/uvx" "/opt/homebrew/bin/uvx" "/usr/local/bin/
   fi
 done
 
-if [ -n "$UVX_ABS" ]; then
+if [ -n "$MCP_ABS" ]; then
+  echo "✓ Found native Rust Hybrid MCP at $MCP_ABS (SQLite FTS5 + local Ollama RRF)"
+elif [ -n "$UVX_ABS" ]; then
   echo "✓ Found uvx at $UVX_ABS — initializing isolated basic-memory index in $INDEX_DIR"
   cat > "$INDEX_DIR/config.json" <<EOF
 {{
@@ -646,26 +659,27 @@ if [ -n "$UVX_ABS" ]; then
 }}
 EOF
 else
-  echo "⚠ uvx not found on this Mac. Install uv (`curl -LsSf https://astral.sh/uv/install.sh | sh`) or install MemoryDeck.app for built-in FTS5 MCP."
+  echo "⚠ Neither MemoryDeck.app nor uvx found yet. Drag MemoryDeck.app into /Applications for built-in Rust Hybrid MCP."
 fi
 
 # 3. If memorydeck-cli is already installed, delegate directly to the Rust adapter engine!
-for cli in "$HOME/.memorydeck/bin/memorydeck-cli" "/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-cli" "$HOME/code/memorydeck/src-tauri/target/release/memorydeck-cli"; do
+for cli in "/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-cli" "$HOME/.memorydeck/bin/memorydeck-cli" "$HOME/code/memorydeck/src-tauri/target/release/memorydeck-cli"; do
   if [ -x "$cli" ]; then
-    echo "▶ Running native MemoryDeck adapter engine: $cli sync"
-    "$cli" sync
+    echo "▶ Running native MemoryDeck adapter engine: $cli auto-sync"
+    "$cli" auto-sync
     echo "✓ Secondary Mac wired via memorydeck-cli!"
     exit 0
   fi
 done
 
 # 4. Zero-dependency Python 3 surgical fallback wirer (matches MemoryDeck manifest semantics)
-VAULT_ENV="$VAULT" UVX_ENV="$UVX_ABS" INDEX_ENV="$INDEX_DIR" BACKUP_ENV="$BACKUP_DIR" python3 - <<'PY'
+VAULT_ENV="$VAULT" MCP_ENV="$MCP_ABS" UVX_ENV="$UVX_ABS" INDEX_ENV="$INDEX_DIR" BACKUP_ENV="$BACKUP_DIR" python3 - <<'PY'
 import json, os, re, shutil
 from pathlib import Path
 
 home = Path.home()
 vault = Path(os.environ["VAULT_ENV"])
+mcp_bin = os.environ["MCP_ENV"]
 uvx = os.environ["UVX_ENV"]
 index_dir = os.environ["INDEX_ENV"]
 backup_dir = Path(os.environ["BACKUP_ENV"])
@@ -702,16 +716,30 @@ def merge_json(path: Path, root_key: str, entry: dict):
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 skills = [d.name for d in (vault / "03_skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()]
-mcp_entry = {{
-    "command": uvx,
-    "args": ["--from", "basic-memory", "basic-memory", "mcp", "--project", "{project_name}"],
-    "env": {{
-        "BASIC_MEMORY_CONFIG_DIR": index_dir,
-        "BASIC_MEMORY_ENSURE_FRONTMATTER_ON_SYNC": "false",
-        "BASIC_MEMORY_CLOUD_PROMO_OPT_OUT": "true",
-        "BASIC_MEMORY_AUTO_UPDATE": "false",
-    }},
-}} if uvx else None
+if mcp_bin:
+    mcp_entry = {{
+        "command": mcp_bin,
+        "args": ["--vault", str(vault), "--index-dir", index_dir],
+        "env": {{
+            "MEMORYDECK_VAULT_PATH": str(vault),
+            "MEMORYDECK_INDEX_DIR": index_dir,
+            "MEMORYDECK_OLLAMA_URL": "http://127.0.0.1:11434",
+            "MEMORYDECK_EMBED_MODEL": "nomic-embed-text",
+        }},
+    }}
+elif uvx:
+    mcp_entry = {{
+        "command": uvx,
+        "args": ["--from", "basic-memory", "basic-memory", "mcp", "--project", "{project_name}"],
+        "env": {{
+            "BASIC_MEMORY_CONFIG_DIR": index_dir,
+            "BASIC_MEMORY_ENSURE_FRONTMATTER_ON_SYNC": "false",
+            "BASIC_MEMORY_CLOUD_PROMO_OPT_OUT": "true",
+            "BASIC_MEMORY_AUTO_UPDATE": "false",
+        }},
+    }}
+else:
+    mcp_entry = None
 
 # Wire Codex if detected
 if (home / ".codex").exists():

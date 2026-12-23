@@ -2,30 +2,43 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
-use crate::adapter::{evaluate_all_agents, sync_agents, AgentHealthCard, SyncReport};
-use crate::backup::{list_backups, restore_backup, BackupSummary};
-use crate::config::{load_config, save_config, AppConfig};
-use crate::manifest::{
-    delete_agent, load_manifest, save_manifest, set_agent_enabled, set_skill_toggle, upsert_agent,
-    AgentAdapter, AgentsManifest,
+use crate::adapter::{
+    auto_discover_and_sync_all, connect_and_sync_agent, evaluate_all_agents, sync_agents,
+    AgentHealthCard, SyncReport,
 };
-use crate::mcp::{live_mcp_search, probe_mcp_health, McpHealthReport, McpSearchResponse};
+use crate::backup::{list_backups, restore_backup, BackupSummary};
+use crate::config::{expand_path, load_config, save_config, AppConfig};
+use crate::manifest::{
+    builtin_agent_catalog, default_open_source_manifest, delete_agent, load_manifest,
+    manifest_path, save_manifest, set_agent_enabled, set_skill_toggle, upsert_agent, AgentAdapter,
+    AgentsManifest,
+};
+use crate::mcp::{
+    build_knowledge_graph, detect_ollama_status, index_vault_hybrid, live_mcp_search,
+    probe_mcp_health, pull_ollama_model, write_structured_memory_note, HybridIndexStats,
+    KnowledgeGraph, McpHealthReport, McpSearchResponse, OllamaEmbeddingStatus,
+};
 use crate::sync_git::{
     export_bootstrap_secondary_script, generate_bootstrap_secondary_script, git_historian_status,
     query_syncthing_status, resolve_sync_conflict, run_git_snapshot, scan_sync_conflicts,
     set_auto_snapshot, GitHistorianStatus, SyncConflict, SyncthingStatus,
 };
 use crate::vault::{
-    compute_budget_metrics, create_claim, read_vault_file, release_claim, scan_claims,
-    scan_journals, scan_memory_notes, scan_skills, write_vault_file, BudgetMetrics, JournalEntry,
-    MemoryNote, SkillEntry, TaskClaim,
+    bootstrap_fresh_vault, compute_budget_metrics, create_claim, read_vault_file, release_claim,
+    scan_claims, scan_journals, scan_memory_notes, scan_skills, write_vault_file, BudgetMetrics,
+    JournalEntry, MemoryNote, SkillEntry, TaskClaim,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
+    pub vault_initialized: bool,
     pub config: AppConfig,
     pub manifest: AgentsManifest,
     pub agents: Vec<AgentHealthCard>,
+    pub unconnected_detected: Vec<AgentHealthCard>,
+    pub builtin_presets: Vec<AgentAdapter>,
+    pub ollama_status: OllamaEmbeddingStatus,
+    pub knowledge_graph: KnowledgeGraph,
     pub budgets: BudgetMetrics,
     pub skills: Vec<SkillEntry>,
     pub journals: Vec<JournalEntry>,
@@ -45,21 +58,73 @@ pub fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
     let cfg = load_config();
     let vault = PathBuf::from(&cfg.vault_path);
     let repo = PathBuf::from(&cfg.repo_path);
-    let manifest = load_manifest(&vault).map_err(err_str)?;
+    let vault_initialized = manifest_path(&vault).is_file();
+
+    let manifest = if vault_initialized {
+        load_manifest(&vault).map_err(err_str)?
+    } else {
+        default_open_source_manifest()
+    };
+
     let agents = evaluate_all_agents(&vault, Some(&repo), &manifest);
+    let unconnected_detected = agents
+        .iter()
+        .filter(|a| a.detected && !a.enabled)
+        .cloned()
+        .collect();
+    let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+    let ollama_status = detect_ollama_status(
+        &index_dir,
+        &manifest.mcp_server.ollama_url,
+        &manifest.mcp_server.embedding_model,
+    );
+
     let budgets = compute_budget_metrics(&vault, &manifest);
-    let skills = scan_skills(&vault, &manifest).map_err(err_str)?;
-    let (journals, _) = scan_journals(&vault).map_err(err_str)?;
-    let memory_notes = scan_memory_notes(&vault).map_err(err_str)?;
-    let claims = scan_claims(&vault).map_err(err_str)?;
-    let backups = list_backups().map_err(err_str)?;
-    let conflicts = scan_sync_conflicts(&vault).map_err(err_str)?;
+    let skills = if vault_initialized {
+        scan_skills(&vault, &manifest).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let (journals, _) = if vault_initialized {
+        scan_journals(&vault).unwrap_or_default()
+    } else {
+        (vec![], Default::default())
+    };
+    let memory_notes = if vault_initialized {
+        scan_memory_notes(&vault).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let claims = if vault_initialized {
+        scan_claims(&vault).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let knowledge_graph = if vault_initialized {
+        build_knowledge_graph(&vault)
+    } else {
+        KnowledgeGraph {
+            nodes: vec![],
+            edges: vec![],
+        }
+    };
+    let backups = list_backups().unwrap_or_default();
+    let conflicts = if vault_initialized {
+        scan_sync_conflicts(&vault).unwrap_or_default()
+    } else {
+        vec![]
+    };
     let git = git_historian_status(&cfg);
 
     Ok(DashboardSnapshot {
+        vault_initialized,
         config: cfg,
         manifest,
         agents,
+        unconnected_detected,
+        builtin_presets: builtin_agent_catalog(),
+        ollama_status,
+        knowledge_graph,
         budgets,
         skills,
         journals,
@@ -72,12 +137,45 @@ pub fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
 }
 
 #[tauri::command]
+pub fn bootstrap_fresh_vault_cmd() -> Result<SyncReport, String> {
+    let cfg = load_config();
+    let vault = PathBuf::from(&cfg.vault_path);
+    let repo = PathBuf::from(&cfg.repo_path);
+    bootstrap_fresh_vault(&vault, &cfg.hostname).map_err(err_str)?;
+    let report = auto_discover_and_sync_all(&vault, Some(&repo)).map_err(err_str)?;
+    let _ = run_git_snapshot(&cfg, "memorydeck", Some("initial MemoryDeck vault setup"));
+    Ok(report)
+}
+
+#[tauri::command]
 pub fn sync_all_cmd(only_agent_id: Option<String>) -> Result<SyncReport, String> {
     let cfg = load_config();
     let vault = PathBuf::from(&cfg.vault_path);
     let repo = PathBuf::from(&cfg.repo_path);
+    if !manifest_path(&vault).is_file() {
+        bootstrap_fresh_vault(&vault, &cfg.hostname).map_err(err_str)?;
+    }
     let manifest = load_manifest(&vault).map_err(err_str)?;
     sync_agents(&vault, Some(&repo), &manifest, only_agent_id.as_deref()).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn auto_discover_sync_all_cmd() -> Result<SyncReport, String> {
+    let cfg = load_config();
+    let vault = PathBuf::from(&cfg.vault_path);
+    let repo = PathBuf::from(&cfg.repo_path);
+    if !manifest_path(&vault).is_file() {
+        bootstrap_fresh_vault(&vault, &cfg.hostname).map_err(err_str)?;
+    }
+    auto_discover_and_sync_all(&vault, Some(&repo)).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn connect_agent_one_click_cmd(agent_id: String) -> Result<SyncReport, String> {
+    let cfg = load_config();
+    let vault = PathBuf::from(&cfg.vault_path);
+    let repo = PathBuf::from(&cfg.repo_path);
+    connect_and_sync_agent(&vault, Some(&repo), &agent_id).map_err(err_str)
 }
 
 #[tauri::command]
@@ -96,6 +194,35 @@ pub fn search_mcp_cmd(query: String) -> Result<McpSearchResponse, String> {
     let repo = PathBuf::from(&cfg.repo_path);
     let manifest = load_manifest(&vault).map_err(err_str)?;
     live_mcp_search(&vault, Some(&repo), &manifest.mcp_server, &query).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn reindex_hybrid_cmd() -> Result<HybridIndexStats, String> {
+    let cfg = load_config();
+    let vault = PathBuf::from(&cfg.vault_path);
+    let manifest = load_manifest(&vault).map_err(err_str)?;
+    let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+    index_vault_hybrid(
+        &vault,
+        &index_dir,
+        Some(&manifest.mcp_server.ollama_url),
+        Some(&manifest.mcp_server.embedding_model),
+    )
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn pull_ollama_model_cmd(model: String) -> Result<String, String> {
+    let msg = pull_ollama_model(&model).map_err(err_str)?;
+    let cfg = load_config();
+    let vault = PathBuf::from(&cfg.vault_path);
+    if let Ok(mut manifest) = load_manifest(&vault) {
+        manifest.mcp_server.embedding_model = model.clone();
+        let _ = save_manifest(&vault, &manifest);
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        let _ = index_vault_hybrid(&vault, &index_dir, Some(&manifest.mcp_server.ollama_url), Some(&model));
+    }
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -161,6 +288,41 @@ pub fn write_vault_file_cmd(rel_path: String, content: String) -> Result<BudgetM
     write_vault_file(&vault, &rel_path, &content).map_err(err_str)?;
     let manifest = load_manifest(&vault).map_err(err_str)?;
     Ok(compute_budget_metrics(&vault, &manifest))
+}
+
+#[tauri::command]
+pub fn write_memory_note_cmd(
+    note_type: String,
+    slug: String,
+    title: String,
+    body: String,
+    agent_id: String,
+    tags: Vec<String>,
+    supersedes_id: Option<String>,
+) -> Result<String, String> {
+    let cfg = load_config();
+    let vault = PathBuf::from(&cfg.vault_path);
+    let rel = write_structured_memory_note(
+        &vault,
+        &note_type,
+        &slug,
+        &title,
+        &body,
+        &agent_id,
+        &tags,
+        supersedes_id.as_deref(),
+    )
+    .map_err(err_str)?;
+    if let Ok(manifest) = load_manifest(&vault) {
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        let _ = index_vault_hybrid(
+            &vault,
+            &index_dir,
+            Some(&manifest.mcp_server.ollama_url),
+            Some(&manifest.mcp_server.embedding_model),
+        );
+    }
+    Ok(rel)
 }
 
 #[tauri::command]

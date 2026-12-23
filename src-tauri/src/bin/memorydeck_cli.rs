@@ -1,10 +1,10 @@
 use anyhow::Result;
 use memorydeck_lib::{
-    adapter::{evaluate_all_agents, sync_agents},
+    adapter::{auto_discover_and_sync_all, evaluate_all_agents, sync_agents},
     backup::list_backups,
-    config::load_config,
+    config::{expand_path, load_config},
     manifest::load_manifest,
-    mcp::{live_mcp_search, probe_mcp_health},
+    mcp::{index_vault_hybrid, live_mcp_search, probe_mcp_health},
     sync_git::{export_bootstrap_secondary_script, run_git_snapshot},
     vault::compute_budget_metrics,
 };
@@ -25,7 +25,7 @@ fn main() -> Result<()> {
             let cards = evaluate_all_agents(&vault, Some(&repo), &manifest);
             let budgets = compute_budget_metrics(&vault, &manifest);
             println!("MemoryDeck Status — {} ({:?})", cfg.hostname, cfg.machine_role);
-            println!("Vault: {}", vault.display());
+            println!("Vault: {} | MCP Engine: {}", vault.display(), manifest.mcp_server.engine);
             println!(
                 "Budgets: AGENTS.md {} lines (~{} tok) | Hermes MEMORY {}/{} | Hermes USER {}/{}",
                 budgets.agents_md_lines,
@@ -74,6 +74,26 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
+        "auto-sync" => {
+            let report = auto_discover_and_sync_all(&vault, Some(&repo))?;
+            println!(
+                "Auto-discovered & synced {} agent(s) | backups: {} | errors: {}",
+                report.synced_agents, report.backed_up_files, report.errors
+            );
+            if report.errors > 0 {
+                std::process::exit(1);
+            }
+        }
+        "reindex" => {
+            let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+            let stats = index_vault_hybrid(
+                &vault,
+                &index_dir,
+                Some(&manifest.mcp_server.ollama_url),
+                Some(&manifest.mcp_server.embedding_model),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&stats)?);
+        }
         "health-check" => {
             let health = probe_mcp_health(&vault, Some(&repo), &manifest.mcp_server);
             println!("{}", serde_json::to_string_pretty(&health)?);
@@ -121,7 +141,7 @@ fn main() -> Result<()> {
         }
         other => {
             eprintln!(
-                "Unknown command '{other}'. Valid commands: status | sync [agent_id] | health-check | search <query> | snapshot [--agent NAME] [--message MSG] | export-bootstrap | backups"
+                "Unknown command '{other}'. Valid commands: status | sync [agent_id] | auto-sync | reindex | health-check | search <query> | snapshot | export-bootstrap | backups"
             );
             std::process::exit(2);
         }

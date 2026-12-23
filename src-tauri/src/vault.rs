@@ -609,6 +609,127 @@ pub fn write_vault_file(vault_path: &Path, rel_path: &str, content: &str) -> Res
     fs::write(&full, content).with_context(|| format!("Failed to write {}", full.display()))
 }
 
+/// First-run zero-config open-source vault initializer.
+/// Creates a clean, generic Obsidian-compatible vault when `~/agent_vault` does not exist yet.
+pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> {
+    if vault_path.join("registry/agents.manifest.yaml").is_file() {
+        return Ok(false);
+    }
+
+    for sub in [
+        "01_context/projects",
+        "02_memory/decisions",
+        "02_memory/facts",
+        "02_memory/lessons",
+        "02_memory/templates",
+        "03_skills/vault-hygiene",
+        "04_progress/claims",
+        &format!("05_journals/{hostname}/memorydeck"),
+        "registry",
+        "scripts",
+        ".obsidian",
+    ] {
+        fs::create_dir_all(vault_path.join(sub))?;
+    }
+
+    let now = Local::now().to_rfc3339();
+    let write_if_missing = |rel: &str, content: &str| -> Result<()> {
+        let p = vault_path.join(rel);
+        if !p.exists() {
+            fs::write(&p, content)?;
+        }
+        Ok(())
+    };
+
+    write_if_missing(
+        "AGENTS.md",
+        "# Global Agent Operating Contract\n\n\
+         Canonical rules synced across all AI coding agents via **MemoryDeck** (`~/agent_vault`).\n\n\
+         ## 1. Shared Memory Protocol\n\
+         - **Search first:** Query `memorydeck-memory` MCP (`vault_search`) before scanning raw files.\n\
+         - **Read root context:** `MEMORY.md`, `USER.md`, `04_progress/active_context.md`.\n\
+         - **Atomic task claims:** Claim parallel tasks via `vault_claim_task` (`04_progress/claims/<task_id>.md`) and release when finished.\n\
+         - **Scoped journals:** Log work via `vault_write_journal` (`05_journals/<hostname>/<agent_id>/YYYY_MM_DD_<topic>.md`).\n\
+         - **Promote verified knowledge:** Save durable decisions, facts, and lessons via `vault_write_memory` into `02_memory/`.\n\
+         - **Respect compact budgets:** Keep `## Hermes Compact Summary` within `MEMORY.md <= 2,200` chars and `USER.md <= 1,375` chars.\n\n\
+         ## 2. Engineering Discipline\n\
+         - State assumptions explicitly and prefer the simplest surgical change that solves the problem.\n\
+         - Define verifiable checks and test outputs before reporting success.\n",
+    )?;
+
+    write_if_missing(
+        "MEMORY.md",
+        "# Shared Agent Memory\n\n\
+         > Canonical root memory shared across all coding agents. Keep `## Hermes Compact Summary` under 2,200 characters.\n\n\
+         ## Hermes Compact Summary\n\n\
+         Shared Memory Bank (MemoryDeck): Canonical rules, skills, memory, and claims live in `~/agent_vault`.\n\
+         Query `memorydeck-memory` MCP (`vault_search`) first. Store durable notes in `02_memory/` and scoped logs in `05_journals/<hostname>/<agent>/`.\n\n\
+         ## Deeper Vault Pointers\n\n\
+         - [[01_context/system_patterns]]\n\
+         - [[02_memory/decisions/ADR-001-unified-memory-vault]]\n\
+         - [[04_progress/active_context]]\n",
+    )?;
+
+    write_if_missing(
+        "USER.md",
+        "# User Profile\n\n\
+         > Canonical profile synced across all agents. Keep `## Hermes Compact Summary` under 1,375 characters.\n\n\
+         ## Hermes Compact Summary\n\n\
+         Preferences: Local-first, privacy-preserving tools and crisp, verifiable engineering output.\n\
+         Update this file in MemoryDeck -> Skills & Rules Matrix with your name, timezone, stack, and active projects.\n",
+    )?;
+
+    write_if_missing(
+        "01_context/system_patterns.md",
+        "# System Patterns\n\n\
+         - **Zero-Token OS Wiring:** MemoryDeck links `AGENTS.md`, `03_skills/`, and `memorydeck-memory` MCP via symlinks and backup-first surgical config merges.\n\
+         - **Local Hybrid Search:** Machine-local SQLite FTS5 + optional Ollama embeddings live strictly in `~/.memorydeck/index/`, never inside synced folders.\n\
+         - **Multi-Mac Safety:** `.stignore` excludes `.git` and `*.db` so Syncthing syncs plain Markdown cleanly without lock corruption.\n",
+    )?;
+
+    write_if_missing(
+        "02_memory/templates/memory_note.md",
+        "---\nid: \"NOTE-000-slug\"\ntitle: \"Title\"\ntype: \"decision\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"2026-01-01T00:00:00Z\"\nupdated_by: \"agent\"\nmachine: \"mac\"\ntags:\n  - memory\n---\n\n# Title\n\n## Context\n\n## Details\n",
+    )?;
+
+    write_if_missing(
+        "02_memory/decisions/ADR-001-unified-memory-vault.md",
+        &format!(
+            "---\nid: \"ADR-001-unified-memory-vault\"\ntitle: \"Adopt MemoryDeck Unified Local Memory Vault\"\ntype: \"decision\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"memorydeck\"\nmachine: \"{hostname}\"\ntags:\n  - architecture\n  - memorydeck\n---\n\n# ADR-001: Adopt MemoryDeck Unified Local Memory Vault\n\nUnified rules, skills, memory notes, atomic claims, and native Rust Hybrid MCP search across all local AI coding agents via [[01_context/system_patterns]].\n"
+        ),
+    )?;
+
+    write_if_missing(
+        "03_skills/vault-hygiene/SKILL.md",
+        "---\nname: vault-hygiene\ndescription: Maintain the shared MemoryDeck vault cleanly: query vault_search first, claim tasks atomically, write hostname/agent-scoped session journals, and promote verified facts without exceeding Hermes character limits.\n---\n\n# Vault Hygiene Playbook\n\n1. Query `vault_search` before scanning raw files.\n2. Claim parallel tasks via `vault_claim_task` (`04_progress/claims/<task_id>.md`).\n3. Log work via `vault_write_journal` (`05_journals/<hostname>/<agent_id>/`).\n4. Promote verified facts/decisions via `vault_write_memory` (`02_memory/`).\n5. Keep `MEMORY.md` compact block <= 2,200 chars and `USER.md` <= 1,375 chars.\n",
+    )?;
+
+    write_if_missing(
+        "04_progress/active_context.md",
+        &format!("# Active Context\n\n_Initialized by MemoryDeck on `{hostname}` ({now})._\n\n- Connected local agents share rules, skills, and local Hybrid MCP search.\n"),
+    )?;
+
+    write_if_missing(
+        ".obsidian/app.json",
+        "{\n  \"useMarkdownLinks\": false,\n  \"newLinkFormat\": \"shortest\",\n  \"showFrontmatter\": true,\n  \"alwaysUpdateLinks\": true\n}\n",
+    )?;
+
+    write_if_missing(
+        ".gitignore",
+        ".DS_Store\n.obsidian/workspace*.json\n.obsidian/cache/\n.trash/\n*.db\n*.db-shm\n*.db-wal\n*.sqlite*\n.index/\n*.sync-conflict-*\n",
+    )?;
+
+    write_if_missing(
+        ".stignore",
+        ".git\n.git/**\n.obsidian/workspace*.json\n.obsidian/cache\n.obsidian/cache/**\n.trash\n.trash/**\n.DS_Store\n*.db\n*.db-shm\n*.db-wal\n*.sqlite*\n.index\n.index/**\n",
+    )?;
+
+    let manifest = crate::manifest::default_open_source_manifest();
+    crate::manifest::save_manifest(vault_path, &manifest)?;
+
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

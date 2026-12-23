@@ -87,6 +87,85 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
     }
   };
 
+  const applyPreset = (preset: {
+    id: string;
+    name: string;
+    icon: string;
+    detect: string;
+    cli: string;
+    rMode: string;
+    rTargets: string;
+    sMode: string;
+    sTargets: string;
+    mcpPath: string;
+    mcpFormat: string;
+    mcpRoot: string;
+    mcpStyle: string;
+  }) => {
+    setId(preset.id);
+    setDisplayName(preset.name);
+    setIcon(preset.icon);
+    setDetectPaths(preset.detect);
+    setDetectCli(preset.cli);
+    setRulesMode(preset.rMode);
+    setRulesTargets(preset.rTargets);
+    setSkillsMode(preset.sMode);
+    setSkillsTargets(preset.sTargets);
+    setMcpPath(preset.mcpPath);
+    setMcpFormat(preset.mcpFormat);
+    setMcpRootKey(preset.mcpRoot);
+    setMcpStyle(preset.mcpStyle);
+  };
+
+  const quickPresets = [
+    {
+      id: "cline",
+      name: "Cline (VS Code)",
+      icon: "code",
+      detect: "~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev",
+      cli: "",
+      rMode: "symlink",
+      rTargets: "~/.cline/AGENTS.md",
+      sMode: "per_skill_symlink",
+      sTargets: "~/.cline/skills",
+      mcpPath:
+        "~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
+      mcpFormat: "json",
+      mcpRoot: "mcpServers",
+      mcpStyle: "standard",
+    },
+    {
+      id: "zed",
+      name: "Zed Editor",
+      icon: "layers",
+      detect: "~/.config/zed, /Applications/Zed.app",
+      cli: "zed",
+      rMode: "symlink",
+      rTargets: "~/.config/zed/AGENTS.md",
+      sMode: "none",
+      sTargets: "",
+      mcpPath: "~/.config/zed/settings.json",
+      mcpFormat: "jsonc",
+      mcpRoot: "context_servers",
+      mcpStyle: "standard",
+    },
+    {
+      id: "continue",
+      name: "Continue.dev",
+      icon: "bot",
+      detect: "~/.continue",
+      cli: "",
+      rMode: "symlink",
+      rTargets: "~/.continue/rules/AGENTS.md",
+      sMode: "none",
+      sTargets: "",
+      mcpPath: "~/.continue/config.yaml",
+      mcpFormat: "yaml",
+      mcpRoot: "mcpServers",
+      mcpStyle: "standard",
+    },
+  ];
+
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="w-full max-w-xl rounded-2xl bg-[#111624] border border-slate-700/80 shadow-2xl overflow-hidden">
@@ -106,6 +185,21 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[78vh] overflow-y-auto text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mr-1">
+              Quick Templates:
+            </span>
+            {quickPresets.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyPreset(p)}
+                className="px-2 py-1 rounded-md bg-slate-800 hover:bg-indigo-600/30 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
           {error && (
             <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300">
               {error}

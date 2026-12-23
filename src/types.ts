@@ -17,6 +17,8 @@ export interface McpServerSpec {
   project_name: string;
   uvx_path?: string | null;
   index_dir: string;
+  ollama_url: string;
+  embedding_model: string;
   extra_env: Record<string, string>;
 }
 
@@ -94,6 +96,42 @@ export interface AgentHealthCard {
   mcp_targets: string[];
   last_journal_at?: string | null;
   overall_status: "green" | "amber" | "red" | "disabled" | string;
+}
+
+export interface OllamaEmbeddingStatus {
+  ollama_running: boolean;
+  model_ready: boolean;
+  active_model?: string | null;
+  preferred_model: string;
+  installed_models: string[];
+  indexed_notes: number;
+  indexed_vectors: number;
+}
+
+export interface HybridIndexStats {
+  total_notes: number;
+  embedded_now: number;
+  total_vectors: number;
+  active_embedding_model?: string | null;
+}
+
+export interface GraphNode {
+  id: string;
+  rel_path: string;
+  label: string;
+  category: "root" | "context" | "decision" | "fact" | "lesson" | "skill" | "journal" | "claim" | string;
+  status: string;
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+  kind: "wikilink" | "supersedes" | string;
+}
+
+export interface KnowledgeGraph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
 }
 
 export interface BudgetMetrics {
@@ -206,9 +244,14 @@ export interface GitHistorianStatus {
 }
 
 export interface DashboardSnapshot {
+  vault_initialized: boolean;
   config: AppConfig;
   manifest: AgentsManifest;
   agents: AgentHealthCard[];
+  unconnected_detected: AgentHealthCard[];
+  builtin_presets: AgentAdapter[];
+  ollama_status: OllamaEmbeddingStatus;
+  knowledge_graph: KnowledgeGraph;
   budgets: BudgetMetrics;
   skills: SkillEntry[];
   journals: JournalEntry[];
@@ -246,6 +289,7 @@ export interface McpHealthReport {
   tools: string[];
   latency_ms: number;
   message: string;
+  hybrid_status: OllamaEmbeddingStatus;
 }
 
 export interface VaultSearchHit {
@@ -253,10 +297,13 @@ export interface VaultSearchHit {
   title: string;
   snippet: string;
   score: number;
+  match_mode: "hybrid" | "fts5" | "semantic" | string;
+  semantic_sim?: number | null;
 }
 
 export interface McpSearchResponse {
   engine_used: string;
+  search_mode: string;
   query: string;
   latency_ms: number;
   raw_mcp_output?: string | null;

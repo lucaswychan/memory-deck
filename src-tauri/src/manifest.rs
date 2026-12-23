@@ -24,7 +24,7 @@ pub struct McpServerSpec {
     #[serde(default = "default_server_id")]
     pub server_id: String,
     #[serde(default = "default_engine")]
-    pub engine: String, // "basic-memory" | "memorydeck-fts5"
+    pub engine: String, // "memorydeck-fts5" | "basic-memory"
     #[serde(default = "default_fallback_engine")]
     pub fallback_engine: String,
     #[serde(default = "default_project_name")]
@@ -33,6 +33,10 @@ pub struct McpServerSpec {
     pub uvx_path: Option<String>,
     #[serde(default = "default_index_dir_str")]
     pub index_dir: String,
+    #[serde(default = "default_ollama_url")]
+    pub ollama_url: String,
+    #[serde(default = "default_embedding_model")]
+    pub embedding_model: String,
     #[serde(default)]
     pub extra_env: BTreeMap<String, String>,
 }
@@ -42,7 +46,7 @@ fn default_server_id() -> String {
 }
 
 fn default_engine() -> String {
-    "basic-memory".to_string()
+    "memorydeck-fts5".to_string()
 }
 
 fn default_fallback_engine() -> String {
@@ -55,6 +59,14 @@ fn default_project_name() -> String {
 
 fn default_index_dir_str() -> String {
     "~/.memorydeck/index".to_string()
+}
+
+fn default_ollama_url() -> String {
+    "http://127.0.0.1:11434".to_string()
+}
+
+fn default_embedding_model() -> String {
+    "nomic-embed-text".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +162,320 @@ fn default_entry_style() -> String {
     "standard".to_string()
 }
 
+/// Built-in catalog of 9 popular AI coding agents (all generic `~` paths for zero-config open-source use).
+pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
+    vec![
+        AgentAdapter {
+            id: "codex".to_string(),
+            display_name: "OpenAI Codex".to_string(),
+            icon: "terminal".to_string(),
+            enabled: true,
+            detect_paths: vec!["~/.codex".to_string()],
+            detect_cli: Some("codex".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.codex/AGENTS.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.codex/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.codex/config.toml".to_string(),
+                    format: "toml".to_string(),
+                    root_key: "mcp_servers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "antigravity".to_string(),
+            display_name: "Google Antigravity".to_string(),
+            icon: "sparkles".to_string(),
+            enabled: true,
+            detect_paths: vec![
+                "~/.gemini".to_string(),
+                "/Applications/Antigravity.app".to_string(),
+            ],
+            detect_cli: Some("agy".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec![
+                    "~/.gemini/AGENTS.md".to_string(),
+                    "~/.gemini/config/AGENTS.md".to_string(),
+                ],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec![
+                    "~/.gemini/config/skills".to_string(),
+                    "~/.agents/skills".to_string(),
+                ],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![
+                    McpTarget {
+                        config_path: "~/.gemini/config/mcp_config.json".to_string(),
+                        format: "json".to_string(),
+                        root_key: "mcpServers".to_string(),
+                        entry_style: "standard".to_string(),
+                    },
+                    McpTarget {
+                        config_path: "~/.gemini/antigravity/mcp_config.json".to_string(),
+                        format: "json".to_string(),
+                        root_key: "mcpServers".to_string(),
+                        entry_style: "standard".to_string(),
+                    },
+                ],
+            },
+        },
+        AgentAdapter {
+            id: "hermes".to_string(),
+            display_name: "Nous Hermes Agent".to_string(),
+            icon: "feather".to_string(),
+            enabled: true,
+            detect_paths: vec!["~/.hermes".to_string()],
+            detect_cli: Some("hermes".to_string()),
+            rules_mapping: RulesMapping::default(),
+            skills_mapping: SkillsMapping {
+                mode: "yaml_array_inject".to_string(),
+                targets: vec!["~/.hermes/config.yaml".to_string()],
+                yaml_path: Some("skills.external_dirs".to_string()),
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping {
+                mode: "hermes_compact".to_string(),
+                memory_target: Some("~/.hermes/memories/MEMORY.md".to_string()),
+                user_target: Some("~/.hermes/memories/USER.md".to_string()),
+                memory_char_limit: Some(2200),
+                user_char_limit: Some(1375),
+            },
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.hermes/config.yaml".to_string(),
+                    format: "yaml".to_string(),
+                    root_key: "mcp_servers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "claude-code".to_string(),
+            display_name: "Claude Code".to_string(),
+            icon: "cpu".to_string(),
+            enabled: true,
+            detect_paths: vec!["~/.claude".to_string(), "~/.claude.json".to_string()],
+            detect_cli: Some("claude".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.claude/CLAUDE.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.claude/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping {
+                mode: "pointer_note".to_string(),
+                memory_target: Some("~/.claude/VAULT_MEMORY_POINTER.md".to_string()),
+                user_target: None,
+                memory_char_limit: None,
+                user_char_limit: None,
+            },
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.claude.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "claude-desktop".to_string(),
+            display_name: "Claude Desktop".to_string(),
+            icon: "bot".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "/Applications/Claude.app".to_string(),
+                "~/Library/Application Support/Claude".to_string(),
+            ],
+            detect_cli: None,
+            rules_mapping: RulesMapping::default(),
+            skills_mapping: SkillsMapping::default(),
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/Library/Application Support/Claude/claude_desktop_config.json"
+                        .to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "pi".to_string(),
+            display_name: "Pi Coding Agent".to_string(),
+            icon: "code".to_string(),
+            enabled: false,
+            detect_paths: vec!["~/.pi".to_string()],
+            detect_cli: Some("pi".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.pi/agent/AGENTS.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.pi/agent/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.pi/agent/mcp.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "cursor".to_string(),
+            display_name: "Cursor".to_string(),
+            icon: "layers".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "~/.cursor".to_string(),
+                "/Applications/Cursor.app".to_string(),
+            ],
+            detect_cli: Some("cursor".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.cursor/AGENTS.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.cursor/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.cursor/mcp.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "opencode".to_string(),
+            display_name: "OpenCode".to_string(),
+            icon: "box".to_string(),
+            enabled: false,
+            detect_paths: vec!["~/.config/opencode".to_string()],
+            detect_cli: Some("opencode".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.config/opencode/AGENTS.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.config/opencode/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.config/opencode/opencode.jsonc".to_string(),
+                    format: "jsonc".to_string(),
+                    root_key: "mcp".to_string(),
+                    entry_style: "opencode".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "windsurf".to_string(),
+            display_name: "Windsurf IDE".to_string(),
+            icon: "sparkles".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "~/.codeium/windsurf".to_string(),
+                "/Applications/Windsurf.app".to_string(),
+            ],
+            detect_cli: Some("windsurf".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.codeium/windsurf/memories/global_rules.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.codeium/windsurf/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.codeium/windsurf/mcp_config.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+    ]
+}
+
+pub fn default_open_source_manifest() -> AgentsManifest {
+    let mut extra_env = BTreeMap::new();
+    extra_env.insert(
+        "BASIC_MEMORY_ENSURE_FRONTMATTER_ON_SYNC".to_string(),
+        "false".to_string(),
+    );
+    extra_env.insert(
+        "BASIC_MEMORY_CLOUD_PROMO_OPT_OUT".to_string(),
+        "true".to_string(),
+    );
+    extra_env.insert("BASIC_MEMORY_AUTO_UPDATE".to_string(), "false".to_string());
+
+    AgentsManifest {
+        schema_version: 1,
+        global_disabled_skills: vec![],
+        mcp_server: McpServerSpec {
+            server_id: default_server_id(),
+            engine: default_engine(),
+            fallback_engine: default_fallback_engine(),
+            project_name: default_project_name(),
+            uvx_path: None,
+            index_dir: default_index_dir_str(),
+            ollama_url: default_ollama_url(),
+            embedding_model: default_embedding_model(),
+            extra_env,
+        },
+        agents: builtin_agent_catalog(),
+    }
+}
+
 pub fn manifest_path(vault_path: &Path) -> PathBuf {
     vault_path.join("registry").join("agents.manifest.yaml")
 }
@@ -158,8 +484,23 @@ pub fn load_manifest(vault_path: &Path) -> Result<AgentsManifest> {
     let path = manifest_path(vault_path);
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("Failed to read agents manifest at {}", path.display()))?;
-    let manifest: AgentsManifest = serde_yaml::from_str(&raw)
+    let mut manifest: AgentsManifest = serde_yaml::from_str(&raw)
         .with_context(|| format!("Failed to parse YAML manifest at {}", path.display()))?;
+
+    // Merge any newly added built-in adapters (disabled by default) if not yet present in user's YAML
+    let mut changed = false;
+    for builtin in builtin_agent_catalog() {
+        if !manifest.agents.iter().any(|a| a.id == builtin.id) {
+            let mut template = builtin;
+            template.enabled = false;
+            manifest.agents.push(template);
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = save_manifest(vault_path, &manifest);
+    }
+
     Ok(manifest)
 }
 

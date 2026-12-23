@@ -143,7 +143,7 @@ fn evaluate_agent(
         .map(|t| expand_path(t, Some(vault_path)).to_string_lossy().to_string())
         .collect();
     let (rules_status, rules_detail) = match agent.rules_mapping.mode.as_str() {
-        "none" => ("na".to_string(), "Not required for this agent".to_string()),
+        "" | "none" => ("na".to_string(), "Not required for this agent".to_string()),
         "symlink" => {
             let src = vault_path.join(&agent.rules_mapping.source);
             let mut ok_count = 0;
@@ -194,7 +194,7 @@ fn evaluate_agent(
     let mut linked_skills_count = 0usize;
 
     let (skills_status, skills_detail) = match agent.skills_mapping.mode.as_str() {
-        "none" => ("na".to_string(), "Skills mapping disabled".to_string()),
+        "" | "none" => ("na".to_string(), "Skills mapping disabled".to_string()),
         "per_skill_symlink" => {
             if skills_targets.is_empty() {
                 ("na".to_string(), "No skill targets configured".to_string())
@@ -295,7 +295,7 @@ fn evaluate_agent(
 
     // 3. Memory mapping check
     let (memory_status, memory_detail) = match agent.memory_mapping.mode.as_str() {
-        "none" => ("na".to_string(), "Uses shared MCP + vault directly".to_string()),
+        "" | "none" => ("na".to_string(), "Uses shared MCP + vault directly".to_string()),
         "hermes_compact" => {
             let mem_raw = fs::read_to_string(vault_path.join("MEMORY.md")).unwrap_or_default();
             let usr_raw = fs::read_to_string(vault_path.join("USER.md")).unwrap_or_default();
@@ -933,6 +933,37 @@ pub fn sync_agents(
     })
 }
 
+/// 1-click enable & wire a newly detected agent (e.g., user just installed Claude Code, Pi, Cursor, or Windsurf).
+pub fn connect_and_sync_agent(
+    vault_path: &Path,
+    repo_path: Option<&Path>,
+    agent_id: &str,
+) -> Result<SyncReport> {
+    let manifest = crate::manifest::set_agent_enabled(vault_path, agent_id, true)?;
+    sync_agents(vault_path, repo_path, &manifest, Some(agent_id))
+}
+
+/// 1-click Auto-Discover & Sync Everything: automatically enables every detected agent on this Mac
+/// and wires rules, skills, compact memory, and native Rust Hybrid MCP in one atomic pass.
+pub fn auto_discover_and_sync_all(
+    vault_path: &Path,
+    repo_path: Option<&Path>,
+) -> Result<SyncReport> {
+    let mut manifest = crate::manifest::load_manifest(vault_path)?;
+    let mut newly_enabled = Vec::new();
+    for agent in &mut manifest.agents {
+        let (detected, _, _) = detect_agent(agent, vault_path);
+        if detected && !agent.enabled {
+            agent.enabled = true;
+            newly_enabled.push(agent.id.clone());
+        }
+    }
+    if !newly_enabled.is_empty() {
+        crate::manifest::save_manifest(vault_path, &manifest)?;
+    }
+    sync_agents(vault_path, repo_path, &manifest, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1009,6 +1040,8 @@ mod tests {
                 project_name: "vault".to_string(),
                 uvx_path: None,
                 index_dir: index_dir.to_string_lossy().to_string(),
+                ollama_url: "http://127.0.0.1:11434".to_string(),
+                embedding_model: "nomic-embed-text".to_string(),
                 extra_env: BTreeMap::new(),
             },
             agents: vec![AgentAdapter {

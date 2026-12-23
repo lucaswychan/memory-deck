@@ -152,9 +152,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard_snapshot,
+            commands::bootstrap_fresh_vault_cmd,
             commands::sync_all_cmd,
+            commands::auto_discover_sync_all_cmd,
+            commands::connect_agent_one_click_cmd,
             commands::check_mcp_health_cmd,
             commands::search_mcp_cmd,
+            commands::reindex_hybrid_cmd,
+            commands::pull_ollama_model_cmd,
             commands::set_mcp_engine_cmd,
             commands::toggle_agent_cmd,
             commands::upsert_agent_cmd,
@@ -163,6 +168,7 @@ pub fn run() {
             commands::restore_backup_cmd,
             commands::read_vault_file_cmd,
             commands::write_vault_file_cmd,
+            commands::write_memory_note_cmd,
             commands::create_claim_cmd,
             commands::release_claim_cmd,
             commands::get_syncthing_status_cmd,

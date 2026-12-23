@@ -39,9 +39,11 @@ export function RegistryView({
     "antigravity",
     "hermes",
     "claude-code",
+    "claude-desktop",
     "pi",
     "cursor",
     "opencode",
+    "windsurf",
   ]);
 
   const handleToggle = async (agentId: string, enabled: boolean) => {
@@ -142,8 +144,8 @@ export function RegistryView({
 
         <div className="flex items-center gap-2 bg-[#0b0f19] p-1 rounded-lg border border-slate-800">
           {[
+            { id: "memorydeck-fts5", label: "Native Rust Hybrid (FTS5 + Ollama)" },
             { id: "basic-memory", label: "basic-memory (uvx)" },
-            { id: "memorydeck-fts5", label: "memorydeck-mcp (Rust FTS5)" },
           ].map((opt) => {
             const active = snapshot.manifest.mcp_server.engine === opt.id;
             return (
