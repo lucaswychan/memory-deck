@@ -6,10 +6,12 @@ import type {
   AppConfig,
   BudgetMetrics,
   DashboardSnapshot,
+  DevicesOverview,
   GitHistorianStatus,
   HybridIndexStats,
   McpHealthReport,
   McpSearchResponse,
+  SyncAllDevicesReport,
   SyncReport,
   SyncthingStatus,
   TaskClaim,
@@ -62,6 +64,21 @@ export const api = {
   releaseClaim: (taskId: string, deleteFile: boolean) =>
     invoke<void>("release_claim_cmd", { taskId, deleteFile }),
   getSyncthingStatus: () => invoke<SyncthingStatus>("get_syncthing_status_cmd"),
+  getDevicesOverview: () => invoke<DevicesOverview>("get_devices_overview_cmd"),
+  syncAllDevices: () => invoke<SyncAllDevicesReport>("sync_all_devices_cmd"),
+  enablePeerSync: () => invoke<string>("enable_peer_sync_cmd"),
+  prepareCompanionMac: () => invoke<string>("prepare_companion_mac_cmd"),
+  pairSyncthingDevice: (peerDeviceId: string, peerName: string) =>
+    invoke<string>("pair_syncthing_device_cmd", { peerDeviceId, peerName }),
+  unpairDevice: (deviceId: string, syncthingDeviceId?: string | null) =>
+    invoke<string>("unpair_device_cmd", {
+      deviceId,
+      syncthingDeviceId: syncthingDeviceId ?? null,
+    }),
+  revokeCloudClient: (clientName: string) =>
+    invoke<string>("revoke_cloud_client_cmd", { clientName }),
+  setVaultGitRemote: (remoteUrl: string) =>
+    invoke<string>("set_vault_git_remote_cmd", { remoteUrl }),
   resolveConflict: (
     conflictRelPath: string,
     originalRelPath: string,

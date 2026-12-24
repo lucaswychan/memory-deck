@@ -4,6 +4,7 @@ import {
   BookOpen,
   GitBranch,
   Home,
+  Laptop,
   Moon,
   Network,
   Search,
@@ -11,7 +12,7 @@ import {
 } from "lucide-react";
 import type { DashboardSnapshot } from "../types";
 
-export type NavTab = "home" | "agents" | "playbooks" | "memory" | "sync";
+export type NavTab = "home" | "agents" | "playbooks" | "memory" | "devices" | "sync";
 
 interface SidebarProps {
   active: NavTab;
@@ -74,6 +75,12 @@ export function Sidebar({
       label: "Memory",
       icon: <Network className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.knowledge_graph.nodes.length) : undefined,
+    },
+    {
+      id: "devices",
+      label: "Devices",
+      icon: <Laptop className="w-[15px] h-[15px]" strokeWidth={1.75} />,
+      badge: snapshot ? String(snapshot.devices_count) : undefined,
     },
     {
       id: "sync",

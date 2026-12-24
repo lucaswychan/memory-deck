@@ -7,16 +7,22 @@ use crate::adapter::{
     AgentHealthCard, SyncReport,
 };
 use crate::backup::{list_backups, restore_backup, BackupSummary};
-use crate::config::{expand_path, load_config, save_config, AppConfig};
+use crate::config::{expand_path, load_config, save_config, AppConfig, MachineRole};
+use crate::devices::{
+    count_linked_devices_fast, enable_peer_sync, get_devices_overview, pair_syncthing_device,
+    prepare_companion_mac, revoke_cloud_client, set_vault_git_remote, sync_all_devices,
+    unpair_device, DevicesOverview, SyncAllDevicesReport,
+};
 use crate::manifest::{
     builtin_agent_catalog, default_open_source_manifest, delete_agent, load_manifest,
     manifest_path, save_manifest, set_agent_enabled, set_skill_toggle, upsert_agent, AgentAdapter,
     AgentsManifest,
 };
 use crate::mcp::{
-    build_knowledge_graph, detect_ollama_status, index_vault_hybrid, index_vault_hybrid_if_changed,
-    probe_mcp_health, pull_ollama_model, search_vault_fast, write_structured_memory_note,
-    HybridIndexStats, KnowledgeGraph, McpHealthReport, McpSearchResponse, OllamaEmbeddingStatus,
+    build_knowledge_graph, count_vault_notes_fast, detect_ollama_status, index_vault_hybrid,
+    index_vault_hybrid_if_changed, probe_mcp_health, pull_ollama_model, search_vault_fast,
+    write_structured_memory_note, HybridIndexStats, KnowledgeGraph, McpHealthReport,
+    McpSearchResponse, OllamaEmbeddingStatus,
 };
 use crate::sync_git::{
     export_bootstrap_secondary_script, generate_bootstrap_secondary_script, git_historian_status,
@@ -47,6 +53,7 @@ pub struct DashboardSnapshot {
     pub backups: Vec<BackupSummary>,
     pub conflicts: Vec<SyncConflict>,
     pub git: GitHistorianStatus,
+    pub devices_count: usize,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -127,6 +134,11 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             vec![]
         };
         let git = git_historian_status(&cfg);
+        let devices_count = if vault_initialized {
+            count_linked_devices_fast(&vault)
+        } else {
+            1
+        };
 
         Ok(DashboardSnapshot {
             vault_initialized,
@@ -145,6 +157,7 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             backups,
             conflicts,
             git,
+            devices_count,
         })
     })
     .await
@@ -437,6 +450,93 @@ pub async fn get_syncthing_status_cmd() -> Result<SyncthingStatus, String> {
 }
 
 #[tauri::command]
+pub async fn get_devices_overview_cmd() -> Result<DevicesOverview, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let manifest = load_manifest(&vault).unwrap_or_else(|_| default_open_source_manifest());
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        let notes_count = if manifest_path(&vault).is_file() {
+            count_vault_notes_fast(&vault, &index_dir)
+        } else {
+            0
+        };
+        Ok(get_devices_overview(&cfg, &manifest, notes_count))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_all_devices_cmd() -> Result<SyncAllDevicesReport, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        if !manifest_path(&vault).is_file() {
+            bootstrap_fresh_vault(&vault, &cfg.hostname).map_err(err_str)?;
+        }
+        let manifest = load_manifest(&vault).map_err(err_str)?;
+        sync_all_devices(&cfg, &manifest).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn enable_peer_sync_cmd() -> Result<String, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        enable_peer_sync(&cfg).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn prepare_companion_mac_cmd() -> Result<String, String> {
+    run_blocking(|| {
+        let mut cfg = load_config();
+        prepare_companion_mac(&mut cfg).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pair_syncthing_device_cmd(
+    peer_device_id: String,
+    peer_name: String,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        pair_syncthing_device(&cfg, &peer_device_id, &peer_name).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn unpair_device_cmd(
+    device_id: String,
+    syncthing_device_id: Option<String>,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        unpair_device(&cfg, &device_id, syncthing_device_id.as_deref()).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn revoke_cloud_client_cmd(client_name: String) -> Result<String, String> {
+    run_blocking(move || revoke_cloud_client(&client_name).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn set_vault_git_remote_cmd(remote_url: String) -> Result<String, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        set_vault_git_remote(&cfg, &remote_url).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn resolve_conflict_cmd(
     conflict_rel_path: String,
     original_rel_path: String,
@@ -500,8 +600,13 @@ pub async fn export_bootstrap_script_cmd() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn update_app_config_cmd(config: AppConfig) -> Result<AppConfig, String> {
+pub async fn update_app_config_cmd(mut config: AppConfig) -> Result<AppConfig, String> {
     run_blocking(move || {
+        // Switching to Companion Mac must cleanly unload any active Git Historian LaunchAgent
+        if config.machine_role == MachineRole::SecondaryNode && config.auto_snapshot_enabled {
+            let mins = config.auto_snapshot_interval_minutes;
+            let _ = set_auto_snapshot(&mut config, false, mins);
+        }
         save_config(&config).map_err(err_str)?;
         Ok(config)
     })

@@ -813,18 +813,106 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
 
     write_if_missing(
         ".gitignore",
-        ".DS_Store\n.obsidian/workspace*.json\n.obsidian/cache/\n.trash/\n*.db\n*.db-shm\n*.db-wal\n*.sqlite*\n.index/\n*.sync-conflict-*\n",
+        ".DS_Store\n.obsidian/workspace*.json\n.obsidian/cache/\n.trash/\n*.db\n*.db-shm\n*.db-wal\n*.sqlite*\n.index/\n*.sync-conflict-*\n*.tmp\n.memorydeck-lock\n04_progress/devices/\n",
     )?;
 
     write_if_missing(
         ".stignore",
-        ".git\n.git/**\n.obsidian/workspace*.json\n.obsidian/cache\n.obsidian/cache/**\n.trash\n.trash/**\n.DS_Store\n*.db\n*.db-shm\n*.db-wal\n*.sqlite*\n.index\n.index/**\n",
+        ".git\n.git/**\n.obsidian/workspace*.json\n.obsidian/cache\n.obsidian/cache/**\n.trash\n.trash/**\n.DS_Store\n*.db\n*.db-shm\n*.db-wal\n*.sqlite*\n.index\n.index/**\n*.tmp\n.syncthing.*\n",
     )?;
 
     let manifest = crate::manifest::default_open_source_manifest();
     crate::manifest::save_manifest(vault_path, &manifest)?;
 
     Ok(true)
+}
+
+/// Ensure existing vaults ignore ephemeral device presence files in `.gitignore`
+/// (so Syncthing syncs live Mac presence peer-to-peer without dirtying Git or leaking Device IDs)
+/// and always have a complete `.stignore` before registering with Syncthing.
+pub fn ensure_vault_ignore_rules(vault_path: &Path) {
+    if !vault_path.is_dir() {
+        return;
+    }
+
+    let gitignore_path = vault_path.join(".gitignore");
+    let existing_gi = fs::read_to_string(&gitignore_path).unwrap_or_default();
+    let required_gi = ["04_progress/devices/", "*.tmp", ".memorydeck-lock"];
+    let missing_gi: Vec<&str> = required_gi
+        .iter()
+        .copied()
+        .filter(|rule| !existing_gi.lines().any(|l| l.trim() == *rule))
+        .collect();
+    if !missing_gi.is_empty() {
+        let mut updated = existing_gi;
+        if !updated.is_empty() && !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        for rule in &missing_gi {
+            updated.push_str(rule);
+            updated.push('\n');
+        }
+        let _ = fs::write(&gitignore_path, updated);
+    }
+
+    // Untrack any previously staged device presence files so Syncthing IDs never enter Git history
+    if vault_path.join(".git").exists() {
+        let git = crate::config::resolve_binary_abs("git")
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "/usr/bin/git".to_string());
+        let _ = std::process::Command::new(&git)
+            .current_dir(vault_path)
+            .args([
+                "rm",
+                "-r",
+                "--cached",
+                "--ignore-unmatch",
+                "--quiet",
+                "04_progress/devices",
+            ])
+            .output();
+    }
+
+    let stignore_path = vault_path.join(".stignore");
+    if !stignore_path.is_file() {
+        let _ = fs::write(
+            &stignore_path,
+            ".git\n.git/**\n.obsidian/workspace*.json\n.obsidian/cache\n.obsidian/cache/**\n.trash\n.trash/**\n.DS_Store\n*.db\n*.db-shm\n*.db-wal\n*.sqlite*\n.index\n.index/**\n*.tmp\n.syncthing.*\n",
+        );
+    } else {
+        let existing_st = fs::read_to_string(&stignore_path).unwrap_or_default();
+        let required_st = [".git", ".git/**", "*.tmp", ".syncthing.*"];
+        let missing_st: Vec<&str> = required_st
+            .iter()
+            .copied()
+            .filter(|rule| !existing_st.lines().any(|l| l.trim() == *rule))
+            .collect();
+        if !missing_st.is_empty() {
+            let mut updated = existing_st;
+            if !updated.is_empty() && !updated.ends_with('\n') {
+                updated.push('\n');
+            }
+            for rule in &missing_st {
+                updated.push_str(rule);
+                updated.push('\n');
+            }
+            let _ = fs::write(&stignore_path, updated);
+        }
+    }
+}
+
+/// Prepare a clean empty vault directory on a Companion Mac containing ONLY `.stignore`
+/// (no conflicting starter Markdown files and no `.git`), ready to receive peer sync from the Primary Host.
+pub fn prepare_companion_vault_dir(vault_path: &Path) -> Result<()> {
+    fs::create_dir_all(vault_path)?;
+    let stignore_path = vault_path.join(".stignore");
+    if !stignore_path.is_file() {
+        fs::write(
+            &stignore_path,
+            ".git\n.git/**\n.obsidian/workspace*.json\n.obsidian/cache\n.obsidian/cache/**\n.trash\n.trash/**\n.DS_Store\n*.db\n*.db-shm\n*.db-wal\n*.sqlite*\n.index\n.index/**\n*.tmp\n.syncthing.*\n",
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ import { MarkdownView, resolveWikilinkPath } from "./MarkdownView";
 interface SyncGitViewProps {
   snapshot: DashboardSnapshot;
   onOpenVaultPath?: (relPath: string) => void;
+  onOpenDevices?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -18,7 +19,7 @@ function isStaleClaim(startedAt: string): boolean {
   return Date.now() - ts > 4 * 60 * 60 * 1000;
 }
 
-export function SyncGitView({ snapshot, onOpenVaultPath, onRefresh, onNotify }: SyncGitViewProps) {
+export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefresh, onNotify }: SyncGitViewProps) {
   const [syncthing, setSyncthing] = useState<SyncthingStatus | null>(null);
   const [loadingSync, setLoadingSync] = useState(false);
   const [commitMsg, setCommitMsg] = useState("");
@@ -327,26 +328,40 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onRefresh, onNotify }: 
           <p className="text-xs leading-relaxed" style={{ color: "var(--ink-2)" }}>
             {syncthing?.running
               ? `Syncthing ${syncthing.version ?? ""} is running. Markdown syncs directly across your Macs while .git and local indexes stay isolated.`
-              : syncthing?.installed
-              ? "Syncthing is installed but paused. Start it with brew services start syncthing."
-              : "Install Syncthing (brew install syncthing) to sync ~/agent_vault peer-to-peer between Macs."}
+              : "Enable one-click Peer Sync from the Devices tab to keep ~/agent_vault synced across your Macs with zero terminal commands."}
           </p>
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              onClick={() => copyText("bash ~/agent_vault/scripts/bootstrap_secondary_mac.sh", "MacBook setup command")}
-              className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <ClipboardCopy className="w-3.5 h-3.5" />
-              <span>Copy MacBook command</span>
-            </button>
-            <button
-              onClick={handleExportBootstrap}
-              className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export script</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {onOpenDevices && (
+              <button
+                onClick={onOpenDevices}
+                className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Manage devices &amp; Peer Sync</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
+          <details className="pt-1 text-xs">
+            <summary className="cursor-pointer" style={{ color: "var(--ink-3)" }}>
+              Advanced: Headless or SSH Mac setup script
+            </summary>
+            <div className="flex items-center gap-2 pt-2">
+              <button
+                onClick={() => copyText("bash ~/agent_vault/scripts/bootstrap_secondary_mac.sh", "MacBook setup command")}
+                className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ClipboardCopy className="w-3.5 h-3.5" />
+                <span>Copy CLI command</span>
+              </button>
+              <button
+                onClick={handleExportBootstrap}
+                className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export script</span>
+              </button>
+            </div>
+          </details>
         </div>
 
         <div className="space-y-3">

@@ -3,6 +3,7 @@ pub mod backup;
 pub mod commands;
 pub mod config;
 pub mod config_merge;
+pub mod devices;
 pub mod manifest;
 pub mod mcp;
 pub mod oauth;
@@ -31,9 +32,15 @@ pub fn run() {
             let open_item =
                 MenuItem::with_id(app, "open_dashboard", "Open MemoryDeck Dashboard", true, None::<&str>)?;
             let sync_item =
-                MenuItem::with_id(app, "sync_all", "Sync / Repair All Agents", true, None::<&str>)?;
-            let snapshot_item =
-                MenuItem::with_id(app, "git_snapshot", "Snapshot Vault (Git)", true, None::<&str>)?;
+                MenuItem::with_id(app, "sync_all", "Sync All Devices", true, None::<&str>)?;
+            let snapshot_enabled = cfg.machine_role == config::MachineRole::PrimaryHistorian;
+            let snapshot_item = MenuItem::with_id(
+                app,
+                "git_snapshot",
+                "Snapshot Vault (Git)",
+                snapshot_enabled,
+                None::<&str>,
+            )?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item =
                 MenuItem::with_id(app, "quit", "Quit MemoryDeck", true, None::<&str>)?;
@@ -64,9 +71,8 @@ pub fn run() {
                         std::thread::spawn(move || {
                             let cfg = config::load_config();
                             let vault = PathBuf::from(&cfg.vault_path);
-                            let repo = PathBuf::from(&cfg.repo_path);
                             if let Ok(m) = manifest::load_manifest(&vault) {
-                                let _ = adapter::sync_agents(&vault, Some(&repo), &m, None);
+                                let _ = devices::sync_all_devices(&cfg, &m);
                                 let _ = app_handle.emit("tray-sync-complete", ());
                             }
                         });
@@ -217,6 +223,14 @@ pub fn run() {
             commands::create_claim_cmd,
             commands::release_claim_cmd,
             commands::get_syncthing_status_cmd,
+            commands::get_devices_overview_cmd,
+            commands::sync_all_devices_cmd,
+            commands::enable_peer_sync_cmd,
+            commands::prepare_companion_mac_cmd,
+            commands::pair_syncthing_device_cmd,
+            commands::unpair_device_cmd,
+            commands::revoke_cloud_client_cmd,
+            commands::set_vault_git_remote_cmd,
             commands::resolve_conflict_cmd,
             commands::git_snapshot_cmd,
             commands::toggle_auto_snapshot_cmd,

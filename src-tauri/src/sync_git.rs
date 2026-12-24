@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 use walkdir::WalkDir;
 
@@ -16,8 +17,12 @@ use crate::vault::safe_vault_join;
 pub struct SyncthingFolderStatus {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub path: String,
     pub state: String,
     pub need_bytes: u64,
+    #[serde(default)]
+    pub global_bytes: u64,
     pub global_files: u64,
     pub local_files: u64,
 }
@@ -65,44 +70,76 @@ pub struct GitHistorianStatus {
     pub launch_agent_path: String,
 }
 
-fn read_syncthing_api_key() -> Option<String> {
+/// Ensure Syncthing API keys are ONLY ever sent to a local loopback endpoint.
+pub(crate) fn is_loopback_url(api_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(api_url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        parsed.host_str(),
+        Some("127.0.0.1") | Some("localhost") | Some("::1") | Some("[::1]")
+    )
+}
+
+fn syncthing_http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_millis(1000))
+            .build()
+            .expect("syncthing reqwest client")
+    })
+}
+
+pub(crate) fn read_syncthing_config_xml() -> Option<String> {
     let candidates = [
         home_dir().join("Library/Application Support/Syncthing/config.xml"),
         home_dir().join(".config/syncthing/config.xml"),
     ];
-    let re = Regex::new(r"<apikey>([^<]+)</apikey>").ok()?;
     for path in candidates {
         if let Ok(xml) = fs::read_to_string(path) {
-            if let Some(caps) = re.captures(&xml) {
-                return Some(caps[1].trim().to_string());
-            }
+            return Some(xml);
         }
     }
     None
 }
 
+pub(crate) fn read_syncthing_api_key() -> Option<String> {
+    static API_KEY_RE: OnceLock<Regex> = OnceLock::new();
+    let re = API_KEY_RE.get_or_init(|| Regex::new(r"<apikey>([^<]+)</apikey>").unwrap());
+    let xml = read_syncthing_config_xml()?;
+    re.captures(&xml).map(|caps| caps[1].trim().to_string())
+}
+
 pub fn query_syncthing_status(api_url: &str) -> SyncthingStatus {
+    query_syncthing_status_for_vault(api_url, None)
+}
+
+pub fn query_syncthing_status_for_vault(
+    api_url: &str,
+    vault_filter: Option<&Path>,
+) -> SyncthingStatus {
     let installed = resolve_binary_abs("syncthing").is_some()
         || Path::new("/Applications/Syncthing.app").exists();
 
+    if !is_loopback_url(api_url) {
+        return SyncthingStatus {
+            installed,
+            running: false,
+            api_url: api_url.to_string(),
+            version: None,
+            device_id: None,
+            folders: Vec::new(),
+            message: "Refusing to query non-loopback Syncthing API URL".to_string(),
+        };
+    }
+
     let api_key = read_syncthing_api_key();
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(1200))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return SyncthingStatus {
-                installed,
-                running: false,
-                api_url: api_url.to_string(),
-                version: None,
-                device_id: None,
-                folders: Vec::new(),
-                message: format!("HTTP client error: {e}"),
-            };
-        }
-    };
+    let client = syncthing_http_client();
+    let vault_canon = vault_filter.and_then(|v| fs::canonicalize(v).ok().or_else(|| Some(v.to_path_buf())));
 
     let base = api_url.trim_end_matches('/');
     let mut req = client.get(format!("{base}/rest/system/status"));
@@ -146,30 +183,62 @@ pub fn query_syncthing_status(api_url: &str) -> SyncthingStatus {
                             .and_then(|v| v.as_str())
                             .unwrap_or(&fid)
                             .to_string();
+                        let fpath = f
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         if fid.is_empty() {
                             continue;
                         }
-                        let mut db_req = client.get(format!(
-                            "{base}/rest/db/status?folder={}",
-                            urlencoding::encode(&fid)
-                        ));
-                        if let Some(ref k) = api_key {
-                            db_req = db_req.header("X-API-Key", k);
-                        }
-                        let db = db_req
-                            .send()
-                            .ok()
-                            .and_then(|r| r.json::<serde_json::Value>().ok())
-                            .unwrap_or_default();
+
+                        // Skip /rest/db/status on unrelated folders when vault_filter is set
+                        let should_query_db = match &vault_canon {
+                            None => true,
+                            Some(vc) => {
+                                if fid == "memorydeck-vault" {
+                                    true
+                                } else if !fpath.is_empty() {
+                                    let exp = crate::config::expand_path(&fpath, None);
+                                    let fc = fs::canonicalize(&exp).unwrap_or(exp);
+                                    fc == *vc
+                                } else {
+                                    false
+                                }
+                            }
+                        };
+
+                        let db = if should_query_db {
+                            let mut db_req = client.get(format!(
+                                "{base}/rest/db/status?folder={}",
+                                urlencoding::encode(&fid)
+                            ));
+                            if let Some(ref k) = api_key {
+                                db_req = db_req.header("X-API-Key", k);
+                            }
+                            db_req
+                                .send()
+                                .ok()
+                                .and_then(|r| r.json::<serde_json::Value>().ok())
+                                .unwrap_or_default()
+                        } else {
+                            serde_json::Value::Null
+                        };
+
                         folders.push(SyncthingFolderStatus {
                             id: fid,
                             label,
+                            path: fpath,
                             state: db
                                 .get("state")
                                 .and_then(|v| v.as_str())
-                                .unwrap_or("unknown")
+                                .unwrap_or("idle")
                                 .to_string(),
                             need_bytes: db.get("needBytes").and_then(|v| v.as_u64()).unwrap_or(0),
+                            global_bytes: db
+                                .get("globalBytes")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0),
                             global_files: db
                                 .get("globalFiles")
                                 .and_then(|v| v.as_u64())
@@ -224,7 +293,16 @@ pub fn scan_sync_conflicts(vault_path: &Path) -> Result<Vec<SyncConflict>> {
 
     for entry in WalkDir::new(vault_path).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
-        !matches!(n.as_ref(), ".git" | ".obsidian" | ".trash")
+        if matches!(n.as_ref(), ".git" | ".obsidian" | ".trash") {
+            return false;
+        }
+        // Skip ephemeral device presence directory so JSON heartbeats never trip Markdown conflict UI
+        if let Ok(rel) = e.path().strip_prefix(vault_path) {
+            if rel == Path::new("04_progress/devices") {
+                return false;
+            }
+        }
+        true
     }) {
         let entry = match entry {
             Ok(e) => e,
@@ -425,19 +503,28 @@ pub fn run_git_snapshot(
         );
     }
     let vault = PathBuf::from(&cfg.vault_path);
+    run_git_commit_if_dirty(&vault, agent_tag, summary)
+}
+
+pub(crate) fn run_git_commit_if_dirty(
+    vault: &Path,
+    agent_tag: &str,
+    summary: Option<&str>,
+) -> Result<String> {
+    crate::vault::ensure_vault_ignore_rules(vault);
     let git = resolve_binary_abs("git")
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "/usr/bin/git".to_string());
 
     if !vault.join(".git").exists() {
         Command::new(&git)
-            .current_dir(&vault)
+            .current_dir(vault)
             .args(["init", "-b", "main"])
             .status()?;
     }
 
     let status_out = Command::new(&git)
-        .current_dir(&vault)
+        .current_dir(vault)
         .args(["status", "--porcelain"])
         .output()?;
     let dirty = String::from_utf8_lossy(&status_out.stdout);
@@ -446,7 +533,7 @@ pub fn run_git_snapshot(
     }
 
     let add_status = Command::new(&git)
-        .current_dir(&vault)
+        .current_dir(vault)
         .args(["add", "-A"])
         .status()?;
     if !add_status.success() {
@@ -466,7 +553,7 @@ pub fn run_git_snapshot(
     let commit_msg = format!("memory({agent_tag}): {msg_body}");
 
     let commit_out = Command::new(&git)
-        .current_dir(&vault)
+        .current_dir(vault)
         .args(["commit", "-m", &commit_msg])
         .output()?;
     if !commit_out.status.success() {

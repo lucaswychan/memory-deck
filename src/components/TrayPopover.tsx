@@ -9,6 +9,7 @@ export function TrayPopover() {
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+  const staleWhileHiddenRef = useRef(false);
 
   const syncTheme = useCallback(() => {
     const isDark = localStorage.getItem("memorydeck-theme") === "dark";
@@ -41,9 +42,30 @@ export function TrayPopover() {
     window.addEventListener("keydown", onKey);
 
     const unsubs: Array<() => void> = [];
-    api.onTrayOpened(() => load()).then((u) => unsubs.push(u));
-    api.onVaultChanged(() => load()).then((u) => unsubs.push(u));
-    api.onTraySyncComplete(() => load()).then((u) => unsubs.push(u));
+    api
+      .onTrayOpened(() => {
+        staleWhileHiddenRef.current = false;
+        load();
+      })
+      .then((u) => unsubs.push(u));
+    api
+      .onVaultChanged(() => {
+        if (document.hidden) {
+          staleWhileHiddenRef.current = true;
+          return;
+        }
+        load();
+      })
+      .then((u) => unsubs.push(u));
+    api
+      .onTraySyncComplete(() => {
+        if (document.hidden) {
+          staleWhileHiddenRef.current = true;
+          return;
+        }
+        load();
+      })
+      .then((u) => unsubs.push(u));
 
     return () => {
       window.removeEventListener("storage", onStorage);
@@ -65,8 +87,13 @@ export function TrayPopover() {
   const handleSync = async (agentId?: string) => {
     setBusy(agentId ?? "all");
     try {
-      const rep = agentId ? await api.syncAll(agentId) : await api.autoDiscoverSyncAll();
-      flash(`Synced ${rep.synced_agents} agent(s)`);
+      if (agentId) {
+        const rep = await api.syncAll(agentId);
+        flash(`Synced ${rep.synced_agents} agent(s)`);
+      } else {
+        const rep = await api.syncAllDevices();
+        flash(rep.summary);
+      }
       await load();
     } catch (e) {
       flash(String(e));
@@ -224,7 +251,7 @@ export function TrayPopover() {
           className="h-7 px-2.5 rounded-md btn-primary font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3 h-3 ${busy === "all" ? "animate-spin" : ""}`} />
-          <span>Sync all</span>
+          <span>Sync devices</span>
         </button>
 
         <div className="flex items-center gap-2">

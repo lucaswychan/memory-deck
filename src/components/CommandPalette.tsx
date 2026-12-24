@@ -6,6 +6,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   Home,
+  Laptop,
   Network,
   PlugZap,
   RefreshCw,
@@ -22,6 +23,7 @@ interface CommandPaletteProps {
   onNavigate: (tab: NavTab) => void;
   onOpenVaultPath: (relPath: string) => void;
   onAutoDiscoverSyncAll: () => void;
+  onSyncAllDevices: () => void;
   onConnectAgent: (agentId: string) => void;
   onSnapshotGit: () => void;
   onReindex: () => void;
@@ -42,6 +44,7 @@ export function CommandPalette({
   onNavigate,
   onOpenVaultPath,
   onAutoDiscoverSyncAll,
+  onSyncAllDevices,
   onConnectAgent,
   onSnapshotGit,
   onReindex,
@@ -84,6 +87,16 @@ export function CommandPalette({
 
   const items = useMemo<PaletteItem[]>(() => {
     const actions: PaletteItem[] = [
+      {
+        id: "sync-devices",
+        group: "command",
+        label: "Sync all devices",
+        icon: <Laptop className="w-3.5 h-3.5" />,
+        run: () => {
+          onSyncAllDevices();
+          onClose();
+        },
+      },
       {
         id: "sync",
         group: "command",
@@ -132,6 +145,7 @@ export function CommandPalette({
       { id: "go-agents", group: "command", label: "Go to Agents", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
       { id: "go-playbooks", group: "command", label: "Go to Playbooks", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
       { id: "go-memory", group: "command", label: "Go to Memory", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
+      { id: "go-devices", group: "command", label: "Go to Devices", icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
       { id: "go-sync", group: "command", label: "Go to Sync", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
     ];
 
@@ -159,6 +173,7 @@ export function CommandPalette({
     query,
     hits,
     onAutoDiscoverSyncAll,
+    onSyncAllDevices,
     onConnectAgent,
     onReindex,
     onSnapshotGit,

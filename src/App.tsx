@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { DashboardSnapshot, SyncReport } from "./types";
+import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { TrayPopover } from "./components/TrayPopover";
 import { OverviewView } from "./components/OverviewView";
 import { KnowledgeGraphView } from "./components/KnowledgeGraphView";
 import { RegistryView } from "./components/RegistryView";
 import { SkillsRulesView } from "./components/SkillsRulesView";
+import { DevicesView } from "./components/DevicesView";
 import { SyncGitView } from "./components/SyncGitView";
 import { OnboardingView } from "./components/OnboardingView";
 import { CommandPalette } from "./components/CommandPalette";
@@ -41,7 +42,10 @@ function DashboardApp() {
   });
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [lastSyncReport, setLastSyncReport] = useState<SyncReport | null>(null);
+  const [lastDeviceSync, setLastDeviceSync] = useState<SyncAllDevicesReport | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [syncingDevices, setSyncingDevices] = useState(false);
+  const [enablingPeer, setEnablingPeer] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -157,6 +161,33 @@ function DashboardApp() {
     }
   }, [notify, refresh]);
 
+  const handleSyncAllDevices = useCallback(async () => {
+    setSyncingDevices(true);
+    try {
+      const rep = await api.syncAllDevices();
+      setLastDeviceSync(rep);
+      await refresh();
+      notify(rep.summary);
+    } catch (e) {
+      notify(`Device sync failed: ${String(e)}`);
+    } finally {
+      setSyncingDevices(false);
+    }
+  }, [notify, refresh]);
+
+  const handleEnablePeerSync = useCallback(async () => {
+    setEnablingPeer(true);
+    try {
+      const msg = await api.enablePeerSync();
+      await refresh();
+      notify(msg);
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setEnablingPeer(false);
+    }
+  }, [notify, refresh]);
+
   const handleConnectAgent = useCallback(
     async (agentId: string) => {
       setSyncing(true);
@@ -231,10 +262,17 @@ function DashboardApp() {
   }, [refresh]);
 
   if (snapshot && !snapshot.vault_initialized) {
-    return <OnboardingView snapshot={snapshot} onBootstrap={handleBootstrap} />;
+    return (
+      <OnboardingView
+        snapshot={snapshot}
+        onBootstrap={handleBootstrap}
+        onRefresh={refresh}
+      />
+    );
   }
 
-  const isSplitPane = tab === "agents" || tab === "playbooks" || tab === "memory";
+  const isSplitPane =
+    tab === "agents" || tab === "playbooks" || tab === "memory" || tab === "devices";
 
   return (
     <div
@@ -329,6 +367,18 @@ function DashboardApp() {
                 onNotify={notify}
               />
             )}
+            {tab === "devices" && (
+              <DevicesView
+                snapshot={snapshot}
+                syncingDevices={syncingDevices}
+                enablingPeer={enablingPeer}
+                lastDeviceSync={lastDeviceSync}
+                onSyncAllDevices={handleSyncAllDevices}
+                onEnablePeerSync={handleEnablePeerSync}
+                onRefresh={refresh}
+                onNotify={notify}
+              />
+            )}
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto">
@@ -348,6 +398,7 @@ function DashboardApp() {
               <SyncGitView
                 snapshot={snapshot}
                 onOpenVaultPath={handleOpenVaultPath}
+                onOpenDevices={() => handleSelectTab("devices")}
                 onRefresh={refresh}
                 onNotify={notify}
               />
@@ -355,10 +406,10 @@ function DashboardApp() {
           </div>
         )}
 
-        {/* Quiet floating bottom-right status pill */}
+        {/* Quiet floating bottom-right status notification */}
         {toast && (
           <div
-            className="fixed bottom-5 right-6 z-40 px-3.5 py-2 rounded-full border text-xs font-medium"
+            className="fixed bottom-5 right-6 z-40 max-w-md px-3.5 py-2.5 rounded-xl border text-xs font-medium leading-snug"
             style={{
               backgroundColor: "var(--surface)",
               borderColor: "var(--hairline-strong)",
@@ -378,6 +429,7 @@ function DashboardApp() {
           onNavigate={handleSelectTab}
           onOpenVaultPath={handleOpenVaultPath}
           onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
+          onSyncAllDevices={handleSyncAllDevices}
           onConnectAgent={handleConnectAgent}
           onSnapshotGit={handleSnapshotGit}
           onReindex={handleReindex}

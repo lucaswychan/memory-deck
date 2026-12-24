@@ -264,6 +264,7 @@ export interface DashboardSnapshot {
   backups: BackupSummary[];
   conflicts: SyncConflict[];
   git: GitHistorianStatus;
+  devices_count: number;
 }
 
 export interface SyncActionLog {
@@ -317,8 +318,10 @@ export interface McpSearchResponse {
 export interface SyncthingFolderStatus {
   id: string;
   label: string;
+  path?: string;
   state: string;
   need_bytes: number;
+  global_bytes?: number;
   global_files: number;
   local_files: number;
 }
@@ -337,4 +340,63 @@ export interface VaultChangeEvent {
   kind: string;
   paths: string[];
   timestamp: string;
+}
+
+export interface LinkedDevice {
+  device_id: string;
+  hostname: string;
+  display_name: string;
+  machine_role: MachineRole;
+  os_arch: string;
+  app_version: string;
+  is_this_device: boolean;
+  status: "online" | "syncing" | "offline" | "idle" | string;
+  syncthing_device_id?: string | null;
+  syncthing_connected: boolean;
+  sync_completion_pct?: number | null;
+  connected_agents: string[];
+  vault_note_count: number;
+  last_seen_at: string;
+  transport: "syncthing" | "git" | "local" | string;
+}
+
+export interface CloudClientConnection {
+  client_name: string;
+  status: "connected" | "registered" | string;
+  active_tokens: number;
+  scope: string;
+  expires_at?: number | null;
+}
+
+export interface RemoteTunnelInfo {
+  http_mcp_running: boolean;
+  port: number;
+  tunnel_running: boolean;
+  public_url?: string | null;
+  oauth_enabled: boolean;
+}
+
+export interface DevicesOverview {
+  this_device_id: string;
+  this_syncthing_id?: string | null;
+  syncthing_installed: boolean;
+  syncthing_running: boolean;
+  syncthing_version?: string | null;
+  vault_folder_shared: boolean;
+  git_remote_url?: string | null;
+  devices: LinkedDevice[];
+  cloud_clients: CloudClientConnection[];
+  remote_tunnel: RemoteTunnelInfo;
+}
+
+export interface SyncAllDevicesReport {
+  synced_local_agents: number;
+  indexed_notes: number;
+  syncthing_triggered: boolean;
+  syncthing_peers_online: number;
+  git_result: string;
+  timestamp: string;
+  summary: string;
+  has_errors: boolean;
+  errors: string[];
 }

@@ -61,6 +61,7 @@ struct OAuthInner {
     clients: HashMap<String, RegisteredClient>,
     tokens: HashMap<String, IssuedToken>,
     codes: HashMap<String, PendingAuthCode>,
+    last_mtime: Option<SystemTime>,
 }
 
 fn now_epoch() -> u64 {
@@ -285,6 +286,7 @@ impl OAuthStore {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let last_mtime = fs::metadata(store_path).and_then(|m| m.modified()).ok();
         Self {
             store_path: store_path.to_path_buf(),
             passcode,
@@ -292,11 +294,30 @@ impl OAuthStore {
                 clients: persisted.clients,
                 tokens: persisted.tokens,
                 codes: HashMap::new(),
+                last_mtime,
             }),
         }
     }
 
-    fn save_locked(&self, inner: &OAuthInner) {
+    fn reload_if_changed_locked(&self, inner: &mut OAuthInner) {
+        let cur_mtime = fs::metadata(&self.store_path)
+            .and_then(|m| m.modified())
+            .ok();
+        if cur_mtime != inner.last_mtime {
+            if let Ok(raw) = fs::read_to_string(&self.store_path) {
+                if let Ok(persisted) = serde_json::from_str::<PersistedOAuthData>(&raw) {
+                    inner.clients = persisted.clients;
+                    inner.tokens = persisted.tokens;
+                }
+            } else if !self.store_path.exists() {
+                inner.clients.clear();
+                inner.tokens.clear();
+            }
+            inner.last_mtime = cur_mtime;
+        }
+    }
+
+    fn save_locked(&self, inner: &mut OAuthInner) {
         if let Some(parent) = self.store_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -311,6 +332,9 @@ impl OAuthStore {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(&self.store_path, fs::Permissions::from_mode(0o600));
             }
+            inner.last_mtime = fs::metadata(&self.store_path)
+                .and_then(|m| m.modified())
+                .ok();
         }
     }
 
@@ -323,9 +347,10 @@ impl OAuthStore {
         if !self.passcode.is_empty() && ct_eq(token, &self.passcode) {
             return true;
         }
-        let Ok(inner) = self.inner.lock() else {
+        let Ok(mut inner) = self.inner.lock() else {
             return false;
         };
+        self.reload_if_changed_locked(&mut inner);
         let now = now_epoch();
         inner
             .tokens
@@ -453,8 +478,9 @@ impl OAuthStore {
         };
 
         if let Ok(mut inner) = self.inner.lock() {
+            self.reload_if_changed_locked(&mut inner);
             inner.clients.insert(client_id.clone(), record);
-            self.save_locked(&inner);
+            self.save_locked(&mut inner);
         }
 
         let mut resp = json!({
@@ -533,6 +559,7 @@ impl OAuthStore {
             .inner
             .lock()
             .map_err(|_| ("server_error", "lock failure"))?;
+        self.reload_if_changed_locked(&mut inner);
         let now = now_epoch();
 
         // If client registered with a secret, verify secret when provided
@@ -593,7 +620,7 @@ impl OAuthStore {
                     expires_at: now + ACCESS_TOKEN_TTL_SECS,
                 };
                 inner.tokens.insert(access_token.clone(), issued);
-                self.save_locked(&inner);
+                self.save_locked(&mut inner);
 
                 Ok(json!({
                     "access_token": access_token,
@@ -625,7 +652,7 @@ impl OAuthStore {
                     expires_at: now + ACCESS_TOKEN_TTL_SECS,
                 };
                 inner.tokens.insert(access_token.clone(), issued);
-                self.save_locked(&inner);
+                self.save_locked(&mut inner);
 
                 Ok(json!({
                     "access_token": access_token,

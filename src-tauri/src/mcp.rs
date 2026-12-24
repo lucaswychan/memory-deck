@@ -259,6 +259,41 @@ pub fn resolve_mcp_command(
     })
 }
 
+fn open_sqlite_conn(db_path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(db_path)?;
+    let _ = conn.busy_timeout(Duration::from_millis(2500));
+    Ok(conn)
+}
+
+/// Fast O(1) note count from local SQLite metadata table (fallback to metadata-only `.md` walk).
+pub fn count_vault_notes_fast(vault_path: &Path, index_dir: &Path) -> usize {
+    let db_path = index_dir.join("memorydeck_fts5.db");
+    if db_path.is_file() {
+        if let Ok(conn) = open_sqlite_conn(&db_path) {
+            if let Ok(cnt) = conn.query_row("SELECT COUNT(*) FROM notes_meta", [], |r| r.get::<_, i64>(0)) {
+                if cnt > 0 {
+                    return cnt as usize;
+                }
+            }
+        }
+    }
+    WalkDir::new(vault_path)
+        .into_iter()
+        .filter_entry(|e| {
+            let n = e.file_name().to_string_lossy();
+            !matches!(
+                n.as_ref(),
+                ".git" | ".obsidian" | ".trash" | ".index" | "scripts" | "registry"
+            )
+        })
+        .flatten()
+        .filter(|e| {
+            e.file_type().is_file()
+                && e.path().extension().and_then(|s| s.to_str()) == Some("md")
+        })
+        .count()
+}
+
 pub fn detect_ollama_status(
     index_dir: &Path,
     ollama_url: &str,
@@ -268,7 +303,7 @@ pub fn detect_ollama_status(
     let mut indexed_vectors = 0usize;
     let db_path = index_dir.join("memorydeck_fts5.db");
     if db_path.is_file() {
-        if let Ok(conn) = Connection::open(&db_path) {
+        if let Ok(conn) = open_sqlite_conn(&db_path) {
             indexed_notes = conn
                 .query_row("SELECT COUNT(*) FROM notes_meta", [], |r| r.get::<_, i64>(0))
                 .unwrap_or(0) as usize;
@@ -467,7 +502,7 @@ pub fn index_vault_hybrid(
 ) -> Result<HybridIndexStats> {
     fs::create_dir_all(index_dir)?;
     let db_path = index_dir.join("memorydeck_fts5.db");
-    let conn = Connection::open(&db_path)
+    let conn = open_sqlite_conn(&db_path)
         .with_context(|| format!("Failed to open FTS5 SQLite DB at {}", db_path.display()))?;
     ensure_sqlite_schema(&conn)?;
 
@@ -676,7 +711,7 @@ pub fn index_vault_hybrid_if_changed(
     let db_path = index_dir.join("memorydeck_fts5.db");
     let fp = compute_vault_fingerprint(vault_path);
     if db_path.is_file() {
-        if let Ok(conn) = Connection::open(&db_path) {
+        if let Ok(conn) = open_sqlite_conn(&db_path) {
             let _ = ensure_sqlite_schema(&conn);
             let prev: Option<String> = conn
                 .query_row(
@@ -707,7 +742,7 @@ pub fn index_vault_hybrid_if_changed(
         }
     }
     let stats = index_vault_hybrid(vault_path, index_dir, ollama_url, preferred_model)?;
-    if let Ok(conn) = Connection::open(&db_path) {
+    if let Ok(conn) = open_sqlite_conn(&db_path) {
         let _ = conn.execute(
             "INSERT OR REPLACE INTO index_state (key, value) VALUES ('vault_fp', ?1)",
             params![fp],
@@ -736,7 +771,7 @@ pub fn search_vault_hybrid(
     if !db_path.is_file() {
         let _ = index_vault_hybrid(vault_path, index_dir, ollama_url, preferred_model);
     }
-    let conn = Connection::open(&db_path)?;
+    let conn = open_sqlite_conn(&db_path)?;
     ensure_sqlite_schema(&conn)?;
 
     // 1. Keyword FTS5 BM25 search

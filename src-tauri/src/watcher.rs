@@ -46,26 +46,31 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
         let mut last_kind = String::from("modify");
 
         let handle_batch = |app: &AppHandle, vault: &PathBuf, kind: String, paths: Vec<String>| {
+            let only_device_presence =
+                !paths.is_empty() && paths.iter().all(|p| p.starts_with("04_progress/devices/"));
+
             // Silent background maintenance: keep local index fresh & heal skill/memory drift
-            if let Ok(manifest) = load_manifest(vault) {
-                let idx = expand_path(&manifest.mcp_server.index_dir, Some(vault));
-                let _ = index_vault_hybrid_if_changed(
-                    vault,
-                    &idx,
-                    Some(&manifest.mcp_server.ollama_url),
-                    Some(&manifest.mcp_server.embedding_model),
-                );
-                let needs_sync = paths.iter().any(|p| {
-                    p == "AGENTS.md"
-                        || p == "MEMORY.md"
-                        || p == "USER.md"
-                        || p.starts_with("03_skills/")
-                        || p == "registry/agents.manifest.yaml"
-                });
-                if needs_sync {
-                    let cfg = load_config();
-                    let repo = PathBuf::from(&cfg.repo_path);
-                    let _ = sync_agents(vault, Some(&repo), &manifest, None);
+            if !only_device_presence {
+                if let Ok(manifest) = load_manifest(vault) {
+                    let idx = expand_path(&manifest.mcp_server.index_dir, Some(vault));
+                    let _ = index_vault_hybrid_if_changed(
+                        vault,
+                        &idx,
+                        Some(&manifest.mcp_server.ollama_url),
+                        Some(&manifest.mcp_server.embedding_model),
+                    );
+                    let needs_sync = paths.iter().any(|p| {
+                        p == "AGENTS.md"
+                            || p == "MEMORY.md"
+                            || p == "USER.md"
+                            || p.starts_with("03_skills/")
+                            || p == "registry/agents.manifest.yaml"
+                    });
+                    if needs_sync {
+                        let cfg = load_config();
+                        let repo = PathBuf::from(&cfg.repo_path);
+                        let _ = sync_agents(vault, Some(&repo), &manifest, None);
+                    }
                 }
             }
 
@@ -82,10 +87,14 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                 Ok(Ok(event)) => {
                     for p in &event.paths {
                         let s = p.to_string_lossy();
+                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
                         if s.contains("/.git/")
                             || s.contains("/.obsidian/")
                             || s.contains("/.trash/")
                             || s.ends_with(".DS_Store")
+                            || s.ends_with(".tmp")
+                            || fname.starts_with(".syncthing.")
+                            || fname == ".memorydeck-lock"
                         {
                             continue;
                         }
