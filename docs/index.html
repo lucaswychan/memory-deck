@@ -585,10 +585,11 @@
           <span>MemoryDeck</span>
         </a>
         <nav class="nav-links">
+          <a href="#demo">Demo</a>
+          <a href="assets/memorydeck-intro.pdf" target="_blank" rel="noopener">Guide (PDF)</a>
           <a href="#how">How it works</a>
           <a href="#benchmarks">Benchmarks</a>
           <a href="#gemini">Gemini App</a>
-          <a href="#pricing">Pricing</a>
           <a href="https://github.com/lucaswychan/memory-deck" class="keep">GitHub</a>
           <a href="#install" class="btn btn-primary">Install</a>
         </nav>
@@ -624,52 +625,21 @@
           MIT open-core · 11 MB native Rust app · Zero telemetry · Never mutates your Markdown · Opens directly in Obsidian whenever you want.
         </p>
 
-        <div class="window-frame" aria-label="MemoryDeck macOS application preview">
-          <aside class="win-sidebar">
-            <div>
-              <div class="traffic"><span></span><span></span><span></span></div>
-              <ul class="win-nav">
-                <li class="active"><span>Home</span><span class="tabular">8</span></li>
-                <li><span>Agents</span><span class="tabular">12</span></li>
-                <li><span>Playbooks</span><span class="tabular">5</span></li>
-                <li><span>Memory</span><span class="tabular">24</span></li>
-                <li><span>Sources</span><span class="tabular">12</span></li>
-                <li><span>Devices</span><span class="tabular">3</span></li>
-                <li><span>Sync</span></li>
-              </ul>
-            </div>
-            <div class="win-dim" style="padding: 8px 10px;">~/agent_vault</div>
-          </aside>
-          <div class="win-main">
-            <div class="win-head">
-              <div>
-                <h3>8 agents in sync</h3>
-                <div class="win-dim">Shared memory bank (02_memory/) &amp; research library (06_sources/) live</div>
-              </div>
-              <span class="win-dim mono tabular">769 tok / turn</span>
-            </div>
-            <div class="win-list">
-              <div class="win-row">
-                <span><span class="dot"></span>Claude Code</span>
-                <span class="win-dim mono">~/.claude.json · CLAUDE.md</span>
-              </div>
-              <div class="win-row">
-                <span><span class="dot"></span>OpenAI Codex</span>
-                <span class="win-dim mono">~/.codex/config.toml · AGENTS.md</span>
-              </div>
-              <div class="win-row">
-                <span><span class="dot"></span>Google Antigravity</span>
-                <span class="win-dim mono">~/.gemini/config/mcp_config.json</span>
-              </div>
-              <div class="win-row">
-                <span><span class="dot"></span>Gemini Web &amp; Mobile</span>
-                <span class="win-dim mono">OAuth 2.1 · Streamable HTTP MCP</span>
-              </div>
-              <div class="win-row">
-                <span><span class="dot"></span>Nous Hermes Agent</span>
-                <span class="win-dim mono">~/.hermes/config.yaml · 1,507 / 2,200 chars</span>
-              </div>
-            </div>
+        <div id="demo" style="margin-top: 40px;">
+          <div style="border-radius: 14px; overflow: hidden; border: 1px solid var(--hairline-strong); box-shadow: var(--shadow); background: #f3f2ec;">
+            <video
+              controls
+              playsinline
+              preload="metadata"
+              poster="assets/demo-poster.png"
+              style="display: block; width: 100%; aspect-ratio: 16 / 9; background: #f3f2ec;"
+            >
+              <source src="assets/memorydeck-demo.mp4" type="video/mp4" />
+            </video>
+          </div>
+          <div style="margin-top: 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; font-size: 13px; color: var(--ink-2);">
+            <span>45-second walkthrough: auto-discovery, 41 ms hybrid recall, separated research sources, shared skills, and multi-Mac sync.</span>
+            <a href="assets/memorydeck-intro.pdf" target="_blank" rel="noopener" class="btn btn-subtle">Read 4-Page Illustrated Guide (PDF)</a>
           </div>
         </div>
       </div>
