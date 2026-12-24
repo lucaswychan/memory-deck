@@ -61,7 +61,7 @@ When you use more than one AI coding agent, context fragments fast: `AGENTS.md` 
 
 - **Silent Background Sync & Auto-Discovery:** Install a new agent tomorrow — MemoryDeck detects it, backs up existing configs to `~/.memorydeck/backups/`, and merges JSON, JSONC, TOML, or YAML without touching your other MCP servers.
 - **Native Rust Hybrid MCP (`memorydeck-mcp`):** Single compiled binary bundled inside `MemoryDeck.app`. Runs both **stdio JSON-RPC 2.0** (for desktop/CLI agents) and **Streamable HTTP** (`--http --port 7842`, for the Gemini web/mobile app and remote clients). Combines **SQLite FTS5 BM25** with **local Ollama vectors** via Reciprocal Rank Fusion (RRF), without ever mutating your Markdown files.
-- **Calm macOS Dashboard & Menu Bar App:** 5 focused views (`Home`, `Agents`, `Playbooks`, `Memory`, `Sync`) + `⌘K` command palette, rendered Markdown reader, interactive wikilink constellation, Hermes character budget guards (`2,200` / `1,375`), atomic task locks, and side-by-side Syncthing conflict resolution.
+- **Calm macOS Dashboard & Menu Bar App:** 7 focused views (`Home`, `Agents`, `Playbooks`, `Memory`, `Sources`, `Devices`, `Sync`) + `⌘K` command palette, rendered Markdown reader, interactive wikilink constellation, one-click multi-Mac sync, Hermes character budget guards (`2,200` / `1,375`), atomic task locks, and side-by-side Syncthing conflict resolution.
 - **Obsidian Optional:** `~/agent_vault` is a valid Obsidian vault out of the box, but MemoryDeck works standalone without Obsidian installed.
 
 ---
@@ -78,14 +78,29 @@ Benchmarked locally on Apple Silicon against a standard 16-tool Python Markdown 
 | **Warm Hybrid Query (FTS5 + Ollama RRF)** | 1,839 ms | **41 ms** | **44× faster** |
 | **Cold MCP Handshake** | 8,283 ms | **91 ms** | **91× faster** |
 
-### 4 Multiplexed MCP Tools
+### 4 Unified Multiplexed MCP Tools
 
 | Tool | Capabilities |
 |---|---|
-| `vault_find` | `mode`: `search` (Hybrid FTS5 + Ollama RRF), `list`, `backlinks`, `status` |
-| `vault_read` | Token-bounded note reader with `section` heading extraction, `lines="1-45"`, and `max_chars` cap |
-| `vault_write` | Save structured `decision`, `fact`, `lesson` (with atomic `supersedes`) or scoped `journal` |
-| `vault_claim` | Atomic per-task locks in `04_progress/claims/` (`op`: `list \| lock \| release \| rm`) |
+| `memorydeck_find` | `mode`: `search` (Hybrid FTS5 + Ollama RRF), `list`, `backlinks`, `status` |
+| `memorydeck_read` | Token-bounded note reader with `section` heading extraction, `lines="1-45"`, and `max_chars` cap |
+| `memorydeck_write` | Save distilled `decision`, `fact`, `lesson` (`02_memory/`, with atomic `supersedes`), reference `source` (`06_sources/`), or scoped `journal` |
+| `memorydeck_claim` | Atomic per-task locks in `04_progress/claims/` (`op`: `list \| lock \| release \| rm`) |
+
+*(Legacy `vault_find` / `vault_read` / `vault_write` / `vault_claim` aliases remain accepted for backwards compatibility.)*
+
+### Official Built-In Agent Skills (`skills/`)
+
+Installing MemoryDeck automatically installs and links both official `agentskills.io` playbooks across every connected agent, or you can install them directly from GitHub:
+
+```bash
+npx skills add lucaswychan/memory-deck
+```
+
+| Skill | Purpose |
+|---|---|
+| **`memorydeck-vault-hygiene`** | Teaches agents token-minimal recall, atomic claims, scoped journals, Hermes budget safety, and separation of `02_memory/` vs `06_sources/`. |
+| **`memorydeck-source-ingest`** | Organizes raw papers, PDFs, reports, blog posts, docs, or transcripts into graph-linked Markdown reference notes in `06_sources/` with zero fabrication. |
 
 ---
 

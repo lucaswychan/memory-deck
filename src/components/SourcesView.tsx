@@ -432,7 +432,7 @@ export function SourcesView({
                 <div>
                   {filterQuery || activeTag !== "all"
                     ? "No matching reference sources."
-                    : "No organized sources yet. Give any paper, report, or blog post to an agent using the source-to-memory skill."}
+                    : "No organized sources yet. Give any paper, report, or blog post to an agent using the memorydeck-source-ingest skill."}
                 </div>
               </div>
             ) : (

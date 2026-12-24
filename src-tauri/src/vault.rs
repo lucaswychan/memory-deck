@@ -801,8 +801,8 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
         "02_memory/facts",
         "02_memory/lessons",
         "02_memory/templates",
-        "03_skills/vault-hygiene",
-        "03_skills/source-to-memory",
+        "03_skills/memorydeck-vault-hygiene",
+        "03_skills/memorydeck-source-ingest",
         "04_progress/claims",
         &format!("05_journals/{hostname}/memorydeck"),
         "06_sources",
@@ -830,12 +830,12 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
         "# Global Agent Operating Contract\n\n\
          Canonical rules synced across all AI coding agents via **MemoryDeck** (`~/agent_vault`).\n\n\
          ## 1. Shared Memory Protocol\n\
-         - **Search first:** Query `memorydeck-memory` MCP (`vault_find`) before scanning raw files; read excerpts via `vault_read(path, section|lines)`.\n\
+         - **Search first:** Query `memorydeck-memory` MCP (`memorydeck_find`) before scanning raw files; read excerpts via `memorydeck_read(path, section|lines)`.\n\
          - **Read root context:** `MEMORY.md`, `USER.md`, `04_progress/active_context.md`.\n\
-         - **Atomic task claims:** Claim parallel tasks via `vault_claim(op=\"lock\")` (`04_progress/claims/<task_id>.md`) and release when finished.\n\
-         - **Scoped journals:** Log work via `vault_write(kind=\"journal\")` (`05_journals/<hostname>/<agent_id>/YYYY_MM_DD_<topic>.md`).\n\
-         - **Promote verified knowledge:** Save durable decisions, facts, and lessons via `vault_write` (`supersedes` replaces old ADRs) into `02_memory/`.\n\
-         - **Respect compact budgets:** Keep `## Hermes Compact Summary` within `MEMORY.md <= 2,200` chars and `USER.md <= 1,375` chars.\n\n\
+         - **Atomic task claims:** Claim parallel tasks via `memorydeck_claim(op=\"lock\")` (`04_progress/claims/<task_id>.md`) and release when finished.\n\
+         - **Scoped journals:** Log work via `memorydeck_write(kind=\"journal\")` (`05_journals/<hostname>/<agent_id>/YYYY_MM_DD_<topic>.md`).\n\
+         - **Promote knowledge:** Save durable decisions, facts, and lessons via `memorydeck_write` (`02_memory/`, `supersedes` replaces old ADRs) and reference sources via `memorydeck_write(kind=\"source\")` (`06_sources/`).\n\
+         - **Respect compact budgets:** Keep `## Hermes Compact Summary` within `MEMORY.md <= 2,200` chars and `USER.md <= 1,375` chars. See `memorydeck-vault-hygiene` skill.\n\n\
          ## 2. Engineering Discipline\n\
          - State assumptions explicitly and prefer the simplest surgical change that solves the problem.\n\
          - Define verifiable checks and test outputs before reporting success.\n",
@@ -847,7 +847,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
          > Canonical root memory shared across all coding agents. Keep `## Hermes Compact Summary` under 2,200 characters.\n\n\
          ## Hermes Compact Summary\n\n\
          Shared Memory Bank (MemoryDeck): Canonical rules, skills, memory, and claims live in `~/agent_vault`.\n\
-         Query `memorydeck-memory` MCP (`vault_find`) first. Store durable notes in `02_memory/` and scoped logs in `05_journals/<hostname>/<agent>/`.\n\n\
+         Query `memorydeck-memory` MCP (`memorydeck_find`) first. Store durable notes in `02_memory/`, reference sources in `06_sources/`, and scoped logs in `05_journals/<hostname>/<agent>/`.\n\n\
          ## Deeper Vault Pointers\n\n\
          - [[01_context/system_patterns]]\n\
          - [[02_memory/decisions/ADR-001-unified-memory-vault]]\n\
@@ -884,13 +884,13 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
     )?;
 
     write_if_missing(
-        "03_skills/vault-hygiene/SKILL.md",
-        "---\nname: vault-hygiene\ndescription: \"Maintain ~/agent_vault cleanly with minimal tokens: query vault_find first, read bounded excerpts via vault_read, lock parallel tasks with vault_claim, log scoped journals, and promote verified notes via vault_write.\"\n---\n\n# Vault Hygiene Playbook\n\n1. Query `vault_find(q=\"...\", k=5)` before scanning raw files; read excerpts via `vault_read(path, section|lines)`.\n2. Claim parallel tasks via `vault_claim(op=\"lock\")` (`04_progress/claims/<task_id>.md`).\n3. Log work via `vault_write(kind=\"journal\")` (`05_journals/<hostname>/<agent_id>/`).\n4. Promote verified facts/decisions via `vault_write` (`02_memory/`).\n5. Keep `MEMORY.md` compact block <= 2,200 chars and `USER.md` <= 1,375 chars.\n",
+        "03_skills/memorydeck-vault-hygiene/SKILL.md",
+        include_str!("../../skills/memorydeck-vault-hygiene/SKILL.md"),
     )?;
 
     write_if_missing(
-        "03_skills/source-to-memory/SKILL.md",
-        "---\nname: source-to-memory\ndescription: \"Organize any raw source (academic paper, PDF, blog post, essay, technical doc, journal entry, transcript, book notes, or pasted text) into a clean, graph-linked Obsidian Markdown reference note in ~/agent_vault/06_sources/ separated from agent memory, with structured takeaways, [[wikilinks]], and zero fabrication.\"\n---\n\n# Source to Memory (`source-to-memory`)\n\n1. **Zero fabrication:** Never invent citations, metrics, dates, or claims not in the source. Mark missing fields as `Not stated in source`.\n2. **Search first:** Call `vault_find(q=\"<topic>\", k=6)` to locate existing related notes for `[[wikilinks]]` and avoid duplicates.\n3. **Route & save:** Save organized external sources via `vault_write(kind=\"source\", slug, title, body, tags, supersedes?)` directly into the dedicated `06_sources/` reference library (separated from distilled memory in `02_memory/{decisions,facts,lessons}/`), with clear sections (`TL;DR`, `Core Ideas & Evidence`, `Actionable Takeaways`, `Open Questions & Gaps`, `Related Notes`).\n4. **Archive inbox sources:** If read from `~/agent_vault/00_inbox/`, move the original file to `00_inbox/processed/`.\n",
+        "03_skills/memorydeck-source-ingest/SKILL.md",
+        include_str!("../../skills/memorydeck-source-ingest/SKILL.md"),
     )?;
 
     write_if_missing(
@@ -1063,7 +1063,7 @@ pub fn create_vault_skill(
 
     let quoted_desc = serde_json::to_string(clean_desc)?;
     let clean_body = if body.trim().is_empty() {
-        format!("# {title}\n\n## When to Use\n- {clean_desc}\n\n## Steps\n1. Search existing vault notes with `vault_find` first.\n2. Carry out the task cleanly and verify outputs.\n3. Save durable findings via `vault_write`.\n")
+        format!("# {title}\n\n## When to Use\n- {clean_desc}\n\n## Steps\n1. Search existing vault notes with `memorydeck_find` first.\n2. Carry out the task cleanly and verify outputs.\n3. Save durable findings via `memorydeck_write`.\n")
     } else {
         body.trim().to_string() + "\n"
     };

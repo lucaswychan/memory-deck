@@ -410,7 +410,7 @@ impl OAuthStore {
                 {
                     "type": "mcp",
                     "url": format!("{origin}/mcp"),
-                    "description": "Local-first Markdown memory vault (vault_find, vault_read, vault_write, vault_claim)"
+                    "description": "Local-first Markdown memory vault (memorydeck_find, memorydeck_read, memorydeck_write, memorydeck_claim)"
                 }
             ]
         })

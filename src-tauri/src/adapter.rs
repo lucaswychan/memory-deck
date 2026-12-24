@@ -638,11 +638,6 @@ pub fn sync_agents(
         // B. Skills mapping
         let skills_root = vault_path.join("03_skills");
         let active_skills = enabled_vault_skills(vault_path, manifest, agent);
-        let all_vault_skills: Vec<String> = scan_skills(vault_path, manifest)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| s.dir_name)
-            .collect();
 
         match agent.skills_mapping.mode.as_str() {
             "per_skill_symlink" => {
@@ -673,14 +668,17 @@ pub fn sync_agents(
                             }),
                         }
                     }
-                    // Clean up symlinks for vault skills toggled OFF (NEVER remove non-vault skills!)
-                    for sk in &all_vault_skills {
-                        if !active_skills.contains(sk) {
-                            let dst = dir.join(sk);
+                    // Clean up symlinks for vault skills toggled OFF or renamed/removed (NEVER remove non-vault skills!)
+                    if let Ok(entries) = fs::read_dir(&dir) {
+                        for entry in entries.flatten() {
+                            let dst = entry.path();
+                            let name = entry.file_name().to_string_lossy().to_string();
                             if let Ok(meta) = fs::symlink_metadata(&dst) {
                                 if meta.file_type().is_symlink() {
                                     if let Ok(target) = fs::read_link(&dst) {
-                                        if target.starts_with(&skills_root) {
+                                        if target.starts_with(&skills_root)
+                                            && (!active_skills.contains(&name) || !target.exists())
+                                        {
                                             let _ = backup.backup_target(&dst);
                                             let _ = fs::remove_file(&dst);
                                         }

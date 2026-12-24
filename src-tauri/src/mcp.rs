@@ -1644,7 +1644,7 @@ pub fn live_mcp_search(
             json!({ "query": query, "project": spec.project_name }),
         )
     } else {
-        ("vault_find", json!({ "q": query, "k": 5 }))
+        ("memorydeck_find", json!({ "q": query, "k": 5 }))
     };
 
     let raw_mcp_output = match run_mcp_stdio_session(

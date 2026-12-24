@@ -84,8 +84,8 @@ fn parse_args() -> CliOpts {
 fn tool_definitions() -> Value {
     json!([
         {
-            "name": "vault_find",
-            "description": "Search or inspect ~/agent_vault. mode: search(default)|list|backlinks|status.",
+            "name": "memorydeck_find",
+            "description": "Search or inspect MemoryDeck (~/agent_vault). mode: search(default)|list|backlinks|status.",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -104,8 +104,8 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "vault_read",
-            "description": "Read a vault note cleanly by path with optional heading section or line range (default cap 2400 chars).",
+            "name": "memorydeck_read",
+            "description": "Read a MemoryDeck note cleanly by path with optional heading section or line range (default cap 2400 chars).",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -124,8 +124,8 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "vault_write",
-            "description": "Save a memory note (decision|fact|lesson -> 02_memory/), reference source (source -> 06_sources/), or scoped journal.",
+            "name": "memorydeck_write",
+            "description": "Save a MemoryDeck note (decision|fact|lesson -> 02_memory/), reference source (source -> 06_sources/), or scoped journal.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -147,8 +147,8 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "vault_claim",
-            "description": "Manage atomic task locks in 04_progress/claims/. op: list|lock|release|rm.",
+            "name": "memorydeck_claim",
+            "description": "Manage atomic MemoryDeck task locks in 04_progress/claims/. op: list|lock|release|rm.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -229,7 +229,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                     "protocolVersion": negotiated,
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "memorydeck-mcp", "version": "1.0.0" },
-                    "instructions": "Vault ~/agent_vault: call vault_find before raw reads; vault_read(section|lines) for excerpts; vault_write/vault_claim to persist."
+                    "instructions": "MemoryDeck (~/agent_vault): call memorydeck_find before raw reads; memorydeck_read(section|lines) for excerpts; memorydeck_write/memorydeck_claim to persist."
                 }
             })
         }
@@ -245,7 +245,11 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
             let text_result: Result<String, String> = match name {
-                "vault_find" | "vault_search" | "vault_list_notes" | "vault_backlinks"
+                "memorydeck_find"
+                | "vault_find"
+                | "vault_search"
+                | "vault_list_notes"
+                | "vault_backlinks"
                 | "vault_status" => {
                     let mode = args
                         .get("mode")
@@ -384,7 +388,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         }
                     }
                 }
-                "vault_read" | "vault_read_note" => {
+                "memorydeck_read" | "vault_read" | "vault_read_note" => {
                     let rel = args
                         .get("path")
                         .or_else(|| args.get("rel_path"))
@@ -399,7 +403,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                     read_vault_section_or_lines(vault_path, rel, section, lines, max_chars)
                         .map_err(|e| e.to_string())
                 }
-                "vault_write" | "vault_write_memory" | "vault_write_journal" => {
+                "memorydeck_write" | "vault_write" | "vault_write_memory" | "vault_write_journal" => {
                     let kind = args
                         .get("kind")
                         .or_else(|| args.get("type"))
@@ -476,7 +480,11 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         .map_err(|e| e.to_string())
                     }
                 }
-                "vault_claim" | "vault_claim_task" | "vault_release_claim" | "vault_list_claims" => {
+                "memorydeck_claim"
+                | "vault_claim"
+                | "vault_claim_task"
+                | "vault_release_claim"
+                | "vault_list_claims" => {
                     let op = args
                         .get("op")
                         .and_then(|v| v.as_str())
