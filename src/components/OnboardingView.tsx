@@ -23,7 +23,7 @@ export function OnboardingView({ snapshot, onBootstrap }: OnboardingViewProps) {
 
   return (
     <div className="h-screen w-screen flex flex-col" style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}>
-      <div className="h-10 macos-drag shrink-0" />
+      <div data-tauri-drag-region className="h-10 macos-drag shrink-0" />
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="max-w-md w-full space-y-8">
           <div className="space-y-2">

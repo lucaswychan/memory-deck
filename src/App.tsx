@@ -189,8 +189,11 @@ function DashboardApp() {
       />
 
       <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden relative">
-        {/* Invisible macOS window drag strip — zero artificial horizontal border */}
-        <div className="h-7 w-full macos-drag absolute top-0 left-0 z-10 pointer-events-auto" />
+        {/* Native macOS titlebar drag & double-click zoom region */}
+        <div
+          data-tauri-drag-region
+          className="h-7 w-full macos-drag absolute top-0 left-0 z-10 pointer-events-auto"
+        />
 
         {loadErr ? (
           <div className="p-10 text-xs" style={{ color: "var(--err)" }}>

@@ -74,8 +74,8 @@ export function Sidebar({
       className="w-[216px] shrink-0 h-screen flex flex-col border-r"
       style={{ backgroundColor: "var(--sidebar)", borderColor: "var(--hairline)" }}
     >
-      {/* Traffic lights drag clearance */}
-      <div className="h-10 macos-drag shrink-0" />
+      {/* Traffic lights drag & double-click zoom clearance */}
+      <div data-tauri-drag-region className="h-10 macos-drag shrink-0" />
 
       <div className="px-3.5 pb-3">
         <div className="px-1.5 flex items-baseline justify-between">
