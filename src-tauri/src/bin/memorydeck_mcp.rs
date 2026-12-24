@@ -669,6 +669,7 @@ fn run_streamable_http(opts: CliOpts) {
             let (raw_path, query_str) = raw_target.split_once('?').unwrap_or((raw_target, ""));
             let trimmed_path = raw_path.trim_end_matches('/');
             let norm_path = if trimmed_path.is_empty() { "/" } else { trimmed_path };
+            eprintln!("[HTTP-IN] {method} {norm_path}");
 
             let mut content_length: usize = 0;
             let mut is_chunked = false;
@@ -787,7 +788,12 @@ fn run_streamable_http(opts: CliOpts) {
                 write_resp("200 OK", "application/json", "", &meta);
                 return;
             }
-            // Any other unknown /.well-known/* probe (e.g. /.well-known/poppy.json) MUST return 404, never 401
+            if method == "GET" && norm_path == "/.well-known/poppy.json" {
+                let meta = OAuthStore::poppy_metadata(&origin, &effective_host).to_string();
+                write_resp("200 OK", "application/json", "", &meta);
+                return;
+            }
+            // Any other unknown /.well-known/* probe MUST return 404, never 401
             if norm_path.starts_with("/.well-known/") {
                 write_resp("404 Not Found", "application/json", "", r#"{"error":"not_found"}"#);
                 return;

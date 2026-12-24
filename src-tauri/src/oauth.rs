@@ -361,6 +361,36 @@ impl OAuthStore {
         })
     }
 
+    /// Poppy 1.0 Personal Agent Protocol discovery document (`/.well-known/poppy.json`)
+    pub fn poppy_metadata(origin: &str, host: &str) -> Value {
+        json!({
+            "protocol_version": "1.0",
+            "organization": {
+                "name": "MemoryDeck",
+                "domain": host
+            },
+            "auth": {
+                "issuer": origin,
+                "authorization_servers": [origin],
+                "direct": {
+                    "scopes": ["vault:read", "vault:write", "mcp"]
+                },
+                "custom_scopes": {
+                    "vault:read": "Search and read notes from ~/agent_vault via MemoryDeck MCP",
+                    "vault:write": "Create structured memory notes, journals, and task claims in ~/agent_vault",
+                    "mcp": "Full MemoryDeck MCP tool access"
+                }
+            },
+            "apis": [
+                {
+                    "type": "mcp",
+                    "url": format!("{origin}/mcp"),
+                    "description": "Local-first Markdown memory vault (vault_find, vault_read, vault_write, vault_claim)"
+                }
+            ]
+        })
+    }
+
     /// RFC 7591 Dynamic Client Registration (`POST /oauth/register`)
     pub fn register_client(&self, req: &Value) -> Value {
         let client_name = req
@@ -380,7 +410,7 @@ impl OAuthStore {
         let requested_method = req
             .get("token_endpoint_auth_method")
             .and_then(|v| v.as_str())
-            .unwrap_or("client_secret_post")
+            .unwrap_or("client_secret_basic")
             .to_string();
         let grant_types: Vec<String> = req
             .get("grant_types")
