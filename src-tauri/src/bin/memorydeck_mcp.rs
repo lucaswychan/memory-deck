@@ -19,7 +19,7 @@ use memorydeck_lib::{
 };
 use serde_json::{json, Value};
 use std::env;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 
@@ -556,104 +556,249 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
     Some(response)
 }
 
-/// Lightweight Streamable HTTP MCP transport (`POST /mcp`) for Gemini Web/Mobile Custom Apps
-/// and remote HTTPS tunnels (Tailscale Funnel / Cloudflare Tunnel).
-fn run_streamable_http(opts: &CliOpts) {
+fn read_http_body<R: BufRead>(
+    reader: &mut R,
+    content_length: usize,
+    is_chunked: bool,
+) -> Result<Vec<u8>, ()> {
+    const MAX_BODY: usize = 4 * 1024 * 1024;
+    if is_chunked {
+        let mut out = Vec::new();
+        loop {
+            let mut size_line = String::new();
+            if reader.read_line(&mut size_line).map_err(|_| ())? == 0 {
+                return Err(());
+            }
+            let hex_part = size_line.split(';').next().unwrap_or("").trim();
+            let chunk_size = usize::from_str_radix(hex_part, 16).map_err(|_| ())?;
+            if chunk_size == 0 {
+                // Consume trailing CRLF / optional trailers
+                loop {
+                    let mut trailer = String::new();
+                    if reader.read_line(&mut trailer).unwrap_or(0) == 0
+                        || trailer == "\r\n"
+                        || trailer == "\n"
+                    {
+                        break;
+                    }
+                }
+                break;
+            }
+            if out.len().saturating_add(chunk_size) > MAX_BODY {
+                return Err(());
+            }
+            let mut chunk = vec![0u8; chunk_size];
+            reader.read_exact(&mut chunk).map_err(|_| ())?;
+            out.extend_from_slice(&chunk);
+            let mut crlf = String::new();
+            let _ = reader.read_line(&mut crlf);
+        }
+        Ok(out)
+    } else {
+        if content_length > MAX_BODY {
+            return Err(());
+        }
+        let mut body_buf = vec![0u8; content_length];
+        reader.read_exact(&mut body_buf).map_err(|_| ())?;
+        Ok(body_buf)
+    }
+}
+
+/// Lightweight Streamable HTTP MCP transport (`POST /mcp` or `POST /mcp/<TOKEN>`)
+/// for Gemini Web/Mobile Custom Apps behind Cloudflare Tunnel or Tailscale Funnel.
+fn run_streamable_http(opts: CliOpts) {
     let addr = format!("127.0.0.1:{}", opts.port);
     let listener = TcpListener::bind(&addr).expect("Failed to bind Streamable HTTP MCP port");
+    let shared_opts = std::sync::Arc::new(opts);
     eprintln!(
         "MemoryDeck Streamable HTTP MCP listening on http://{addr}/mcp (vault: {})",
-        opts.vault.display()
+        shared_opts.vault.display()
     );
-    if opts.auth_token.is_some() {
-        eprintln!("Bearer token protection enabled.");
+    if shared_opts.auth_token.is_some() {
+        eprintln!("Token protection enabled (Bearer header or /mcp/<token> path).");
     }
 
     for stream in listener.incoming().flatten() {
-        let mut reader = BufReader::new(&stream);
-        let mut req_line = String::new();
-        if reader.read_line(&mut req_line).is_err() || req_line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = req_line.split_whitespace().collect();
-        let method = parts.first().copied().unwrap_or("");
-        let path = parts.get(1).copied().unwrap_or("/");
-
-        let mut content_length: usize = 0;
-        let mut auth_header = String::new();
-        loop {
-            let mut hline = String::new();
-            if reader.read_line(&mut hline).is_err() || hline == "\r\n" || hline == "\n" || hline.is_empty() {
-                break;
+        let opts_ref = std::sync::Arc::clone(&shared_opts);
+        std::thread::spawn(move || {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+            let mut reader = BufReader::new(&stream);
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).is_err() || req_line.is_empty() {
+                return;
             }
-            if let Some((k, v)) = hline.split_once(':') {
-                let kl = k.trim().to_lowercase();
-                if kl == "content-length" {
-                    content_length = v.trim().parse().unwrap_or(0);
-                } else if kl == "authorization" {
-                    auth_header = v.trim().to_string();
+            let parts: Vec<&str> = req_line.split_whitespace().collect();
+            let method = parts.first().copied().unwrap_or("");
+            let raw_path = parts.get(1).copied().unwrap_or("/");
+            let path = raw_path.split('?').next().unwrap_or(raw_path).trim_end_matches('/');
+            let norm_path = if path.is_empty() { "/" } else { path };
+
+            let mut content_length: usize = 0;
+            let mut is_chunked = false;
+            let mut auth_header = String::new();
+            loop {
+                let mut hline = String::new();
+                if reader.read_line(&mut hline).is_err()
+                    || hline == "\r\n"
+                    || hline == "\n"
+                    || hline.is_empty()
+                {
+                    break;
+                }
+                if let Some((k, v)) = hline.split_once(':') {
+                    let kl = k.trim().to_lowercase();
+                    if kl == "content-length" {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    } else if kl == "transfer-encoding" && v.to_lowercase().contains("chunked") {
+                        is_chunked = true;
+                    } else if kl == "authorization" {
+                        auth_header = v.trim().to_string();
+                    }
                 }
             }
-        }
 
-        let write_resp = |status: &str, content_type: &str, body: &str| {
-            let mut w = &stream;
-            let resp = format!(
-                "HTTP/1.1 {status}\r\n\
-                 Content-Type: {content_type}\r\n\
-                 Content-Length: {}\r\n\
-                 Access-Control-Allow-Origin: *\r\n\
-                 Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n\
-                 Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = w.write_all(resp.as_bytes());
-            let _ = w.flush();
-        };
+            let write_resp = |status: &str, content_type: &str, extra_headers: &str, body: &str| {
+                let mut w = &stream;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\n\
+                     Content-Type: {content_type}\r\n\
+                     Content-Length: {}\r\n\
+                     Access-Control-Allow-Origin: *\r\n\
+                     Access-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\n\
+                     Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version\r\n\
+                     {extra_headers}\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = w.write_all(resp.as_bytes());
+                let _ = w.flush();
+            };
 
-        if method == "OPTIONS" {
-            write_resp("204 No Content", "text/plain", "");
-            continue;
-        }
-
-        if method == "GET" && (path == "/" || path == "/health" || path == "/mcp") {
-            let health = json!({ "status": "ok", "server": "memorydeck-mcp", "version": "1.0.0", "transport": "streamable-http" }).to_string();
-            write_resp("200 OK", "application/json", &health);
-            continue;
-        }
-
-        if let Some(ref expected) = opts.auth_token {
-            let want = format!("Bearer {expected}");
-            if auth_header != want {
-                write_resp("401 Unauthorized", "application/json", r#"{"error":"invalid bearer token"}"#);
-                continue;
+            if method == "OPTIONS" {
+                write_resp("204 No Content", "text/plain", "", "");
+                return;
             }
-        }
 
-        if method != "POST" || (!path.starts_with("/mcp") && path != "/") {
-            write_resp("404 Not Found", "application/json", r#"{"error":"POST JSON-RPC 2.0 to /mcp"}"#);
-            continue;
-        }
+            if method == "GET" && (norm_path == "/" || norm_path == "/health") {
+                let health = json!({
+                    "status": "ok",
+                    "server": "memorydeck-mcp",
+                    "version": "1.0.0",
+                    "transport": "streamable-http"
+                })
+                .to_string();
+                write_resp("200 OK", "application/json", "", &health);
+                return;
+            }
 
-        let mut body_buf = vec![0u8; content_length.min(4 * 1024 * 1024)];
-        if reader.read_exact(&mut body_buf).is_err() {
-            write_resp("400 Bad Request", "application/json", r#"{"error":"incomplete body"}"#);
-            continue;
-        }
+            // Auth check: accept Authorization: Bearer <token> OR capability path /mcp/<token>
+            let (authorized, valid_mcp_path) = match opts_ref.auth_token {
+                Some(ref expected) => {
+                    let bearer_ok = auth_header == format!("Bearer {expected}");
+                    let secret_path = format!("/mcp/{expected}");
+                    let path_secret_ok = norm_path == secret_path;
+                    let base_mcp_path = norm_path == "/mcp" || norm_path == "/";
+                    (bearer_ok || path_secret_ok, base_mcp_path || path_secret_ok)
+                }
+                None => (true, norm_path == "/mcp" || norm_path == "/"),
+            };
 
-        match serde_json::from_slice::<Value>(&body_buf) {
-            Ok(req_val) => {
-                if let Some(resp_val) = handle_jsonrpc(&req_val, opts) {
-                    write_resp("200 OK", "application/json", &resp_val.to_string());
-                } else {
-                    write_resp("202 Accepted", "application/json", "");
+            if !authorized {
+                write_resp(
+                    "401 Unauthorized",
+                    "application/json",
+                    "",
+                    r#"{"error":"unauthorized"}"#,
+                );
+                return;
+            }
+
+            if !valid_mcp_path {
+                write_resp(
+                    "404 Not Found",
+                    "application/json",
+                    "",
+                    r#"{"error":"POST JSON-RPC 2.0 to /mcp"}"#,
+                );
+                return;
+            }
+
+            // Per MCP Streamable HTTP 2025-03-26 spec: stateless POST server returns 405 on GET /mcp
+            if method == "GET" {
+                write_resp(
+                    "405 Method Not Allowed",
+                    "application/json",
+                    "Allow: POST, DELETE, OPTIONS\r\n",
+                    r#"{"error":"SSE stream not offered; use POST JSON-RPC 2.0"}"#,
+                );
+                return;
+            }
+
+            if method == "DELETE" {
+                write_resp("204 No Content", "text/plain", "", "");
+                return;
+            }
+
+            if method != "POST" {
+                write_resp(
+                    "405 Method Not Allowed",
+                    "application/json",
+                    "Allow: POST, DELETE, OPTIONS\r\n",
+                    r#"{"error":"method not allowed"}"#,
+                );
+                return;
+            }
+
+            let body_buf = match read_http_body(&mut reader, content_length, is_chunked) {
+                Ok(b) => b,
+                Err(_) => {
+                    write_resp(
+                        "400 Bad Request",
+                        "application/json",
+                        "",
+                        r#"{"error":"incomplete or oversized body"}"#,
+                    );
+                    return;
+                }
+            };
+
+            match serde_json::from_slice::<Value>(&body_buf) {
+                Ok(Value::Array(batch)) => {
+                    let mut replies = Vec::new();
+                    for item in &batch {
+                        if let Some(r) = handle_jsonrpc(item, &opts_ref) {
+                            replies.push(r);
+                        }
+                    }
+                    if replies.is_empty() {
+                        write_resp("202 Accepted", "application/json", "", "");
+                    } else {
+                        write_resp(
+                            "200 OK",
+                            "application/json",
+                            "",
+                            &Value::Array(replies).to_string(),
+                        );
+                    }
+                }
+                Ok(req_val) => {
+                    if let Some(resp_val) = handle_jsonrpc(&req_val, &opts_ref) {
+                        write_resp("200 OK", "application/json", "", &resp_val.to_string());
+                    } else {
+                        write_resp("202 Accepted", "application/json", "", "");
+                    }
+                }
+                Err(_) => {
+                    write_resp(
+                        "400 Bad Request",
+                        "application/json",
+                        "",
+                        r#"{"error":"invalid JSON"}"#,
+                    );
                 }
             }
-            Err(_) => {
-                write_resp("400 Bad Request", "application/json", r#"{"error":"invalid JSON"}"#);
-            }
-        }
+        });
     }
 }
 
@@ -667,7 +812,7 @@ fn main() {
     );
 
     if opts.http_mode {
-        run_streamable_http(&opts);
+        run_streamable_http(opts);
         return;
     }
 
