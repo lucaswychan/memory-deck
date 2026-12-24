@@ -340,7 +340,7 @@ impl OAuthStore {
             "resource": format!("{origin}/mcp"),
             "authorization_servers": [origin],
             "bearer_methods_supported": ["header"],
-            "scopes_supported": ["vault:read", "vault:write"]
+            "scopes_supported": ["vault:read", "vault:write", "mcp"]
         })
     }
 
@@ -356,7 +356,8 @@ impl OAuthStore {
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
             "code_challenge_methods_supported": ["S256", "plain"],
-            "scopes_supported": ["vault:read", "vault:write"]
+            "scopes_supported": ["vault:read", "vault:write", "mcp"],
+            "client_id_metadata_document_supported": true
         })
     }
 
@@ -381,6 +382,30 @@ impl OAuthStore {
             .and_then(|v| v.as_str())
             .unwrap_or("client_secret_post")
             .to_string();
+        let grant_types: Vec<String> = req
+            .get("grant_types")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| vec!["authorization_code".into(), "refresh_token".into()]);
+        let response_types: Vec<String> = req
+            .get("response_types")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| vec!["code".into()]);
+        let scope = req
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
 
         let client_id = format!("md_cli_{}", random_hex(12));
         let client_secret = if requested_method == "none" {
@@ -407,10 +432,13 @@ impl OAuthStore {
             "client_id_issued_at": now_epoch(),
             "client_name": client_name,
             "redirect_uris": redirect_uris,
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
+            "grant_types": grant_types,
+            "response_types": response_types,
             "token_endpoint_auth_method": requested_method
         });
+        if let Some(sc) = scope {
+            resp["scope"] = json!(sc);
+        }
         if let Some(sec) = client_secret {
             resp["client_secret"] = json!(sec);
             resp["client_secret_expires_at"] = json!(0);

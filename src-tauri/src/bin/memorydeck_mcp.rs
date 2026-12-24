@@ -672,6 +672,7 @@ fn run_streamable_http(opts: CliOpts) {
 
             let mut content_length: usize = 0;
             let mut is_chunked = false;
+            let mut expect_continue = false;
             let mut auth_header = String::new();
             let mut content_type_req = String::new();
             let mut host_header = String::new();
@@ -694,6 +695,9 @@ fn run_streamable_http(opts: CliOpts) {
                         "transfer-encoding" if val.to_lowercase().contains("chunked") => {
                             is_chunked = true;
                         }
+                        "expect" if val.to_lowercase().contains("100-continue") => {
+                            expect_continue = true;
+                        }
                         "authorization" => auth_header = val.to_string(),
                         "content-type" => content_type_req = val.to_lowercase(),
                         "host" => host_header = val.to_string(),
@@ -702,6 +706,12 @@ fn run_streamable_http(opts: CliOpts) {
                         _ => {}
                     }
                 }
+            }
+
+            if expect_continue {
+                let mut w = &stream;
+                let _ = w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                let _ = w.flush();
             }
 
             let effective_host = if !fwd_host.is_empty() {
@@ -745,6 +755,11 @@ fn run_streamable_http(opts: CliOpts) {
                 return;
             }
 
+            if method == "GET" && norm_path == "/robots.txt" {
+                write_resp("200 OK", "text/plain; charset=utf-8", "", "User-agent: *\nAllow: /\n");
+                return;
+            }
+
             if method == "GET" && (norm_path == "/" || norm_path == "/health") {
                 let health = json!({
                     "status": "ok",
@@ -772,12 +787,22 @@ fn run_streamable_http(opts: CliOpts) {
                 write_resp("200 OK", "application/json", "", &meta);
                 return;
             }
+            // Any other unknown /.well-known/* probe (e.g. /.well-known/poppy.json) MUST return 404, never 401
+            if norm_path.starts_with("/.well-known/") {
+                write_resp("404 Not Found", "application/json", "", r#"{"error":"not_found"}"#);
+                return;
+            }
 
             // --- RFC 7591 Dynamic Client Registration ---
             if method == "POST" && (norm_path == "/oauth/register" || norm_path == "/register") {
                 let body_buf = read_http_body(&mut reader, content_length, is_chunked)
                     .unwrap_or_else(|_| b"{}".to_vec());
                 let req_val: Value = serde_json::from_slice(&body_buf).unwrap_or_else(|_| json!({}));
+                let cname = req_val
+                    .get("client_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                eprintln!("[OAUTH] DCR request client_name={cname} auth_method={:?}", req_val.get("token_endpoint_auth_method"));
                 let reg = oauth_ref.register_client(&req_val).to_string();
                 write_resp("201 Created", "application/json", "Cache-Control: no-store\r\n", &reg);
                 return;
@@ -908,6 +933,13 @@ fn run_streamable_http(opts: CliOpts) {
                         );
                     }
                 }
+                return;
+            }
+
+            // Only /mcp (and /mcp/<passcode>) requires auth; return 404 for random unknown routes instead of 401
+            let is_mcp_route = norm_path == "/mcp" || norm_path == "/" || norm_path.starts_with("/mcp/");
+            if !is_mcp_route {
+                write_resp("404 Not Found", "application/json", "", r#"{"error":"not_found"}"#);
                 return;
             }
 
