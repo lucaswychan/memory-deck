@@ -1,13 +1,14 @@
-import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Download, RefreshCw, Search, X } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, ChevronDown, ChevronRight, Download, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../api";
-import type { DashboardSnapshot, McpHealthReport, McpSearchResponse } from "../types";
+import type { DashboardSnapshot, McpSearchResponse } from "../types";
 import { AgentIcon, StatusDot } from "./AgentIcon";
+import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
 
 interface OverviewViewProps {
   snapshot: DashboardSnapshot;
-  mcpHealth: McpHealthReport | null;
   onRefresh: () => Promise<void>;
+  onOpenVaultPath: (relPath: string) => void;
   onAutoDiscoverSyncAll: () => void;
   onConnectAgent: (agentId: string) => void;
   onReindex: () => void;
@@ -18,6 +19,7 @@ interface OverviewViewProps {
 export function OverviewView({
   snapshot,
   onRefresh,
+  onOpenVaultPath,
   onAutoDiscoverSyncAll,
   onConnectAgent,
   onReindex,
@@ -29,37 +31,82 @@ export function OverviewView({
   const [searchRes, setSearchRes] = useState<McpSearchResponse | null>(null);
   const [readingPath, setReadingPath] = useState<string | null>(null);
   const [readingContent, setReadingContent] = useState<string>("");
+  const [loadingNote, setLoadingNote] = useState(false);
   const [showFootprint, setShowFootprint] = useState(false);
   const [pullingModel, setPullingModel] = useState(false);
+  const noteReqRef = useRef(0);
 
-  // Instant inline debounced search (Spotlight feel)
+  const knownPaths = useMemo(
+    () => snapshot.knowledge_graph.nodes.map((n) => n.rel_path),
+    [snapshot.knowledge_graph.nodes]
+  );
+
+  // Instant inline debounced search with cancellation guard
   useEffect(() => {
     const q = query.trim();
     if (q.length < 2) {
       setSearchRes(null);
+      setSearching(false);
       return;
     }
-    const timer = setTimeout(async () => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
         const res = await api.searchMcp(q);
-        setSearchRes(res);
+        if (!cancelled) setSearchRes(res);
       } catch {
-        setSearchRes(null);
+        if (!cancelled) setSearchRes(null);
       } finally {
-        setSearching(false);
+        if (!cancelled) setSearching(false);
       }
-    }, 180);
-    return () => clearTimeout(timer);
+    }, 160);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [query]);
 
+  // Escape key closes Quick-Read Drawer
+  useEffect(() => {
+    if (!readingPath) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setReadingPath(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [readingPath]);
+
   const openNote = async (relPath: string) => {
+    const reqId = ++noteReqRef.current;
     setReadingPath(relPath);
+    setReadingContent("");
+    setLoadingNote(true);
     try {
       const txt = await api.readVaultFile(relPath);
-      setReadingContent(txt);
+      if (noteReqRef.current === reqId) {
+        setReadingContent(txt);
+      }
     } catch (e) {
-      setReadingContent(`Could not read ${relPath}: ${String(e)}`);
+      if (noteReqRef.current === reqId) {
+        setReadingContent(`Could not read ${relPath}: ${String(e)}`);
+      }
+    } finally {
+      if (noteReqRef.current === reqId) {
+        setLoadingNote(false);
+      }
+    }
+  };
+
+  const handleWikilink = (target: string) => {
+    const resolved = resolveWikilinkPath(target, knownPaths);
+    if (resolved) {
+      openNote(resolved);
+    } else {
+      onNotify(`Linked note not found: ${target}`);
     }
   };
 
@@ -93,21 +140,29 @@ export function OverviewView({
   const estLowUsd = ((b.tokens_saved_per_100_turns / 1_000_000) * 3).toFixed(2);
   const estHighUsd = ((b.tokens_saved_per_100_turns / 1_000_000) * 15).toFixed(2);
 
-  // Recent notes + journals combined calmly for the empty search state
-  const recentItems = [
-    ...snapshot.memory_notes.slice(0, 4).map((n) => ({
-      rel_path: n.rel_path,
-      title: n.title,
-      meta: `${n.note_type}${n.status === "superseded" ? " (superseded)" : ""}`,
-      date: n.updated_at ? n.updated_at.slice(0, 10) : "",
-    })),
-    ...snapshot.journals.slice(0, 3).map((j) => ({
-      rel_path: j.rel_path,
-      title: j.title,
-      meta: `Journal, ${j.agent_id}`,
-      date: j.modified_at ? j.modified_at.slice(0, 10) : "",
-    })),
-  ].slice(0, 6);
+  // Recent notes + journals combined and sorted chronologically descending
+  const recentItems = useMemo(() => {
+    const combined = [
+      ...snapshot.memory_notes.map((n) => ({
+        rel_path: n.rel_path,
+        title: n.title,
+        meta: `${n.note_type}${n.status === "superseded" ? " (superseded)" : ""}`,
+        sortKey: n.updated_at || "",
+        date: n.updated_at ? n.updated_at.slice(0, 10) : "",
+      })),
+      ...snapshot.journals.map((j) => ({
+        rel_path: j.rel_path,
+        title: j.title,
+        meta: `Journal, ${j.agent_id}`,
+        sortKey: j.modified_at || "",
+        date: j.modified_at ? j.modified_at.slice(0, 10) : "",
+      })),
+    ];
+    combined.sort((x, y) => y.sortKey.localeCompare(x.sortKey));
+    return combined.slice(0, 6);
+  }, [snapshot.memory_notes, snapshot.journals]);
+
+  const parsedNote = useMemo(() => splitFrontmatter(readingContent), [readingContent]);
 
   return (
     <div className="max-w-[780px] mx-auto px-12 pt-8 pb-16 space-y-10">
@@ -118,13 +173,19 @@ export function OverviewView({
             Home
           </h1>
           <div className="flex items-center gap-2 text-[13px]" style={{ color: "var(--ink-2)" }}>
-            <StatusDot status={allHealthy ? "green" : "amber"} />
+            <StatusDot
+              status={
+                enabledAgents.length === 0 ? "disabled" : allHealthy ? "green" : "amber"
+              }
+            />
             <span>
-              {allHealthy
+              {enabledAgents.length === 0
+                ? "No agents connected yet"
+                : allHealthy
                 ? `All ${enabledAgents.length} connected agents in sync`
                 : `${healthyCount} of ${enabledAgents.length} agents healthy`}
             </span>
-            <span style={{ color: "var(--ink-3)" }}>,</span>
+            <span style={{ color: "var(--ink-3)" }}>·</span>
             <span className="tabular" style={{ color: "var(--ink-3)" }}>
               {snapshot.knowledge_graph.nodes.length} notes indexed
             </span>
@@ -214,49 +275,61 @@ export function OverviewView({
               {searchRes && <span className="tabular">{searchRes.latency_ms} ms</span>}
             </div>
 
-            <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-              {searchRes?.hits.slice(0, 6).map((hit) => (
-                <button
-                  key={hit.rel_path}
-                  onClick={() => openNote(hit.rel_path)}
-                  className="row-interactive w-full text-left px-2.5 py-3 -mx-2.5 rounded-lg cursor-pointer block"
-                >
-                  <div className="flex items-baseline justify-between gap-4">
-                    <span className="text-[13px] font-medium truncate" style={{ color: "var(--ink)" }}>
-                      {hit.title}
-                    </span>
-                    <span className="text-[11px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
-                      {hit.semantic_sim ? `${Math.round(hit.semantic_sim * 100)}% match` : hit.match_mode}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-xs line-clamp-2 max-w-[70ch]" style={{ color: "var(--ink-2)" }}>
-                    {hit.snippet}
-                  </p>
-                </button>
-              ))}
-            </div>
+            {!searching && searchRes && searchRes.hits.length === 0 ? (
+              <div className="py-8 text-center text-xs" style={{ color: "var(--ink-3)" }}>
+                No matching memory notes for &ldquo;{query.trim()}&rdquo;
+              </div>
+            ) : (
+              <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
+                {searchRes?.hits.slice(0, 6).map((hit) => (
+                  <button
+                    key={hit.rel_path}
+                    onClick={() => openNote(hit.rel_path)}
+                    className="row-interactive w-full text-left px-2.5 py-3 -mx-2.5 rounded-lg cursor-pointer block"
+                  >
+                    <div className="flex items-baseline justify-between gap-4">
+                      <span className="text-[13px] font-medium truncate" style={{ color: "var(--ink)" }}>
+                        {hit.title}
+                      </span>
+                      <span className="text-[11px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
+                        {hit.semantic_sim ? `${Math.round(hit.semantic_sim * 100)}% match` : hit.match_mode}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs line-clamp-2 max-w-[70ch]" style={{ color: "var(--ink-2)" }}>
+                      {hit.snippet}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-1">
             <div className="px-2 pb-1 text-xs font-medium" style={{ color: "var(--ink-3)" }}>
               Recent memory
             </div>
-            <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-              {recentItems.map((item) => (
-                <button
-                  key={item.rel_path}
-                  onClick={() => openNote(item.rel_path)}
-                  className="row-interactive w-full px-2.5 h-10 -mx-2.5 rounded-lg flex items-center justify-between gap-4 text-left cursor-pointer"
-                >
-                  <span className="text-[13px] truncate" style={{ color: "var(--ink)" }}>
-                    {item.title}
-                  </span>
-                  <span className="text-[11.5px] tabular shrink-0 capitalize" style={{ color: "var(--ink-3)" }}>
-                    {item.meta} {item.date}
-                  </span>
-                </button>
-              ))}
-            </div>
+            {recentItems.length === 0 ? (
+              <div className="py-6 px-2 text-xs" style={{ color: "var(--ink-3)" }}>
+                Memory notes and session journals from your agents will appear here automatically.
+              </div>
+            ) : (
+              <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
+                {recentItems.map((item) => (
+                  <button
+                    key={item.rel_path}
+                    onClick={() => openNote(item.rel_path)}
+                    className="row-interactive w-full px-2.5 h-10 -mx-2.5 rounded-lg flex items-center justify-between gap-4 text-left cursor-pointer"
+                  >
+                    <span className="text-[13px] truncate" style={{ color: "var(--ink)" }}>
+                      {item.title}
+                    </span>
+                    <span className="text-[11.5px] tabular shrink-0 capitalize" style={{ color: "var(--ink-3)" }}>
+                      {item.meta} {item.date}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -383,7 +456,7 @@ export function OverviewView({
         )}
       </section>
 
-      {/* Editorial Quick-Read Drawer when clicking any search hit or recent note */}
+      {/* Editorial Quick-Read Drawer (rendered Markdown, clickable wikilinks, Escape & titlebar safe) */}
       {readingPath && (
         <div
           onClick={() => setReadingPath(null)}
@@ -399,25 +472,77 @@ export function OverviewView({
             }}
           >
             <div
-              className="px-6 py-4 border-b flex items-center justify-between gap-3"
+              className="px-6 pt-8 pb-3.5 border-b flex items-center justify-between gap-3"
               style={{ borderColor: "var(--hairline)" }}
             >
-              <span className="text-xs font-mono truncate" style={{ color: "var(--ink-2)" }}>
+              <span className="text-xs font-mono truncate select-text" style={{ color: "var(--ink-2)" }}>
                 {readingPath}
               </span>
-              <button
-                onClick={() => setReadingPath(null)}
-                className="p-1 rounded-md btn-ghost cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => {
+                    const p = readingPath;
+                    setReadingPath(null);
+                    onOpenVaultPath(p);
+                  }}
+                  className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Open full view</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => setReadingPath(null)}
+                  className="p-1.5 rounded-md btn-ghost cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-            <pre
-              className="flex-1 px-8 py-6 text-[12.5px] font-mono leading-relaxed whitespace-pre-wrap overflow-y-auto"
-              style={{ color: "var(--ink)" }}
-            >
-              {readingContent}
-            </pre>
+
+            <div className="flex-1 px-8 py-6 overflow-y-auto space-y-4">
+              {loadingNote ? (
+                <div className="text-xs" style={{ color: "var(--ink-3)" }}>
+                  Loading note…
+                </div>
+              ) : (
+                <>
+                  {parsedNote.meta.status === "superseded" && parsedNote.meta.superseded_by && (
+                    <div
+                      className="px-3.5 py-2 rounded-lg text-xs"
+                      style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
+                    >
+                      Superseded by{" "}
+                      <button
+                        type="button"
+                        onClick={() => handleWikilink(parsedNote.meta.superseded_by)}
+                        className="font-mono font-medium underline cursor-pointer"
+                      >
+                        {parsedNote.meta.superseded_by}
+                      </button>
+                    </div>
+                  )}
+
+                  {parsedNote.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {parsedNote.tags.map((t) => (
+                        <span
+                          key={t}
+                          className="px-2 py-0.5 rounded-full text-[11px] font-mono"
+                          style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+                        >
+                          #{t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <MarkdownView
+                    content={parsedNote.body}
+                    onOpenWikilink={handleWikilink}
+                  />
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}

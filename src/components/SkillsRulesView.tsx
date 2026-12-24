@@ -1,45 +1,100 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Save } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot } from "../types";
 import { StatusDot } from "./AgentIcon";
+import { MarkdownView, resolveWikilinkPath } from "./MarkdownView";
 
 interface SkillsRulesViewProps {
   snapshot: DashboardSnapshot;
+  requestedFile?: string | null;
+  onConsumeRequestedFile?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onOpenVaultPath?: (relPath: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
-export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesViewProps) {
-  const [selectedFile, setSelectedFile] = useState<string>("AGENTS.md");
+export function SkillsRulesView({
+  snapshot,
+  requestedFile,
+  onConsumeRequestedFile,
+  onDirtyChange,
+  onOpenVaultPath,
+  onRefresh,
+  onNotify,
+}: SkillsRulesViewProps) {
+  const [selectedFile, setSelectedFile] = useState<string>(requestedFile ?? "AGENTS.md");
   const [content, setContent] = useState<string>("");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showAgentMenu, setShowAgentMenu] = useState(false);
+  const [mode, setMode] = useState<"edit" | "preview">("edit");
+  const [pendingFileSwitch, setPendingFileSwitch] = useState<string | null>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
-  const loadFile = async (relPath: string) => {
-    setSelectedFile(relPath);
-    setShowAgentMenu(false);
-    try {
-      const txt = await api.readVaultFile(relPath);
-      setContent(txt);
-      setDirty(false);
-    } catch (e) {
-      setContent(`Could not load ${relPath}: ${String(e)}`);
-      setDirty(false);
-    }
-  };
+  const knownPaths = useMemo(
+    () => snapshot.knowledge_graph.nodes.map((n) => n.rel_path),
+    [snapshot.knowledge_graph.nodes]
+  );
+
+  const updateDirty = useCallback(
+    (next: boolean) => {
+      setDirty(next);
+      onDirtyChange?.(next);
+    },
+    [onDirtyChange]
+  );
+
+  const loadFileDirect = useCallback(
+    async (relPath: string) => {
+      setSelectedFile(relPath);
+      setShowAgentMenu(false);
+      setPendingFileSwitch(null);
+      if (relPath.endsWith(".yaml") || relPath.endsWith(".yml")) {
+        setMode("edit");
+      }
+      try {
+        const txt = await api.readVaultFile(relPath);
+        setContent(txt);
+        updateDirty(false);
+      } catch (e) {
+        setContent(`Could not load ${relPath}: ${String(e)}`);
+        updateDirty(false);
+      }
+    },
+    [updateDirty]
+  );
+
+  const requestFileSwitch = useCallback(
+    (relPath: string) => {
+      if (relPath === selectedFile) return;
+      if (dirty) {
+        setPendingFileSwitch(relPath);
+        return;
+      }
+      loadFileDirect(relPath);
+    },
+    [dirty, selectedFile, loadFileDirect]
+  );
 
   useEffect(() => {
-    loadFile(selectedFile);
+    loadFileDirect(selectedFile);
   }, []);
 
-  const handleSave = async () => {
+  useEffect(() => {
+    if (requestedFile) {
+      requestFileSwitch(requestedFile);
+      onConsumeRequestedFile?.();
+    }
+  }, [requestedFile, requestFileSwitch, onConsumeRequestedFile]);
+
+  const handleSave = useCallback(async () => {
     if (!dirty || saving) return;
     setSaving(true);
     try {
       await api.writeVaultFile(selectedFile, content);
-      setDirty(false);
+      updateDirty(false);
       await onRefresh();
       onNotify(`Saved ${selectedFile}`);
     } catch (e) {
@@ -47,23 +102,44 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
     } finally {
       setSaving(false);
     }
-  };
+  }, [dirty, saving, selectedFile, content, updateDirty, onRefresh, onNotify]);
 
-  // Native Cmd+S save inside Playbooks studio
+  // Native Cmd+S save (stable listener, not re-bound per keystroke)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         handleSave();
+      } else if (e.key === "Escape") {
+        if (showAgentMenu) {
+          e.preventDefault();
+          setShowAgentMenu(false);
+        } else if (pendingFileSwitch) {
+          e.preventDefault();
+          setPendingFileSwitch(null);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [handleSave, showAgentMenu, pendingFileSwitch]);
+
+  // Click-outside dismissal for per-agent skill toggle popover
+  useEffect(() => {
+    if (!showAgentMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setShowAgentMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [showAgentMenu]);
 
   const activeSkill = snapshot.skills.find((s) => s.rel_path === selectedFile) ?? null;
   const enabledAgents = snapshot.manifest.agents.filter((a) => a.enabled);
   const hermesEnabled = snapshot.agents.some((a) => a.id === "hermes" && a.enabled);
+  const isMarkdownFile = selectedFile.endsWith(".md");
 
   const handleToggleSkill = async (skillName: string, agentId: string | null, nextEnabled: boolean) => {
     try {
@@ -85,7 +161,7 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
 
   return (
     <div className="h-full flex overflow-hidden">
-      {/* Left Document Rail (iA Writer / Bear proportion) */}
+      {/* Left Document Rail */}
       <aside
         className="w-[228px] shrink-0 border-r overflow-y-auto px-3 pt-8 pb-10 space-y-6"
         style={{ backgroundColor: "var(--canvas)", borderColor: "var(--hairline)" }}
@@ -99,15 +175,22 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
             return (
               <button
                 key={f}
-                onClick={() => loadFile(f)}
+                onClick={() => requestFileSwitch(f)}
                 data-selected={sel}
-                className="row-interactive w-full h-8 px-2.5 rounded-lg text-left text-[12.5px] font-mono truncate cursor-pointer"
+                className="row-interactive w-full h-8 px-2.5 rounded-lg flex items-center justify-between gap-2 text-left text-[12.5px] font-mono cursor-pointer"
                 style={{
                   color: sel ? "var(--accent)" : "var(--ink)",
                   fontWeight: sel ? 560 : 420,
                 }}
               >
-                {f.split("/").pop()}
+                <span className="truncate">{f.split("/").pop()}</span>
+                {sel && dirty && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: "var(--accent)" }}
+                    title="Unsaved changes"
+                  />
+                )}
               </button>
             );
           })}
@@ -122,7 +205,7 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
             return (
               <button
                 key={sk.dir_name}
-                onClick={() => loadFile(sk.rel_path)}
+                onClick={() => requestFileSwitch(sk.rel_path)}
                 data-selected={sel}
                 className="row-interactive w-full h-8 px-2.5 rounded-lg flex items-center justify-between gap-2 text-left text-[12.5px] cursor-pointer"
                 style={{
@@ -130,7 +213,15 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
                   fontWeight: sel ? 560 : 420,
                 }}
               >
-                <span className="truncate">{sk.dir_name}</span>
+                <span className="truncate flex items-center gap-1.5">
+                  <span className="truncate">{sk.dir_name}</span>
+                  {sel && dirty && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    />
+                  )}
+                </span>
                 <StatusDot
                   status={
                     !sk.globally_enabled
@@ -150,13 +241,13 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
 
       {/* Right Full-Height Distraction-Free Editorial Studio */}
       <div className="flex-1 flex flex-col min-w-0" style={{ backgroundColor: "var(--surface)" }}>
-        {/* Minimal Editor Header */}
+        {/* Minimal Editor Header (pt-8 clears the 28px macOS titlebar drag strip) */}
         <div
-          className="px-10 pt-7 pb-3 border-b flex flex-wrap items-center justify-between gap-3 relative"
+          className="px-10 pt-8 pb-3 border-b flex flex-wrap items-center justify-between gap-3 relative"
           style={{ borderColor: "var(--hairline)" }}
         >
           <div className="min-w-0">
-            <h1 className="text-[16px] font-semibold font-mono truncate" style={{ color: "var(--ink)" }}>
+            <h1 className="text-[16px] font-semibold font-mono truncate select-text" style={{ color: "var(--ink)" }}>
               {selectedFile}
             </h1>
             {activeSkill && activeSkill.validation.errors.length > 0 && (
@@ -164,12 +255,41 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
                 {activeSkill.validation.errors[0]}
               </div>
             )}
+            {activeSkill &&
+              activeSkill.validation.errors.length === 0 &&
+              activeSkill.validation.warnings.length > 0 && (
+                <div className="text-xs mt-0.5" style={{ color: "var(--warn)" }}>
+                  {activeSkill.validation.warnings[0]}
+                </div>
+              )}
           </div>
 
           <div className="flex items-center gap-2">
+            {isMarkdownFile && (
+              <div
+                className="inline-flex p-0.5 rounded-lg text-xs"
+                style={{ backgroundColor: "var(--surface-subtle)" }}
+              >
+                {(["edit", "preview"] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setMode(m)}
+                    className="h-6 px-2.5 rounded-md capitalize font-medium cursor-pointer"
+                    style={{
+                      backgroundColor: mode === m ? "var(--surface)" : "transparent",
+                      color: mode === m ? "var(--ink)" : "var(--ink-2)",
+                      boxShadow: mode === m ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                    }}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Compact Per-Agent Skill Toggle Popover */}
             {activeSkill && (
-              <div className="relative">
+              <div ref={popoverRef} className="relative">
                 <button
                   onClick={() => setShowAgentMenu((v) => !v)}
                   className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
@@ -208,6 +328,7 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
                           key={a.id}
                           className="px-2 py-1.5 rounded-md row-interactive flex items-center justify-between cursor-pointer"
                           style={{ opacity: !activeSkill.globally_enabled || isYamlDir ? 0.5 : 1 }}
+                          title={isYamlDir ? "Hermes mounts the entire 03_skills/ folder via external_dirs" : undefined}
                         >
                           <span className="truncate">{a.display_name}</span>
                           <input
@@ -236,18 +357,70 @@ export function SkillsRulesView({ snapshot, onRefresh, onNotify }: SkillsRulesVi
           </div>
         </div>
 
-        {/* Generous Editorial Writing Area */}
+        {/* Inline Unsaved Guard when switching between Playbook files */}
+        {pendingFileSwitch && (
+          <div
+            className="px-10 py-2.5 border-b flex items-center justify-between gap-3 text-xs"
+            style={{ backgroundColor: "var(--warn-soft)", borderColor: "var(--hairline)" }}
+          >
+            <span style={{ color: "var(--warn)" }}>
+              Unsaved changes in <span className="font-mono font-medium">{selectedFile}</span>.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setPendingFileSwitch(null)}
+                className="h-7 px-2.5 rounded-md btn-subtle cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={async () => {
+                  const target = pendingFileSwitch;
+                  await handleSave();
+                  loadFileDirect(target);
+                }}
+                className="h-7 px-2.5 rounded-md btn-primary cursor-pointer"
+              >
+                Save &amp; switch
+              </button>
+              <button
+                onClick={() => loadFileDirect(pendingFileSwitch)}
+                className="h-7 px-2.5 rounded-md cursor-pointer text-white"
+                style={{ backgroundColor: "var(--err)" }}
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Generous Editorial Writing / Preview Area */}
         <div className="flex-1 overflow-y-auto px-10 py-8">
-          <textarea
-            value={content}
-            onChange={(e) => {
-              setContent(e.target.value);
-              setDirty(true);
-            }}
-            spellCheck={false}
-            className="w-full max-w-[74ch] min-h-[calc(100vh-200px)] bg-transparent font-mono text-[13px] leading-[1.7] focus:outline-none resize-none"
-            style={{ color: "var(--ink)" }}
-          />
+          {mode === "preview" && isMarkdownFile ? (
+            <MarkdownView
+              content={content}
+              stripFrontmatter
+              onOpenWikilink={(target) => {
+                const resolved = resolveWikilinkPath(target, knownPaths);
+                if (resolved && onOpenVaultPath) {
+                  onOpenVaultPath(resolved);
+                } else {
+                  onNotify(`Linked note not found: ${target}`);
+                }
+              }}
+            />
+          ) : (
+            <textarea
+              value={content}
+              onChange={(e) => {
+                setContent(e.target.value);
+                updateDirty(true);
+              }}
+              spellCheck={false}
+              className="w-full max-w-[74ch] min-h-[calc(100vh-200px)] bg-transparent font-mono text-[13px] leading-[1.7] focus:outline-none resize-none"
+              style={{ color: "var(--ink)" }}
+            />
+          )}
         </div>
 
         {/* Quiet Bottom Status Line */}

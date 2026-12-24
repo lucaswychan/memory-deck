@@ -11,6 +11,7 @@ interface OnboardingViewProps {
 export function OnboardingView({ snapshot, onBootstrap }: OnboardingViewProps) {
   const [busy, setBusy] = useState(false);
   const detected = snapshot.agents.filter((a) => a.detected);
+  const vaultDisplay = snapshot.config.vault_path.replace(/^\/Users\/[^/]+/, "~");
 
   const handleGo = async () => {
     setBusy(true);
@@ -23,7 +24,7 @@ export function OnboardingView({ snapshot, onBootstrap }: OnboardingViewProps) {
 
   return (
     <div className="h-screen w-screen flex flex-col" style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}>
-      <div data-tauri-drag-region className="h-10 macos-drag shrink-0" />
+      <div data-tauri-drag-region className="h-10 shrink-0" />
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="max-w-md w-full space-y-8">
           <div className="space-y-2">
@@ -32,7 +33,7 @@ export function OnboardingView({ snapshot, onBootstrap }: OnboardingViewProps) {
             </h1>
             <p className="text-[14px] leading-relaxed" style={{ color: "var(--ink-2)" }}>
               Teach one AI coding agent once. Every agent on your Mac remembers it automatically — stored as plain Markdown in{" "}
-              <span className="font-mono text-xs">~/agent_vault</span>.
+              <span className="font-mono text-xs">{vaultDisplay}</span>.
             </p>
           </div>
 
@@ -59,17 +60,17 @@ export function OnboardingView({ snapshot, onBootstrap }: OnboardingViewProps) {
             </div>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <button
               onClick={handleGo}
               disabled={busy}
-              className="w-full h-10 rounded-lg btn-primary text-[13px] font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55"
+              className="w-full h-10 rounded-lg text-[13.5px] font-medium btn-primary inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
+              {busy && <RefreshCw className="w-4 h-4 animate-spin" />}
               <span>{busy ? "Setting up…" : "Set up MemoryDeck"}</span>
             </button>
             <p className="text-[11.5px] text-center" style={{ color: "var(--ink-3)" }}>
-              Existing dotfiles and MCP configs are automatically backed up first.
+              Existing agent configs are automatically backed up to ~/.memorydeck/backups before any change.
             </p>
           </div>
         </div>

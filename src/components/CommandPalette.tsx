@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Blocks,
   BookOpen,
+  FileText,
   GitBranch,
   GitCommitHorizontal,
   Home,
@@ -19,16 +20,27 @@ interface CommandPaletteProps {
   snapshot: DashboardSnapshot;
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
+  onOpenVaultPath: (relPath: string) => void;
   onAutoDiscoverSyncAll: () => void;
   onConnectAgent: (agentId: string) => void;
   onSnapshotGit: () => void;
   onReindex: () => void;
 }
 
+interface PaletteItem {
+  id: string;
+  group: "command" | "memory";
+  label: string;
+  subtitle?: string;
+  icon: React.ReactNode;
+  run: () => void;
+}
+
 export function CommandPalette({
   snapshot,
   onClose,
   onNavigate,
+  onOpenVaultPath,
   onAutoDiscoverSyncAll,
   onConnectAgent,
   onSnapshotGit,
@@ -37,89 +49,158 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<VaultSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
+  const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     inputRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   useEffect(() => {
     const q = query.trim();
     if (q.length < 2) {
       setHits([]);
+      setSearching(false);
       return;
     }
-    const timer = setTimeout(async () => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
         const res = await api.searchMcp(q);
-        setHits(res.hits.slice(0, 5));
+        if (!cancelled) setHits(res.hits.slice(0, 6));
       } catch {
-        setHits([]);
+        if (!cancelled) setHits([]);
       } finally {
-        setSearching(false);
+        if (!cancelled) setSearching(false);
       }
-    }, 180);
-    return () => clearTimeout(timer);
+    }, 160);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [query]);
 
-  const actions = [
-    {
-      id: "sync",
-      label: "Sync all detected agents",
-      icon: <RefreshCw className="w-3.5 h-3.5" />,
-      run: () => {
-        onAutoDiscoverSyncAll();
-        onClose();
+  const items = useMemo<PaletteItem[]>(() => {
+    const actions: PaletteItem[] = [
+      {
+        id: "sync",
+        group: "command",
+        label: "Sync all detected agents",
+        icon: <RefreshCw className="w-3.5 h-3.5" />,
+        run: () => {
+          onAutoDiscoverSyncAll();
+          onClose();
+        },
       },
-    },
-    ...snapshot.unconnected_detected.map((a) => ({
-      id: `connect-${a.id}`,
-      label: `Connect ${a.display_name}`,
-      icon: <PlugZap className="w-3.5 h-3.5" />,
-      run: () => {
-        onConnectAgent(a.id);
-        onClose();
+      ...snapshot.unconnected_detected.map((a) => ({
+        id: `connect-${a.id}`,
+        group: "command" as const,
+        label: `Connect ${a.display_name}`,
+        icon: <PlugZap className="w-3.5 h-3.5" />,
+        run: () => {
+          onConnectAgent(a.id);
+          onClose();
+        },
+      })),
+      {
+        id: "reindex",
+        group: "command",
+        label: "Refresh local search index",
+        icon: <Search className="w-3.5 h-3.5" />,
+        run: () => {
+          onReindex();
+          onClose();
+        },
       },
-    })),
-    {
-      id: "reindex",
-      label: "Refresh local search index",
-      icon: <Search className="w-3.5 h-3.5" />,
-      run: () => {
-        onReindex();
-        onClose();
-      },
-    },
-    ...(snapshot.config.machine_role === "primary_historian"
-      ? [
-          {
-            id: "snapshot",
-            label: "Save Git snapshot",
-            icon: <GitCommitHorizontal className="w-3.5 h-3.5" />,
-            run: () => {
-              onSnapshotGit();
-              onClose();
+      ...(snapshot.config.machine_role === "primary_historian"
+        ? [
+            {
+              id: "snapshot",
+              group: "command" as const,
+              label: "Save Git snapshot",
+              icon: <GitCommitHorizontal className="w-3.5 h-3.5" />,
+              run: () => {
+                onSnapshotGit();
+                onClose();
+              },
             },
-          },
-        ]
-      : []),
-    { id: "go-home", label: "Go to Home", icon: <Home className="w-3.5 h-3.5" />, run: () => { onNavigate("home"); onClose(); } },
-    { id: "go-agents", label: "Go to Agents", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
-    { id: "go-playbooks", label: "Go to Playbooks", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
-    { id: "go-memory", label: "Go to Memory", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
-    { id: "go-sync", label: "Go to Sync", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
-  ];
+          ]
+        : []),
+      { id: "go-home", group: "command", label: "Go to Home", icon: <Home className="w-3.5 h-3.5" />, run: () => { onNavigate("home"); onClose(); } },
+      { id: "go-agents", group: "command", label: "Go to Agents", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
+      { id: "go-playbooks", group: "command", label: "Go to Playbooks", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
+      { id: "go-memory", group: "command", label: "Go to Memory", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
+      { id: "go-sync", group: "command", label: "Go to Sync", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
+    ];
 
-  const qLower = query.trim().toLowerCase();
-  const filtered = qLower
-    ? actions.filter((a) => a.label.toLowerCase().includes(qLower))
-    : actions;
+    const qLower = query.trim().toLowerCase();
+    const filteredActions = (qLower
+      ? actions.filter((a) => a.label.toLowerCase().includes(qLower))
+      : actions
+    ).slice(0, 7);
+
+    const hitItems: PaletteItem[] = hits.map((h) => ({
+      id: `hit-${h.rel_path}`,
+      group: "memory",
+      label: h.title,
+      subtitle: h.rel_path,
+      icon: <FileText className="w-3.5 h-3.5" />,
+      run: () => {
+        onOpenVaultPath(h.rel_path);
+        onClose();
+      },
+    }));
+
+    return [...filteredActions, ...hitItems];
+  }, [
+    snapshot,
+    query,
+    hits,
+    onAutoDiscoverSyncAll,
+    onConnectAgent,
+    onReindex,
+    onSnapshotGit,
+    onNavigate,
+    onOpenVaultPath,
+    onClose,
+  ]);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [query, hits.length]);
+
+  useEffect(() => {
+    const el = itemRefs.current[selectedIdx];
+    el?.scrollIntoView({ block: "nearest" });
+  }, [selectedIdx]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (items.length === 0) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedIdx((i) => (i + 1) % items.length);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedIdx((i) => (i - 1 + items.length) % items.length);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        items[selectedIdx]?.run();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [items, selectedIdx, onClose]);
+
+  const commandItems = items.filter((i) => i.group === "command");
+  const memoryItems = items.filter((i) => i.group === "memory");
 
   return (
     <div
@@ -151,42 +232,75 @@ export function CommandPalette({
         </div>
 
         <div className="max-h-[55vh] overflow-y-auto p-1.5 space-y-1">
-          {filtered.slice(0, 7).map((act) => (
+          {commandItems.map((act, idx) => (
             <button
               key={act.id}
+              ref={(el) => {
+                itemRefs.current[idx] = el;
+              }}
+              data-selected={selectedIdx === idx}
+              onMouseEnter={() => setSelectedIdx(idx)}
               onClick={act.run}
               className="row-interactive w-full h-9 px-3 rounded-lg flex items-center gap-2.5 text-left text-xs font-medium cursor-pointer"
-              style={{ color: "var(--ink)" }}
+              style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink)" }}
             >
-              <span style={{ color: "var(--ink-3)" }}>{act.icon}</span>
+              <span style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink-3)" }}>{act.icon}</span>
               <span className="truncate">{act.label}</span>
             </button>
           ))}
 
-          {(searching || hits.length > 0) && (
+          {(searching || memoryItems.length > 0) && (
             <div className="pt-1.5 mt-1 border-t" style={{ borderColor: "var(--hairline)" }}>
               <div className="px-3 py-1 text-[11px]" style={{ color: "var(--ink-3)" }}>
                 {searching ? "Searching…" : "Memory matches"}
               </div>
-              {hits.map((h) => (
-                <button
-                  key={h.rel_path}
-                  onClick={() => {
-                    onNavigate("memory");
-                    onClose();
-                  }}
-                  className="row-interactive w-full px-3 py-2 rounded-lg text-left cursor-pointer"
-                >
-                  <div className="text-xs font-medium truncate" style={{ color: "var(--ink)" }}>
-                    {h.title}
-                  </div>
-                  <div className="text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
-                    {h.rel_path}
-                  </div>
-                </button>
-              ))}
+              {memoryItems.map((m, mIdx) => {
+                const flatIdx = commandItems.length + mIdx;
+                const isSel = selectedIdx === flatIdx;
+                return (
+                  <button
+                    key={m.id}
+                    ref={(el) => {
+                      itemRefs.current[flatIdx] = el;
+                    }}
+                    data-selected={isSel}
+                    onMouseEnter={() => setSelectedIdx(flatIdx)}
+                    onClick={m.run}
+                    className="row-interactive w-full px-3 py-2 rounded-lg flex items-start gap-2.5 text-left cursor-pointer"
+                  >
+                    <span className="mt-0.5 shrink-0" style={{ color: isSel ? "var(--accent)" : "var(--ink-3)" }}>
+                      {m.icon}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="text-xs font-medium truncate"
+                        style={{ color: isSel ? "var(--accent)" : "var(--ink)" }}
+                      >
+                        {m.label}
+                      </div>
+                      <div className="text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
+                        {m.subtitle}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
+
+          {!searching && items.length === 0 && (
+            <div className="py-8 text-center text-xs" style={{ color: "var(--ink-3)" }}>
+              No matching commands or memory notes
+            </div>
+          )}
+        </div>
+
+        <div
+          className="px-4 py-2 border-t flex items-center justify-between text-[11px]"
+          style={{ borderColor: "var(--hairline)", color: "var(--ink-3)" }}
+        >
+          <span>↑↓ navigate · ↵ open</span>
+          <span>esc close</span>
         </div>
       </div>
     </div>

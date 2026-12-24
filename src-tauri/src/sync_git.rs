@@ -512,17 +512,29 @@ pub fn set_auto_snapshot(
     }
 
     if enabled {
-        let cli_bin = PathBuf::from(&cfg.repo_path)
-            .join("src-tauri/target/release/memorydeck-cli");
+        let mut cli_candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                cli_candidates.push(dir.join("memorydeck-cli"));
+            }
+        }
+        cli_candidates.push(PathBuf::from(
+            "/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-cli",
+        ));
+        cli_candidates.push(home_dir().join("Applications/MemoryDeck.app/Contents/MacOS/memorydeck-cli"));
+        cli_candidates.push(home_dir().join(".memorydeck/bin/memorydeck-cli"));
+        cli_candidates.push(PathBuf::from(&cfg.repo_path).join("src-tauri/target/release/memorydeck-cli"));
+
+        let cli_bin = cli_candidates.into_iter().find(|p| p.is_file());
+        let escaped_vault = cfg.vault_path.replace('\'', "'\\''");
         let fallback_sh = format!(
-            "cd '{}' && /usr/bin/git add -A && (/usr/bin/git diff --cached --quiet || /usr/bin/git commit -m \"memory(historian): scheduled snapshot $(date '+%Y-%m-%d %H:%M')\")",
-            cfg.vault_path
+            "cd '{escaped_vault}' && /usr/bin/git add -A && (/usr/bin/git diff --cached --quiet || /usr/bin/git commit -m \"memory(historian): scheduled snapshot $(date '+%Y-%m-%d %H:%M')\")"
         );
 
-        let program_args_xml = if cli_bin.is_file() {
+        let program_args_xml = if let Some(bin) = cli_bin {
             format!(
                 "    <string>{}</string>\n    <string>snapshot</string>\n    <string>--agent</string>\n    <string>historian</string>",
-                cli_bin.display()
+                bin.display()
             )
         } else {
             format!(

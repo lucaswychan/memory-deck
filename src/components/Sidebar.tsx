@@ -20,6 +20,12 @@ interface SidebarProps {
   onOpenPalette: () => void;
   dark: boolean;
   onToggleTheme: () => void;
+  playbooksDirty?: boolean;
+}
+
+function formatShortPath(p?: string): string {
+  if (!p) return "~/agent_vault";
+  return p.replace(/^\/Users\/[^/]+/, "~");
 }
 
 export function Sidebar({
@@ -29,13 +35,21 @@ export function Sidebar({
   onOpenPalette,
   dark,
   onToggleTheme,
+  playbooksDirty = false,
 }: SidebarProps) {
   const newDetected = snapshot?.unconnected_detected.length ?? 0;
   const enabledCount = snapshot?.agents.filter((a) => a.enabled).length ?? 0;
   const conflicts = snapshot?.conflicts.length ?? 0;
   const dirtyGit = snapshot?.git.dirty_files.length ?? 0;
 
-  const navItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: string; alert?: boolean }[] = [
+  const navItems: {
+    id: NavTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: string;
+    alert?: boolean;
+    dot?: boolean;
+  }[] = [
     {
       id: "home",
       label: "Home",
@@ -53,6 +67,7 @@ export function Sidebar({
       label: "Playbooks",
       icon: <BookOpen className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.skills.length) : undefined,
+      dot: playbooksDirty,
     },
     {
       id: "memory",
@@ -69,13 +84,15 @@ export function Sidebar({
     },
   ];
 
+  const vaultDisplay = formatShortPath(snapshot?.config.vault_path);
+
   return (
     <aside
       className="w-[216px] shrink-0 h-screen flex flex-col border-r"
       style={{ backgroundColor: "var(--sidebar)", borderColor: "var(--hairline)" }}
     >
       {/* Traffic lights drag & double-click zoom clearance */}
-      <div data-tauri-drag-region className="h-10 macos-drag shrink-0" />
+      <div data-tauri-drag-region className="h-10 shrink-0" />
 
       <div className="px-3.5 pb-3">
         <div className="px-1.5 flex items-baseline justify-between">
@@ -119,6 +136,13 @@ export function Sidebar({
               <span className="flex items-center gap-2.5 truncate">
                 {item.icon}
                 <span className="truncate">{item.label}</span>
+                {item.dot && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: "var(--accent)" }}
+                    title="Unsaved changes"
+                  />
+                )}
               </span>
               {item.badge !== undefined && (
                 <span
@@ -145,8 +169,12 @@ export function Sidebar({
         className="px-3.5 py-3 border-t flex items-center justify-between"
         style={{ borderColor: "var(--hairline)" }}
       >
-        <span className="text-[11px] font-mono truncate max-w-[140px]" style={{ color: "var(--ink-3)" }}>
-          ~/agent_vault
+        <span
+          className="text-[11px] font-mono truncate max-w-[140px]"
+          style={{ color: "var(--ink-3)" }}
+          title={snapshot?.config.vault_path ?? "~/agent_vault"}
+        >
+          {vaultDisplay}
         </span>
         <button
           onClick={onToggleTheme}

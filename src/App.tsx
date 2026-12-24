@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { DashboardSnapshot, McpHealthReport, SyncReport } from "./types";
+import type { DashboardSnapshot, SyncReport } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { TrayPopover } from "./components/TrayPopover";
 import { OverviewView } from "./components/OverviewView";
@@ -10,6 +10,16 @@ import { SkillsRulesView } from "./components/SkillsRulesView";
 import { SyncGitView } from "./components/SyncGitView";
 import { OnboardingView } from "./components/OnboardingView";
 import { CommandPalette } from "./components/CommandPalette";
+
+function isPlaybookPath(relPath: string): boolean {
+  return (
+    relPath === "AGENTS.md" ||
+    relPath === "MEMORY.md" ||
+    relPath === "USER.md" ||
+    relPath.startsWith("registry/") ||
+    relPath.startsWith("03_skills/")
+  );
+}
 
 export default function App() {
   const isTray =
@@ -30,23 +40,39 @@ function DashboardApp() {
     return localStorage.getItem("memorydeck-theme") === "dark";
   });
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
-  const [mcpHealth, setMcpHealth] = useState<McpHealthReport | null>(null);
   const [lastSyncReport, setLastSyncReport] = useState<SyncReport | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
 
+  const [requestedMemoryPath, setRequestedMemoryPath] = useState<string | null>(null);
+  const [requestedPlaybookPath, setRequestedPlaybookPath] = useState<string | null>(null);
+  const [playbooksDirty, setPlaybooksDirty] = useState(false);
+  const [pendingNav, setPendingNav] = useState<{ tab: NavTab; path?: string } | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("memorydeck-theme", dark ? "dark" : "light");
   }, [dark]);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   const notify = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 4500);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4200);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -58,6 +84,43 @@ function DashboardApp() {
       setLoadErr(String(e));
     }
   }, []);
+
+  const commitNavigation = useCallback((targetTab: NavTab, path?: string) => {
+    setPlaybooksDirty(false);
+    setPendingNav(null);
+    if (path) {
+      if (targetTab === "playbooks") {
+        setRequestedPlaybookPath(path);
+      } else if (targetTab === "memory") {
+        setRequestedMemoryPath(path);
+      }
+    }
+    setTab(targetTab);
+  }, []);
+
+  const handleSelectTab = useCallback(
+    (nextTab: NavTab) => {
+      if (nextTab === tab) return;
+      if (tab === "playbooks" && playbooksDirty) {
+        setPendingNav({ tab: nextTab });
+        return;
+      }
+      commitNavigation(nextTab);
+    },
+    [tab, playbooksDirty, commitNavigation]
+  );
+
+  const handleOpenVaultPath = useCallback(
+    (relPath: string) => {
+      const dest: NavTab = isPlaybookPath(relPath) ? "playbooks" : "memory";
+      if (tab === "playbooks" && playbooksDirty && dest !== "playbooks") {
+        setPendingNav({ tab: dest, path: relPath });
+        return;
+      }
+      commitNavigation(dest, relPath);
+    },
+    [tab, playbooksDirty, commitNavigation]
+  );
 
   const handleSyncAll = useCallback(
     async (agentId?: string) => {
@@ -144,7 +207,6 @@ function DashboardApp() {
 
   useEffect(() => {
     refresh();
-    api.checkMcpHealth().then(setMcpHealth).catch(() => {});
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -181,23 +243,54 @@ function DashboardApp() {
     >
       <Sidebar
         active={tab}
-        onSelect={setTab}
+        onSelect={handleSelectTab}
         snapshot={snapshot}
         onOpenPalette={() => setShowPalette(true)}
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
+        playbooksDirty={playbooksDirty}
       />
 
       <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden relative">
-        {/* Native macOS titlebar drag & double-click zoom region */}
+        {/* Native macOS titlebar drag & double-click zoom region (Tauri v2 native handler) */}
         <div
           data-tauri-drag-region
-          className="h-7 w-full macos-drag absolute top-0 left-0 z-10 pointer-events-auto"
+          className="h-7 w-full absolute top-0 left-0 z-10 pointer-events-auto"
         />
 
+        {/* Inline Unsaved Changes Guard when switching tabs away from Playbooks */}
+        {pendingNav && (
+          <div
+            className="px-10 pt-8 pb-3 border-b flex items-center justify-between gap-3 text-xs shrink-0 z-20"
+            style={{ backgroundColor: "var(--warn-soft)", borderColor: "var(--hairline)" }}
+          >
+            <span className="font-medium" style={{ color: "var(--warn)" }}>
+              You have unsaved edits in Playbooks. Discard changes and leave?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setPendingNav(null)}
+                className="h-7 px-2.5 rounded-md btn-subtle cursor-pointer font-medium"
+              >
+                Keep editing
+              </button>
+              <button
+                onClick={() => commitNavigation(pendingNav.tab, pendingNav.path)}
+                className="h-7 px-2.5 rounded-md cursor-pointer font-medium text-white"
+                style={{ backgroundColor: "var(--err)" }}
+              >
+                Discard &amp; switch
+              </button>
+            </div>
+          </div>
+        )}
+
         {loadErr ? (
-          <div className="p-10 text-xs" style={{ color: "var(--err)" }}>
-            Could not load MemoryDeck: {loadErr}
+          <div className="p-10 pt-12 space-y-3 text-xs" style={{ color: "var(--err)" }}>
+            <div>Could not load MemoryDeck: {loadErr}</div>
+            <button onClick={refresh} className="h-8 px-3 rounded-lg btn-subtle cursor-pointer">
+              Retry
+            </button>
           </div>
         ) : !snapshot ? (
           <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--ink-3)" }}>
@@ -218,6 +311,10 @@ function DashboardApp() {
             {tab === "playbooks" && (
               <SkillsRulesView
                 snapshot={snapshot}
+                requestedFile={requestedPlaybookPath}
+                onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
+                onDirtyChange={setPlaybooksDirty}
+                onOpenVaultPath={handleOpenVaultPath}
                 onRefresh={refresh}
                 onNotify={notify}
               />
@@ -225,6 +322,9 @@ function DashboardApp() {
             {tab === "memory" && (
               <KnowledgeGraphView
                 snapshot={snapshot}
+                requestedPath={requestedMemoryPath}
+                onConsumeRequestedPath={() => setRequestedMemoryPath(null)}
+                onOpenVaultPath={handleOpenVaultPath}
                 onRefresh={refresh}
                 onNotify={notify}
               />
@@ -235,8 +335,8 @@ function DashboardApp() {
             {tab === "home" && (
               <OverviewView
                 snapshot={snapshot}
-                mcpHealth={mcpHealth}
                 onRefresh={refresh}
+                onOpenVaultPath={handleOpenVaultPath}
                 onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
                 onConnectAgent={handleConnectAgent}
                 onReindex={handleReindex}
@@ -247,6 +347,7 @@ function DashboardApp() {
             {tab === "sync" && (
               <SyncGitView
                 snapshot={snapshot}
+                onOpenVaultPath={handleOpenVaultPath}
                 onRefresh={refresh}
                 onNotify={notify}
               />
@@ -274,7 +375,8 @@ function DashboardApp() {
         <CommandPalette
           snapshot={snapshot}
           onClose={() => setShowPalette(false)}
-          onNavigate={setTab}
+          onNavigate={handleSelectTab}
+          onOpenVaultPath={handleOpenVaultPath}
           onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
           onConnectAgent={handleConnectAgent}
           onSnapshotGit={handleSnapshotGit}

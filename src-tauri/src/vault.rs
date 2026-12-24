@@ -743,11 +743,11 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
         "# Global Agent Operating Contract\n\n\
          Canonical rules synced across all AI coding agents via **MemoryDeck** (`~/agent_vault`).\n\n\
          ## 1. Shared Memory Protocol\n\
-         - **Search first:** Query `memorydeck-memory` MCP (`vault_search`) before scanning raw files.\n\
+         - **Search first:** Query `memorydeck-memory` MCP (`vault_find`) before scanning raw files; read excerpts via `vault_read(path, section|lines)`.\n\
          - **Read root context:** `MEMORY.md`, `USER.md`, `04_progress/active_context.md`.\n\
-         - **Atomic task claims:** Claim parallel tasks via `vault_claim_task` (`04_progress/claims/<task_id>.md`) and release when finished.\n\
-         - **Scoped journals:** Log work via `vault_write_journal` (`05_journals/<hostname>/<agent_id>/YYYY_MM_DD_<topic>.md`).\n\
-         - **Promote verified knowledge:** Save durable decisions, facts, and lessons via `vault_write_memory` into `02_memory/`.\n\
+         - **Atomic task claims:** Claim parallel tasks via `vault_claim(op=\"lock\")` (`04_progress/claims/<task_id>.md`) and release when finished.\n\
+         - **Scoped journals:** Log work via `vault_write(kind=\"journal\")` (`05_journals/<hostname>/<agent_id>/YYYY_MM_DD_<topic>.md`).\n\
+         - **Promote verified knowledge:** Save durable decisions, facts, and lessons via `vault_write` (`supersedes` replaces old ADRs) into `02_memory/`.\n\
          - **Respect compact budgets:** Keep `## Hermes Compact Summary` within `MEMORY.md <= 2,200` chars and `USER.md <= 1,375` chars.\n\n\
          ## 2. Engineering Discipline\n\
          - State assumptions explicitly and prefer the simplest surgical change that solves the problem.\n\
@@ -760,7 +760,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
          > Canonical root memory shared across all coding agents. Keep `## Hermes Compact Summary` under 2,200 characters.\n\n\
          ## Hermes Compact Summary\n\n\
          Shared Memory Bank (MemoryDeck): Canonical rules, skills, memory, and claims live in `~/agent_vault`.\n\
-         Query `memorydeck-memory` MCP (`vault_search`) first. Store durable notes in `02_memory/` and scoped logs in `05_journals/<hostname>/<agent>/`.\n\n\
+         Query `memorydeck-memory` MCP (`vault_find`) first. Store durable notes in `02_memory/` and scoped logs in `05_journals/<hostname>/<agent>/`.\n\n\
          ## Deeper Vault Pointers\n\n\
          - [[01_context/system_patterns]]\n\
          - [[02_memory/decisions/ADR-001-unified-memory-vault]]\n\
@@ -773,7 +773,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
          > Canonical profile synced across all agents. Keep `## Hermes Compact Summary` under 1,375 characters.\n\n\
          ## Hermes Compact Summary\n\n\
          Preferences: Local-first, privacy-preserving tools and crisp, verifiable engineering output.\n\
-         Update this file in MemoryDeck -> Skills & Rules Matrix with your name, timezone, stack, and active projects.\n",
+         Update this file in MemoryDeck -> Playbooks with your name, timezone, stack, and active projects.\n",
     )?;
 
     write_if_missing(
@@ -798,7 +798,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
 
     write_if_missing(
         "03_skills/vault-hygiene/SKILL.md",
-        "---\nname: vault-hygiene\ndescription: Maintain the shared MemoryDeck vault cleanly: query vault_search first, claim tasks atomically, write hostname/agent-scoped session journals, and promote verified facts without exceeding Hermes character limits.\n---\n\n# Vault Hygiene Playbook\n\n1. Query `vault_search` before scanning raw files.\n2. Claim parallel tasks via `vault_claim_task` (`04_progress/claims/<task_id>.md`).\n3. Log work via `vault_write_journal` (`05_journals/<hostname>/<agent_id>/`).\n4. Promote verified facts/decisions via `vault_write_memory` (`02_memory/`).\n5. Keep `MEMORY.md` compact block <= 2,200 chars and `USER.md` <= 1,375 chars.\n",
+        "---\nname: vault-hygiene\ndescription: Maintain ~/agent_vault cleanly with minimal tokens: query vault_find first, read bounded excerpts via vault_read, lock parallel tasks with vault_claim, log scoped journals, and promote verified notes via vault_write.\n---\n\n# Vault Hygiene Playbook\n\n1. Query `vault_find(q=\"...\", k=5)` before scanning raw files; read excerpts via `vault_read(path, section|lines)`.\n2. Claim parallel tasks via `vault_claim(op=\"lock\")` (`04_progress/claims/<task_id>.md`).\n3. Log work via `vault_write(kind=\"journal\")` (`05_journals/<hostname>/<agent_id>/`).\n4. Promote verified facts/decisions via `vault_write` (`02_memory/`).\n5. Keep `MEMORY.md` compact block <= 2,200 chars and `USER.md` <= 1,375 chars.\n",
     )?;
 
     write_if_missing(

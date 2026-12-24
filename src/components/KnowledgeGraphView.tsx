@@ -1,88 +1,34 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, GraphNode } from "../types";
+import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
 
 interface KnowledgeGraphViewProps {
   snapshot: DashboardSnapshot;
+  requestedPath?: string | null;
+  onConsumeRequestedPath?: () => void;
+  onOpenVaultPath?: (relPath: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
-/** Strip YAML frontmatter for clean editorial reading while returning structured metadata. */
-function splitFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
-  const norm = raw.replace(/\r\n/g, "\n");
-  if (!norm.startsWith("---\n")) return { meta: {}, body: norm };
-  const end = norm.indexOf("\n---", 4);
-  if (end === -1) return { meta: {}, body: norm };
-  const fmBlock = norm.slice(4, end);
-  const body = norm.slice(end + 4).replace(/^\n+/, "");
-  const meta: Record<string, string> = {};
-  for (const line of fmBlock.split("\n")) {
-    const idx = line.indexOf(":");
-    if (idx > 0 && !line.startsWith(" ")) {
-      const k = line.slice(0, idx).trim();
-      const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
-      if (v) meta[k] = v;
-    }
-  }
-  return { meta, body };
-}
-
-/** Lightweight, readable editorial Markdown renderer for memory notes (no raw YAML clutter). */
-function EditorialNoteBody({ body }: { body: string }) {
-  const lines = body.split("\n");
-  return (
-    <div className="space-y-3 text-[13.5px] leading-[1.65] max-w-[68ch]" style={{ color: "var(--ink)" }}>
-      {lines.map((line, i) => {
-        const t = line.trim();
-        if (!t) return <div key={i} className="h-1" />;
-        if (t.startsWith("# ")) {
-          return (
-            <h2 key={i} className="text-[19px] font-semibold pt-1" style={{ color: "var(--ink)" }}>
-              {t.slice(2)}
-            </h2>
-          );
-        }
-        if (t.startsWith("## ")) {
-          return (
-            <h3 key={i} className="text-[14.5px] font-semibold pt-3" style={{ color: "var(--ink)" }}>
-              {t.slice(3)}
-            </h3>
-          );
-        }
-        if (t.startsWith("- ") || /^\d+\.\s/.test(t)) {
-          return (
-            <p key={i} className="pl-4 relative" style={{ color: "var(--ink-2)" }}>
-              <span className="absolute left-0" style={{ color: "var(--ink-3)" }}>
-                {t.startsWith("- ") ? "•" : t.match(/^\d+\./)?.[0]}
-              </span>
-              {t.replace(/^(-\s|\d+\.\s)/, "")}
-            </p>
-          );
-        }
-        return (
-          <p key={i} style={{ color: "var(--ink-2)" }}>
-            {t}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
-
 export function KnowledgeGraphView({
   snapshot,
+  requestedPath,
+  onConsumeRequestedPath,
+  onOpenVaultPath,
   onRefresh,
   onNotify,
 }: KnowledgeGraphViewProps) {
   const [viewMode, setViewMode] = useState<"notes" | "graph">("notes");
   const [filterType, setFilterType] = useState<"all" | "decision" | "fact" | "lesson">("all");
   const [selectedPath, setSelectedPath] = useState<string>(
-    snapshot.memory_notes[0]?.rel_path ?? snapshot.knowledge_graph.nodes[0]?.rel_path ?? ""
+    requestedPath ?? snapshot.memory_notes[0]?.rel_path ?? snapshot.knowledge_graph.nodes[0]?.rel_path ?? ""
   );
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [rawContent, setRawContent] = useState<string>("");
+  const [loadingNote, setLoadingNote] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
 
   const [noteType, setNoteType] = useState<"decision" | "fact" | "lesson">("decision");
@@ -92,20 +38,52 @@ export function KnowledgeGraphView({
   const [tags, setTags] = useState("architecture");
   const [supersedesId, setSupersedesId] = useState("");
   const [creating, setCreating] = useState(false);
+  const reqIdRef = useRef(0);
 
-  const loadPath = async (relPath: string) => {
+  const knownPaths = useMemo(
+    () => snapshot.knowledge_graph.nodes.map((n) => n.rel_path),
+    [snapshot.knowledge_graph.nodes]
+  );
+
+  const loadPath = useCallback(async (relPath: string) => {
+    if (!relPath) return;
+    const id = ++reqIdRef.current;
     setSelectedPath(relPath);
+    setLoadingNote(true);
     try {
       const txt = await api.readVaultFile(relPath);
-      setRawContent(txt);
+      if (reqIdRef.current === id) setRawContent(txt);
     } catch (e) {
-      setRawContent(`Could not read ${relPath}: ${String(e)}`);
+      if (reqIdRef.current === id) setRawContent(`Could not read ${relPath}: ${String(e)}`);
+    } finally {
+      if (reqIdRef.current === id) setLoadingNote(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (selectedPath) loadPath(selectedPath);
   }, []);
+
+  // Respond when CommandPalette, Home, or Sync navigates to a specific note
+  useEffect(() => {
+    if (requestedPath) {
+      loadPath(requestedPath);
+      onConsumeRequestedPath?.();
+    }
+  }, [requestedPath, loadPath, onConsumeRequestedPath]);
+
+  // Escape closes New Memory Note modal
+  useEffect(() => {
+    if (!showCreate) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShowCreate(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showCreate]);
 
   const filteredNotes = useMemo(() => {
     return snapshot.memory_notes.filter((n) =>
@@ -113,7 +91,12 @@ export function KnowledgeGraphView({
     );
   }, [snapshot.memory_notes, filterType]);
 
-  // Gentle force-relaxed monochrome constellation layout (zero rainbow hairball)
+  const activeNotesForSupersede = useMemo(
+    () => snapshot.memory_notes.filter((n) => n.status === "active"),
+    [snapshot.memory_notes]
+  );
+
+  // Gentle force-relaxed monochrome constellation layout with post-attraction boundary clamp
   const nodes = snapshot.knowledge_graph.nodes;
   const edges = snapshot.knowledge_graph.edges;
 
@@ -123,17 +106,18 @@ export function KnowledgeGraphView({
     const h = 460;
     const cx = w / 2;
     const cy = h / 2;
+    const clampX = (x: number) => Math.max(88, Math.min(w - 88, x));
+    const clampY = (y: number) => Math.max(46, Math.min(h - 48, y));
 
     nodes.forEach((n, idx) => {
       const goldenAngle = idx * 2.3999632;
       const radius = n.category === "root" ? 45 + idx * 14 : 95 + Math.sqrt(idx + 1) * 44;
       pos.set(n.id, {
-        x: Math.max(60, Math.min(w - 60, cx + Math.cos(goldenAngle) * radius * 1.25)),
-        y: Math.max(45, Math.min(h - 45, cy + Math.sin(goldenAngle) * radius * 0.82)),
+        x: clampX(cx + Math.cos(goldenAngle) * radius * 1.2),
+        y: clampY(cy + Math.sin(goldenAngle) * radius * 0.8),
       });
     });
 
-    // 25 lightweight relaxation steps to gently separate nodes & pull connected pairs closer
     for (let iter = 0; iter < 25; iter++) {
       for (let i = 0; i < nodes.length; i++) {
         for (let j = i + 1; j < nodes.length; j++) {
@@ -142,14 +126,14 @@ export function KnowledgeGraphView({
           const dx = b.x - a.x;
           const dy = b.y - a.y;
           const dist = Math.hypot(dx, dy) || 1;
-          if (dist < 78) {
-            const push = (78 - dist) * 0.14;
+          if (dist < 80) {
+            const push = (80 - dist) * 0.14;
             const ux = dx / dist;
             const uy = dy / dist;
-            a.x = Math.max(55, Math.min(w - 55, a.x - ux * push));
-            a.y = Math.max(42, Math.min(h - 42, a.y - uy * push));
-            b.x = Math.max(55, Math.min(w - 55, b.x + ux * push));
-            b.y = Math.max(42, Math.min(h - 42, b.y + uy * push));
+            a.x = clampX(a.x - ux * push);
+            a.y = clampY(a.y - uy * push);
+            b.x = clampX(b.x + ux * push);
+            b.y = clampY(b.y + uy * push);
           }
         }
       }
@@ -162,10 +146,10 @@ export function KnowledgeGraphView({
         const dist = Math.hypot(dx, dy) || 1;
         if (dist > 130) {
           const pull = (dist - 130) * 0.04;
-          a.x += (dx / dist) * pull;
-          a.y += (dy / dist) * pull;
-          b.x -= (dx / dist) * pull;
-          b.y -= (dy / dist) * pull;
+          a.x = clampX(a.x + (dx / dist) * pull);
+          a.y = clampY(a.y + (dy / dist) * pull);
+          b.x = clampX(b.x - (dx / dist) * pull);
+          b.y = clampY(b.y - (dy / dist) * pull);
         }
       }
     }
@@ -184,11 +168,34 @@ export function KnowledgeGraphView({
     return s;
   }, [edges, activeFocusId]);
 
-  const connectedEdges = edges.filter(
-    (e) => e.source === selectedPath || e.target === selectedPath
+  const connectedEdges = useMemo(
+    () => edges.filter((e) => e.source === selectedPath || e.target === selectedPath),
+    [edges, selectedPath]
   );
 
-  const { meta, body: cleanBody } = useMemo(() => splitFrontmatter(rawContent), [rawContent]);
+  const { meta, tags: noteTags, body: cleanBody } = useMemo(
+    () => splitFrontmatter(rawContent),
+    [rawContent]
+  );
+
+  const handleOpenWikilink = useCallback(
+    (target: string) => {
+      const resolved = resolveWikilinkPath(target, knownPaths);
+      if (resolved) {
+        if (
+          onOpenVaultPath &&
+          (resolved === "AGENTS.md" || resolved.startsWith("03_skills/"))
+        ) {
+          onOpenVaultPath(resolved);
+        } else {
+          loadPath(resolved);
+        }
+      } else {
+        onNotify(`Linked note not found: ${target}`);
+      }
+    },
+    [knownPaths, loadPath, onNotify, onOpenVaultPath]
+  );
 
   const handleCreateMemory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,11 +235,88 @@ export function KnowledgeGraphView({
     color: "var(--ink)",
   };
 
+  const isNonMemorySelected =
+    Boolean(selectedPath) && !snapshot.memory_notes.some((n) => n.rel_path === selectedPath);
+
+  const renderNoteMetaAndLinks = () => (
+    <>
+      {meta.status === "superseded" && meta.superseded_by && (
+        <div
+          className="px-3.5 py-2 rounded-lg text-xs"
+          style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
+        >
+          Superseded by{" "}
+          <button
+            type="button"
+            onClick={() => handleOpenWikilink(meta.superseded_by)}
+            className="font-mono font-medium underline cursor-pointer"
+          >
+            {meta.superseded_by}
+          </button>
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <div className="text-[11.5px] font-mono select-text break-all" style={{ color: "var(--ink-3)" }}>
+          {selectedPath}
+          {meta.updated_by ? ` · recorded by ${meta.updated_by}` : ""}
+          {meta.updated_at ? ` · ${meta.updated_at.slice(0, 10)}` : ""}
+        </div>
+
+        {noteTags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {noteTags.map((t) => (
+              <span
+                key={t}
+                className="px-2 py-0.5 rounded-full text-[11px] font-mono"
+                style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+              >
+                #{t}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {loadingNote ? (
+        <div className="text-xs" style={{ color: "var(--ink-3)" }}>
+          Loading note…
+        </div>
+      ) : (
+        <MarkdownView content={cleanBody} onOpenWikilink={handleOpenWikilink} />
+      )}
+
+      {connectedEdges.length > 0 && (
+        <div className="pt-6 border-t space-y-2" style={{ borderColor: "var(--hairline)" }}>
+          <div className="text-xs font-medium" style={{ color: "var(--ink-3)" }}>
+            Linked notes
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {connectedEdges.map((e, i) => {
+              const otherId = e.source === selectedPath ? e.target : e.source;
+              const otherNode = nodes.find((n) => n.id === otherId);
+              return (
+                <button
+                  key={`${otherId}-${i}`}
+                  onClick={() => loadPath(otherId)}
+                  className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
+                  style={{ color: "var(--accent)" }}
+                >
+                  {otherNode?.label ?? otherId.split("/").pop()}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Top Bar */}
+      {/* Top Bar (pt-8 clears the 28px macOS drag region cleanly) */}
       <div
-        className="px-10 pt-7 pb-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0"
+        className="px-10 pt-8 pb-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0"
         style={{ borderColor: "var(--hairline)" }}
       >
         <h1 className="text-[20px] font-semibold" style={{ color: "var(--ink)" }}>
@@ -298,71 +382,64 @@ export function KnowledgeGraphView({
             </div>
 
             <div className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5">
-              {filteredNotes.map((n) => {
-                const sel = selectedPath === n.rel_path;
-                return (
+              {isNonMemorySelected && (
+                <div className="mb-1 pb-1.5 border-b" style={{ borderColor: "var(--hairline)" }}>
+                  <div className="px-3 py-1 text-[10.5px]" style={{ color: "var(--ink-3)" }}>
+                    Opened vault note
+                  </div>
                   <button
-                    key={n.rel_path}
-                    onClick={() => loadPath(n.rel_path)}
-                    data-selected={sel}
-                    className="row-interactive w-full text-left px-3 py-2.5 rounded-lg cursor-pointer"
+                    data-selected={true}
+                    className="row-interactive w-full text-left px-3 py-2 rounded-lg cursor-pointer"
                   >
-                    <div
-                      className={`text-[13px] font-medium truncate ${n.status === "superseded" ? "line-through opacity-60" : ""}`}
-                      style={{ color: sel ? "var(--accent)" : "var(--ink)" }}
-                    >
-                      {n.title}
+                    <div className="text-[12.5px] font-medium truncate" style={{ color: "var(--accent)" }}>
+                      {selectedPath.split("/").pop()}
                     </div>
-                    <div className="mt-0.5 text-[11px] flex justify-between" style={{ color: "var(--ink-3)" }}>
-                      <span className="capitalize">{n.note_type}</span>
-                      <span className="tabular">{n.updated_at ? n.updated_at.slice(0, 10) : ""}</span>
+                    <div className="text-[10.5px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
+                      {selectedPath}
                     </div>
                   </button>
-                );
-              })}
+                </div>
+              )}
+
+              {filteredNotes.length === 0 ? (
+                <div className="px-3 py-8 text-center text-xs" style={{ color: "var(--ink-3)" }}>
+                  No {filterType === "all" ? "memory" : filterType} notes yet.
+                </div>
+              ) : (
+                filteredNotes.map((n) => {
+                  const sel = selectedPath === n.rel_path;
+                  return (
+                    <button
+                      key={n.rel_path}
+                      onClick={() => loadPath(n.rel_path)}
+                      data-selected={sel}
+                      className="row-interactive w-full text-left px-3 py-2.5 rounded-lg cursor-pointer"
+                    >
+                      <div
+                        className={`text-[13px] font-medium truncate ${n.status === "superseded" ? "line-through opacity-60" : ""}`}
+                        style={{ color: sel ? "var(--accent)" : "var(--ink)" }}
+                      >
+                        {n.title}
+                      </div>
+                      <div className="mt-0.5 text-[11px] flex justify-between" style={{ color: "var(--ink-3)" }}>
+                        <span className="capitalize">{n.note_type}</span>
+                        <span className="tabular">{n.updated_at ? n.updated_at.slice(0, 10) : ""}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </aside>
 
           {/* Editorial Reader Pane */}
           <div className="flex-1 overflow-y-auto px-12 py-9" style={{ backgroundColor: "var(--surface)" }}>
             <div className="max-w-[68ch] space-y-5">
-              {meta.status === "superseded" && meta.superseded_by && (
-                <div
-                  className="px-3.5 py-2 rounded-lg text-xs"
-                  style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
-                >
-                  Superseded by <span className="font-mono font-medium">{meta.superseded_by}</span>
-                </div>
-              )}
-
-              <div className="text-[11.5px] font-mono" style={{ color: "var(--ink-3)" }}>
-                {selectedPath}
-                {meta.updated_by ? ` — recorded by ${meta.updated_by}` : ""}
-              </div>
-
-              <EditorialNoteBody body={cleanBody} />
-
-              {connectedEdges.length > 0 && (
-                <div className="pt-6 border-t space-y-2" style={{ borderColor: "var(--hairline)" }}>
-                  <div className="text-xs font-medium" style={{ color: "var(--ink-3)" }}>
-                    Linked notes
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {connectedEdges.map((e, i) => {
-                      const otherId = e.source === selectedPath ? e.target : e.source;
-                      const otherNode = nodes.find((n) => n.id === otherId);
-                      return (
-                        <button
-                          key={i}
-                          onClick={() => loadPath(otherId)}
-                          className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
-                          style={{ color: "var(--accent)" }}
-                        >
-                          {otherNode?.label ?? otherId.split("/").pop()}
-                        </button>
-                      );
-                    })}
-                  </div>
+              {selectedPath ? (
+                renderNoteMetaAndLinks()
+              ) : (
+                <div className="text-xs" style={{ color: "var(--ink-3)" }}>
+                  Select a memory note or click &ldquo;New note&rdquo; to create one.
                 </div>
               )}
             </div>
@@ -444,13 +521,16 @@ export function KnowledgeGraphView({
           </div>
 
           <aside
-            className="w-[340px] shrink-0 border-l overflow-y-auto px-6 py-7 space-y-4"
+            className="w-[360px] shrink-0 border-l overflow-y-auto px-6 py-7 space-y-4"
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
           >
-            <div className="text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
-              {selectedPath}
-            </div>
-            <EditorialNoteBody body={cleanBody} />
+            {selectedPath ? (
+              renderNoteMetaAndLinks()
+            ) : (
+              <div className="text-xs" style={{ color: "var(--ink-3)" }}>
+                Click a node to inspect it.
+              </div>
+            )}
           </aside>
         </div>
       )}
@@ -484,7 +564,7 @@ export function KnowledgeGraphView({
                 </div>
                 <div className="col-span-2">
                   <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Slug</label>
-                  <input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="adr-002-hybrid-search" className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
+                  <input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="002-hybrid-search" className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
                 </div>
               </div>
               <div>
@@ -498,11 +578,18 @@ export function KnowledgeGraphView({
                 </div>
                 <div>
                   <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Supersedes (optional)</label>
-                  <input value={supersedesId} onChange={(e) => setSupersedesId(e.target.value)} placeholder="ADR-001" className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
+                  <select value={supersedesId} onChange={(e) => setSupersedesId(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
+                    <option value="">None</option>
+                    {activeNotesForSupersede.map((n) => (
+                      <option key={n.rel_path} value={n.id || n.rel_path}>
+                        {n.id ? `${n.id} — ${n.title}` : n.title}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
               <div>
-                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Body</label>
+                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Body (Markdown supported)</label>
                 <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={5} className="w-full p-2.5 rounded-md border font-mono" style={inputStyle} />
               </div>
               <div className="pt-2 border-t flex justify-end gap-2" style={{ borderColor: "var(--hairline)" }}>

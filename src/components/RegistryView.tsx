@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ArchiveRestore, ChevronDown, ChevronRight, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { AgentAdapter, DashboardSnapshot, SyncReport } from "../types";
@@ -12,6 +12,18 @@ interface RegistryViewProps {
   onSyncAll: (agentId?: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
+}
+
+function formatBackupTime(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 export function RegistryView({
@@ -29,6 +41,8 @@ export function RegistryView({
   const [showBackups, setShowBackups] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const builtInIds = new Set([
     "codex",
@@ -45,56 +59,82 @@ export function RegistryView({
     "vscode-copilot",
   ]);
 
-  const selectedAdapter = snapshot.manifest.agents.find((a) => a.id === selectedId) ?? null;
-  const selectedCard = snapshot.agents.find((a) => a.id === selectedId) ?? null;
+  useEffect(() => {
+    if (!showBackups) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShowBackups(false);
+        setConfirmRestoreId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showBackups]);
 
-  const handleToggle = async (agentId: string, enabled: boolean) => {
+  useEffect(() => {
+    setConfirmDeleteId(null);
+  }, [selectedId]);
+
+  const handleToggle = async (agentId: string, nextEnabled: boolean) => {
     try {
-      await api.toggleAgent(agentId, enabled);
-      if (enabled) {
+      await api.toggleAgent(agentId, nextEnabled);
+      if (nextEnabled) {
         await api.syncAll(agentId);
       }
       await onRefresh();
-      onNotify(enabled ? `Connected ${agentId}` : `Disconnected ${agentId}`);
+      onNotify(nextEnabled ? `Connected ${agentId}` : `Paused ${agentId}`);
     } catch (e) {
       onNotify(`Could not update ${agentId}: ${String(e)}`);
     }
   };
 
-  const handleDelete = async (agentId: string) => {
-    try {
-      await api.deleteAgent(agentId);
-      setSelectedId(null);
-      await onRefresh();
-      onNotify(`Removed ${agentId}`);
-    } catch (e) {
-      onNotify(`Could not remove ${agentId}: ${String(e)}`);
-    }
-  };
-
-  const handleAddAgent = async (adapter: AgentAdapter) => {
-    await api.upsertAgent(adapter);
-    await onRefresh();
-    setSelectedId(adapter.id);
-    onNotify(`Added ${adapter.display_name}`);
-  };
-
   const handleEngineSwitch = async (engine: string) => {
     try {
       await api.setMcpEngine(engine);
+      await api.syncAll(null);
       await onRefresh();
-      onNotify(`Switched MCP engine to ${engine}. Click Sync to apply.`);
+      onNotify(`Switched local search engine to ${engine}`);
     } catch (e) {
       onNotify(`Engine switch failed: ${String(e)}`);
     }
   };
 
+  const handleAddAgent = async (adapter: AgentAdapter) => {
+    await api.upsertAgent(adapter);
+    await api.syncAll(adapter.id);
+    await onRefresh();
+    setSelectedId(adapter.id);
+    onNotify(`Added ${adapter.display_name}`);
+  };
+
+  const handleDelete = async (agentId: string) => {
+    if (confirmDeleteId !== agentId) {
+      setConfirmDeleteId(agentId);
+      return;
+    }
+    try {
+      await api.deleteAgent(agentId);
+      await onRefresh();
+      setSelectedId(null);
+      setConfirmDeleteId(null);
+      onNotify(`Removed ${agentId}`);
+    } catch (e) {
+      onNotify(`Could not remove: ${String(e)}`);
+    }
+  };
+
   const handleRestore = async (backupId: string) => {
+    if (confirmRestoreId !== backupId) {
+      setConfirmRestoreId(backupId);
+      return;
+    }
     setRestoringId(backupId);
     try {
       const files = await api.restoreBackup(backupId);
       await onRefresh();
-      onNotify(`Restored ${files.length} file(s)`);
+      setConfirmRestoreId(null);
+      onNotify(`Restored ${files.length} file(s) from backup`);
     } catch (e) {
       onNotify(`Restore failed: ${String(e)}`);
     } finally {
@@ -102,22 +142,40 @@ export function RegistryView({
     }
   };
 
+  const cardById = new Map(snapshot.agents.map((a) => [a.id, a]));
+  const sortedAdapters = [...snapshot.manifest.agents].sort((a, b) => {
+    const ca = cardById.get(a.id);
+    const cb = cardById.get(b.id);
+    const score = (x: AgentAdapter, c?: { detected: boolean }) =>
+      x.enabled ? 0 : c?.detected ? 1 : 2;
+    return score(a, ca) - score(b, cb) || a.display_name.localeCompare(b.display_name);
+  });
+
+  const selectedAdapter =
+    snapshot.manifest.agents.find((a) => a.id === selectedId) ?? sortedAdapters[0] ?? null;
+  const selectedCard = selectedAdapter ? cardById.get(selectedAdapter.id) : undefined;
+
   return (
     <div className="h-full flex overflow-hidden">
-      {/* Main Borderless Agent List */}
+      {/* Main Agent Roster */}
       <div className="flex-1 overflow-y-auto px-12 pt-8 pb-16">
-        <div className="max-w-[640px] space-y-7">
-          <header className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-[22px] font-semibold" style={{ color: "var(--ink)" }}>
-              Agents
-            </h1>
-            <div className="flex items-center gap-2">
+        <div className="max-w-[660px] space-y-6">
+          <header className="flex items-start justify-between gap-4">
+            <div>
+              <h1 className="text-[22px] font-semibold" style={{ color: "var(--ink)" }}>
+                Agents
+              </h1>
+              <p className="text-[13px] mt-1" style={{ color: "var(--ink-2)" }}>
+                Toggle any coding agent to keep its rules, skills, and local search wired automatically.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 onClick={() => setShowBackups(true)}
                 className="h-8 px-2.5 rounded-lg text-xs font-medium btn-ghost inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <ArchiveRestore className="w-3.5 h-3.5" />
-                <span className="tabular">Backups ({snapshot.backups.length})</span>
+                <span>Backups</span>
               </button>
               <button
                 onClick={() => setShowAdd(true)}
@@ -129,77 +187,83 @@ export function RegistryView({
               <button
                 onClick={() => onSyncAll()}
                 disabled={syncing}
-                className="h-8 px-3.5 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
+                className="h-8 px-3 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
-                <span>Sync</span>
+                <span>Sync all</span>
               </button>
             </div>
           </header>
 
-          {/* Clean Borderless Agent Rows */}
+          {/* Single Canonical Borderless Agent List */}
           <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-            {snapshot.manifest.agents.map((adapter) => {
-              const card = snapshot.agents.find((c) => c.id === adapter.id);
-              const isSel = selectedId === adapter.id;
-              const summary = !adapter.enabled
-                ? card?.detected
-                  ? "Installed on this Mac"
-                  : "Not installed"
-                : card?.overall_status === "green"
-                ? `Synced · ${card.linked_skills_count} skills`
-                : "Needs repair";
-
+            {sortedAdapters.map((adapter) => {
+              const card = cardById.get(adapter.id);
+              const isSelected = selectedAdapter?.id === adapter.id;
               return (
                 <div
                   key={adapter.id}
                   onClick={() => setSelectedId(adapter.id)}
-                  data-selected={isSel}
+                  data-selected={isSelected}
                   className="row-interactive px-3 -mx-3 h-12 rounded-lg flex items-center justify-between gap-3 cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <StatusDot status={card?.overall_status ?? "disabled"} />
                     <AgentIcon icon={adapter.icon} className="w-4 h-4 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-medium truncate" style={{ color: "var(--ink)" }}>
-                        {adapter.display_name}
-                      </div>
-                      <div className="text-[11.5px] truncate" style={{ color: "var(--ink-3)" }}>
-                        {summary}
-                      </div>
-                    </div>
+                    <span className="text-[13.5px] font-medium truncate" style={{ color: "var(--ink)" }}>
+                      {adapter.display_name}
+                    </span>
+                    {!adapter.enabled && card?.detected && (
+                      <span
+                        className="text-[11px] font-medium px-1.5 py-0.5 rounded"
+                        style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                      >
+                        Detected
+                      </span>
+                    )}
                   </div>
 
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={adapter.enabled}
-                    data-checked={adapter.enabled}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleToggle(adapter.id, !adapter.enabled);
-                    }}
-                    className="switch-track shrink-0"
-                  >
-                    <span className="switch-thumb" />
-                  </button>
+                  <div className="flex items-center gap-4 shrink-0">
+                    <span className="text-xs" style={{ color: "var(--ink-3)" }}>
+                      {adapter.enabled
+                        ? card?.overall_status === "green"
+                          ? "Synced"
+                          : "Needs repair"
+                        : card?.detected
+                        ? "Ready"
+                        : "Not installed"}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={adapter.enabled}
+                      data-checked={adapter.enabled}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggle(adapter.id, !adapter.enabled);
+                      }}
+                      className="switch-track"
+                    >
+                      <span className="switch-thumb" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
           </div>
 
           {lastSyncReport && (
-            <details className="pt-2 text-xs">
-              <summary className="cursor-pointer font-medium" style={{ color: "var(--ink-2)" }}>
-                Last sync log ({lastSyncReport.synced_agents} agents, {lastSyncReport.errors} errors)
+            <details className="pt-2 text-xs" style={{ color: "var(--ink-2)" }}>
+              <summary className="cursor-pointer select-none" style={{ color: "var(--ink-3)" }}>
+                Last sync log ({lastSyncReport.synced_agents} agents, {lastSyncReport.backed_up_files} backups)
               </summary>
-              <div
-                className="mt-2 p-3 rounded-lg font-mono text-[11px] max-h-44 overflow-y-auto space-y-1"
-                style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
-              >
-                {lastSyncReport.logs.map((l, idx) => (
-                  <div key={idx} style={{ color: l.status === "error" ? "var(--err)" : undefined }}>
-                    [{l.status}] {l.agent_id}: {l.message}
+              <div className="mt-2 space-y-1 font-mono text-[11px] pl-3 select-text">
+                {lastSyncReport.logs.slice(0, 14).map((l, i) => (
+                  <div key={i} className="truncate">
+                    <span style={{ color: l.status === "error" ? "var(--err)" : "var(--ok)" }}>
+                      [{l.status}]
+                    </span>{" "}
+                    {l.agent_id}: {l.message}
                   </div>
                 ))}
               </div>
@@ -211,7 +275,7 @@ export function RegistryView({
       {/* Clean Right Inspector Sheet */}
       {selectedAdapter && (
         <aside
-          className="w-[330px] shrink-0 border-l overflow-y-auto px-6 py-8 space-y-6 text-xs"
+          className="w-[340px] shrink-0 border-l overflow-y-auto px-6 pt-8 pb-8 space-y-6 text-xs"
           style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
         >
           <div className="flex items-start justify-between gap-2">
@@ -240,9 +304,24 @@ export function RegistryView({
                 <span>Global rules</span>
                 {selectedCard && <StatusIndicator status={selectedCard.rules_status} />}
               </dt>
+              {selectedCard?.rules_detail && (
+                <dd
+                  className="text-[11.5px]"
+                  style={{
+                    color:
+                      selectedCard.rules_status === "error"
+                        ? "var(--err)"
+                        : selectedCard.rules_status === "warn"
+                        ? "var(--warn)"
+                        : "var(--ink-2)",
+                  }}
+                >
+                  {selectedCard.rules_detail}
+                </dd>
+              )}
               {selectedAdapter.rules_mapping.targets.length > 0 ? (
                 selectedAdapter.rules_mapping.targets.map((t) => (
-                  <dd key={t} className="font-mono text-[11px] break-all" style={{ color: "var(--ink-3)" }}>
+                  <dd key={t} className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
                     {t}
                   </dd>
                 ))
@@ -256,9 +335,24 @@ export function RegistryView({
                 <span>Skills</span>
                 {selectedCard && <StatusIndicator status={selectedCard.skills_status} />}
               </dt>
+              {selectedCard?.skills_detail && (
+                <dd
+                  className="text-[11.5px]"
+                  style={{
+                    color:
+                      selectedCard.skills_status === "error"
+                        ? "var(--err)"
+                        : selectedCard.skills_status === "warn"
+                        ? "var(--warn)"
+                        : "var(--ink-2)",
+                  }}
+                >
+                  {selectedCard.skills_detail}
+                </dd>
+              )}
               {selectedAdapter.skills_mapping.targets.length > 0 ? (
                 selectedAdapter.skills_mapping.targets.map((t) => (
-                  <dd key={t} className="font-mono text-[11px] break-all" style={{ color: "var(--ink-3)" }}>
+                  <dd key={t} className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
                     {t}
                   </dd>
                 ))
@@ -267,13 +361,62 @@ export function RegistryView({
               )}
             </div>
 
+            {selectedAdapter.memory_mapping.mode && selectedAdapter.memory_mapping.mode !== "none" && (
+              <div className="space-y-1">
+                <dt className="flex items-center justify-between font-medium" style={{ color: "var(--ink-2)" }}>
+                  <span>Direct memory hook</span>
+                  {selectedCard && <StatusIndicator status={selectedCard.memory_status} />}
+                </dt>
+                {selectedCard?.memory_detail && (
+                  <dd
+                    className="text-[11.5px]"
+                    style={{
+                      color:
+                        selectedCard.memory_status === "error"
+                          ? "var(--err)"
+                          : selectedCard.memory_status === "warn"
+                          ? "var(--warn)"
+                          : "var(--ink-2)",
+                    }}
+                  >
+                    {selectedCard.memory_detail}
+                  </dd>
+                )}
+                {selectedAdapter.memory_mapping.memory_target && (
+                  <dd className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
+                    {selectedAdapter.memory_mapping.memory_target}
+                  </dd>
+                )}
+                {selectedAdapter.memory_mapping.user_target && (
+                  <dd className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
+                    {selectedAdapter.memory_mapping.user_target}
+                  </dd>
+                )}
+              </div>
+            )}
+
             <div className="space-y-1">
               <dt className="flex items-center justify-between font-medium" style={{ color: "var(--ink-2)" }}>
                 <span>MCP configuration</span>
                 {selectedCard && <StatusIndicator status={selectedCard.mcp_status} />}
               </dt>
+              {selectedCard?.mcp_detail && (
+                <dd
+                  className="text-[11.5px]"
+                  style={{
+                    color:
+                      selectedCard.mcp_status === "error"
+                        ? "var(--err)"
+                        : selectedCard.mcp_status === "warn"
+                        ? "var(--warn)"
+                        : "var(--ink-2)",
+                  }}
+                >
+                  {selectedCard.mcp_detail}
+                </dd>
+              )}
               {selectedAdapter.mcp_mapping.targets.map((m) => (
-                <dd key={m.config_path} className="font-mono text-[11px] break-all" style={{ color: "var(--ink-3)" }}>
+                <dd key={m.config_path} className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
                   {m.config_path}
                 </dd>
               ))}
@@ -318,24 +461,39 @@ export function RegistryView({
           </div>
 
           {!builtInIds.has(selectedAdapter.id) && (
-            <div className="pt-4 border-t" style={{ borderColor: "var(--hairline)" }}>
+            <div className="pt-4 border-t flex items-center gap-3" style={{ borderColor: "var(--hairline)" }}>
               <button
                 onClick={() => handleDelete(selectedAdapter.id)}
-                className="inline-flex items-center gap-1.5 text-xs cursor-pointer hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer hover:underline"
                 style={{ color: "var(--err)" }}
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Remove custom agent</span>
+                <span>
+                  {confirmDeleteId === selectedAdapter.id
+                    ? "Click again to confirm removal"
+                    : "Remove custom agent"}
+                </span>
               </button>
+              {confirmDeleteId === selectedAdapter.id && (
+                <button
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="text-xs btn-ghost px-2 py-0.5 rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
             </div>
           )}
         </aside>
       )}
 
-      {/* Clean Slide-Over Backups Sheet */}
+      {/* Clean Slide-Over Backups Sheet (Escape & titlebar safe, 2-step restore confirmation) */}
       {showBackups && (
         <div
-          onClick={() => setShowBackups(false)}
+          onClick={() => {
+            setShowBackups(false);
+            setConfirmRestoreId(null);
+          }}
           className="fixed inset-0 z-40 bg-black/25 flex justify-end"
         >
           <div
@@ -347,7 +505,10 @@ export function RegistryView({
               boxShadow: "var(--shadow-popover)",
             }}
           >
-            <div className="px-6 py-4 border-b flex items-center justify-between" style={{ borderColor: "var(--hairline)" }}>
+            <div
+              className="px-6 pt-8 pb-3.5 border-b flex items-center justify-between"
+              style={{ borderColor: "var(--hairline)" }}
+            >
               <div>
                 <div className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
                   Configuration backups
@@ -356,7 +517,13 @@ export function RegistryView({
                   ~/.memorydeck/backups
                 </div>
               </div>
-              <button onClick={() => setShowBackups(false)} className="p-1 rounded btn-ghost cursor-pointer">
+              <button
+                onClick={() => {
+                  setShowBackups(false);
+                  setConfirmRestoreId(null);
+                }}
+                className="p-1.5 rounded btn-ghost cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -366,25 +533,57 @@ export function RegistryView({
                   Backups appear automatically before any config file is changed.
                 </div>
               ) : (
-                snapshot.backups.map((bk) => (
-                  <div key={bk.id} className="py-3.5 flex items-center justify-between gap-3 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-mono font-medium truncate" style={{ color: "var(--ink)" }}>
-                        {bk.id}
+                snapshot.backups.map((bk) => {
+                  const awaitingConfirm = confirmRestoreId === bk.id;
+                  return (
+                    <div key={bk.id} className="py-3.5 space-y-1.5 text-xs">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate" style={{ color: "var(--ink)" }}>
+                            {formatBackupTime(bk.created_at)}{" "}
+                            <span className="font-normal" style={{ color: "var(--ink-3)" }}>
+                              · {bk.label}
+                            </span>
+                          </div>
+                          <div className="text-[11px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+                            {bk.file_count} file(s) backed up
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {awaitingConfirm && (
+                            <button
+                              onClick={() => setConfirmRestoreId(null)}
+                              className="h-7 px-2 rounded-md btn-ghost text-xs cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleRestore(bk.id)}
+                            disabled={restoringId === bk.id}
+                            className={`h-7 px-2.5 rounded-md font-medium shrink-0 cursor-pointer ${
+                              awaitingConfirm ? "text-white" : "btn-subtle"
+                            }`}
+                            style={awaitingConfirm ? { backgroundColor: "var(--warn)" } : undefined}
+                          >
+                            {restoringId === bk.id
+                              ? "Restoring…"
+                              : awaitingConfirm
+                              ? "Confirm restore"
+                              : "Restore"}
+                          </button>
+                        </div>
                       </div>
-                      <div className="text-[11px] truncate mt-0.5" style={{ color: "var(--ink-3)" }}>
-                        {bk.file_count} file(s)
-                      </div>
+                      {bk.files.length > 0 && (
+                        <div className="text-[10.5px] font-mono truncate select-text" style={{ color: "var(--ink-3)" }}>
+                          {bk.files.slice(0, 3).map((f) => f.replace(/^\/Users\/[^/]+/, "~")).join(", ")}
+                          {bk.files.length > 3 ? ` +${bk.files.length - 3} more` : ""}
+                        </div>
+                      )}
                     </div>
-                    <button
-                      onClick={() => handleRestore(bk.id)}
-                      disabled={restoringId === bk.id}
-                      className="h-7 px-2.5 rounded-md btn-subtle font-medium shrink-0 cursor-pointer"
-                    >
-                      {restoringId === bk.id ? "Restoring…" : "Restore"}
-                    </button>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

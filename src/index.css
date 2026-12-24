@@ -66,6 +66,23 @@ html.dark {
     scrollbar-color: var(--hairline-strong) transparent;
   }
 
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--hairline-strong);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--ink-3);
+  }
+
   body {
     margin: 0;
     background-color: var(--canvas);
@@ -86,6 +103,11 @@ html.dark {
     user-select: text;
   }
 
+  select option {
+    background-color: var(--surface);
+    color: var(--ink);
+  }
+
   code, pre, .font-mono {
     font-family: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
   }
@@ -99,16 +121,13 @@ html.dark {
   }
 }
 
+.select-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
-}
-
-.macos-drag {
-  -webkit-app-region: drag;
-}
-
-.macos-no-drag {
-  -webkit-app-region: no-drag;
 }
 
 .row-interactive {

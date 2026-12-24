@@ -36,8 +36,9 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
             Err(_) => return,
         };
 
-        if vault_path.is_dir() {
-            let _ = watcher.watch(&vault_path, RecursiveMode::Recursive);
+        let mut watching = false;
+        if vault_path.is_dir() && watcher.watch(&vault_path, RecursiveMode::Recursive).is_ok() {
+            watching = true;
         }
 
         let mut last_emit = Instant::now() - Duration::from_secs(10);
@@ -55,7 +56,8 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                     Some(&manifest.mcp_server.embedding_model),
                 );
                 let needs_sync = paths.iter().any(|p| {
-                    p == "MEMORY.md"
+                    p == "AGENTS.md"
+                        || p == "MEMORY.md"
                         || p == "USER.md"
                         || p.starts_with("03_skills/")
                         || p == "registry/agents.manifest.yaml"
@@ -103,6 +105,11 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                 }
                 Ok(Err(_)) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !watching && vault_path.is_dir() {
+                        if watcher.watch(&vault_path, RecursiveMode::Recursive).is_ok() {
+                            watching = true;
+                        }
+                    }
                     if !pending_paths.is_empty() {
                         let batch = std::mem::take(&mut pending_paths);
                         handle_batch(&app, &vault_path, last_kind.clone(), batch);

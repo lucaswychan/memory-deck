@@ -1,11 +1,13 @@
-import React, { useEffect, useState } from "react";
-import { ClipboardCopy, Download, GitCommitHorizontal, Plus, RefreshCw, Unlock } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, ClipboardCopy, Download, GitCommitHorizontal, Plus, RefreshCw, Unlock, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, SyncthingStatus } from "../types";
 import { StatusDot } from "./AgentIcon";
+import { MarkdownView, resolveWikilinkPath } from "./MarkdownView";
 
 interface SyncGitViewProps {
   snapshot: DashboardSnapshot;
+  onOpenVaultPath?: (relPath: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -16,7 +18,7 @@ function isStaleClaim(startedAt: string): boolean {
   return Date.now() - ts > 4 * 60 * 60 * 1000;
 }
 
-export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps) {
+export function SyncGitView({ snapshot, onOpenVaultPath, onRefresh, onNotify }: SyncGitViewProps) {
   const [syncthing, setSyncthing] = useState<SyncthingStatus | null>(null);
   const [loadingSync, setLoadingSync] = useState(false);
   const [commitMsg, setCommitMsg] = useState("");
@@ -27,6 +29,16 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
   const [showNewLock, setShowNewLock] = useState(false);
   const [newTaskId, setNewTaskId] = useState("");
   const [newAgent, setNewAgent] = useState("antigravity");
+  const [confirmRemoveLock, setConfirmRemoveLock] = useState<string | null>(null);
+
+  const [readingJournalPath, setReadingJournalPath] = useState<string | null>(null);
+  const [readingJournalContent, setReadingJournalContent] = useState("");
+  const journalReqRef = useRef(0);
+
+  const knownPaths = useMemo(
+    () => snapshot.knowledge_graph.nodes.map((n) => n.rel_path),
+    [snapshot.knowledge_graph.nodes]
+  );
 
   const loadSyncthing = async () => {
     setLoadingSync(true);
@@ -44,10 +56,47 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
     loadSyncthing();
   }, []);
 
+  // Clamp selectedConflictIdx whenever conflicts shrink
+  const safeConflictIdx =
+    snapshot.conflicts.length === 0
+      ? 0
+      : Math.min(selectedConflictIdx, snapshot.conflicts.length - 1);
+
   useEffect(() => {
-    const c = snapshot.conflicts[selectedConflictIdx];
+    if (safeConflictIdx !== selectedConflictIdx) {
+      setSelectedConflictIdx(safeConflictIdx);
+    }
+  }, [safeConflictIdx, selectedConflictIdx]);
+
+  useEffect(() => {
+    const c = snapshot.conflicts[safeConflictIdx];
     if (c) setMergedDraft(c.original_content || c.conflict_content);
-  }, [snapshot.conflicts, selectedConflictIdx]);
+  }, [snapshot.conflicts, safeConflictIdx]);
+
+  // Escape closes Journal Quick-Read Drawer
+  useEffect(() => {
+    if (!readingJournalPath) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setReadingJournalPath(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [readingJournalPath]);
+
+  const openJournal = async (relPath: string) => {
+    const req = ++journalReqRef.current;
+    setReadingJournalPath(relPath);
+    setReadingJournalContent("");
+    try {
+      const txt = await api.readVaultFile(relPath);
+      if (journalReqRef.current === req) setReadingJournalContent(txt);
+    } catch (e) {
+      if (journalReqRef.current === req) setReadingJournalContent(`Could not read ${relPath}: ${String(e)}`);
+    }
+  };
 
   const handleSnapshot = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,15 +113,23 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
     }
   };
 
-  const handleToggleAutoSnapshot = async (nextEnabled: boolean) => {
+  const handleToggleAutoSnapshot = async (nextEnabled: boolean, customInterval?: number) => {
+    const mins = customInterval ?? intervalMins;
     try {
-      await api.toggleAutoSnapshot(nextEnabled, intervalMins);
+      await api.toggleAutoSnapshot(nextEnabled, mins);
       await onRefresh();
       onNotify(
-        nextEnabled ? `Automatic snapshots enabled (${intervalMins} min)` : "Automatic snapshots paused"
+        nextEnabled ? `Automatic snapshots enabled (${mins} min)` : "Automatic snapshots paused"
       );
     } catch (err) {
       onNotify(String(err));
+    }
+  };
+
+  const handleIntervalChange = async (nextMins: number) => {
+    setIntervalMins(nextMins);
+    if (snapshot.git.auto_snapshot_enabled) {
+      await handleToggleAutoSnapshot(true, nextMins);
     }
   };
 
@@ -100,8 +157,13 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
   };
 
   const handleRelease = async (taskId: string, deleteFile: boolean) => {
+    if (deleteFile && confirmRemoveLock !== taskId) {
+      setConfirmRemoveLock(taskId);
+      return;
+    }
     try {
       await api.releaseClaim(taskId, deleteFile);
+      setConfirmRemoveLock(null);
       await onRefresh();
       onNotify(deleteFile ? `Removed ${taskId}` : `Unlocked ${taskId}`);
     } catch (err) {
@@ -110,7 +172,7 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
   };
 
   const handleResolveConflict = async (mode: "keep_local" | "keep_conflict" | "save_merged") => {
-    const c = snapshot.conflicts[selectedConflictIdx];
+    const c = snapshot.conflicts[safeConflictIdx];
     if (!c) return;
     try {
       const res = await api.resolveConflict(
@@ -127,12 +189,29 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
   };
 
   const copyText = async (text: string, label: string) => {
-    await navigator.clipboard.writeText(text);
-    onNotify(`Copied ${label}`);
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(`Copied ${label}`);
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        onNotify(`Copied ${label}`);
+      } catch {
+        onNotify(`Could not copy ${label}`);
+      }
+    }
   };
 
   const isPrimary = snapshot.config.machine_role === "primary_historian";
-  const activeConflict = snapshot.conflicts[selectedConflictIdx];
+  const activeConflict = snapshot.conflicts[safeConflictIdx];
+  const geminiCmd = `memorydeck-mcp --http --port 7842 --token "$(openssl rand -hex 24)"`;
 
   return (
     <div className="max-w-[820px] mx-auto px-12 pt-8 pb-16 space-y-10">
@@ -163,11 +242,16 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
           className="p-5 rounded-xl border space-y-3"
           style={{ backgroundColor: "var(--surface)", borderColor: "var(--err)" }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold" style={{ color: "var(--err)" }}>
-              {snapshot.conflicts.length} sync conflict(s) need attention
-            </span>
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-xs font-semibold" style={{ color: "var(--err)" }}>
+                {snapshot.conflicts.length} sync conflict(s) need attention
+              </div>
+              <div className="text-[11.5px] font-mono break-all select-text" style={{ color: "var(--ink)" }}>
+                {activeConflict.original_rel_path}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
               <button onClick={() => handleResolveConflict("keep_local")} className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer">
                 Keep local
               </button>
@@ -180,24 +264,58 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] font-mono">
-            <pre className="p-3 rounded-lg max-h-44 overflow-auto whitespace-pre-wrap" style={{ backgroundColor: "var(--surface-subtle)" }}>
-              {activeConflict.original_content}
-            </pre>
-            <pre className="p-3 rounded-lg max-h-44 overflow-auto whitespace-pre-wrap" style={{ backgroundColor: "var(--err-soft)" }}>
-              {activeConflict.conflict_content}
-            </pre>
+          {snapshot.conflicts.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              {snapshot.conflicts.map((c, idx) => (
+                <button
+                  key={c.conflict_rel_path}
+                  onClick={() => setSelectedConflictIdx(idx)}
+                  className="h-7 px-2.5 rounded-md text-[11px] font-mono cursor-pointer"
+                  style={{
+                    backgroundColor: idx === safeConflictIdx ? "var(--err-soft)" : "var(--surface-subtle)",
+                    color: idx === safeConflictIdx ? "var(--err)" : "var(--ink-2)",
+                  }}
+                >
+                  {c.original_rel_path.split("/").pop()}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+            <div className="space-y-1">
+              <div className="font-medium" style={{ color: "var(--ink-2)" }}>
+                Local file
+              </div>
+              <pre className="p-3 rounded-lg max-h-44 overflow-auto whitespace-pre-wrap font-mono" style={{ backgroundColor: "var(--surface-subtle)" }}>
+                {activeConflict.original_content}
+              </pre>
+            </div>
+            <div className="space-y-1">
+              <div className="font-medium" style={{ color: "var(--err)" }}>
+                Incoming conflict ({activeConflict.modified_at.slice(0, 16)})
+              </div>
+              <pre className="p-3 rounded-lg max-h-44 overflow-auto whitespace-pre-wrap font-mono" style={{ backgroundColor: "var(--err-soft)" }}>
+                {activeConflict.conflict_content}
+              </pre>
+            </div>
           </div>
-          <textarea
-            value={mergedDraft}
-            onChange={(e) => setMergedDraft(e.target.value)}
-            className="w-full h-28 p-3 rounded-lg border text-xs font-mono"
-            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink)" }}
-          />
+
+          <div className="space-y-1">
+            <label className="block text-[11px] font-medium" style={{ color: "var(--ink-2)" }}>
+              Merged output
+            </label>
+            <textarea
+              value={mergedDraft}
+              onChange={(e) => setMergedDraft(e.target.value)}
+              className="w-full h-28 p-3 rounded-lg border text-xs font-mono"
+              style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--hairline)", color: "var(--ink)" }}
+            />
+          </div>
         </section>
       )}
 
-      {/* Multi-Mac Peer Sync & Git Snapshots (Clean 2-column hairline split, no heavy boxes) */}
+      {/* Multi-Mac Peer Sync & Git Snapshots */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-10 pb-8 border-b" style={{ borderColor: "var(--hairline)" }}>
         <div className="space-y-3">
           <div className="flex items-center gap-2">
@@ -272,7 +390,7 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
                 <div className="flex items-center gap-2">
                   <select
                     value={intervalMins}
-                    onChange={(e) => setIntervalMins(Number(e.target.value))}
+                    onChange={(e) => handleIntervalChange(Number(e.target.value))}
                     className="h-7 px-2 rounded-md text-xs btn-subtle cursor-pointer"
                   >
                     <option value={15}>Every 15m</option>
@@ -300,7 +418,7 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
         </div>
       </section>
 
-      {/* Active Agent Locks (auto-flags stale >4h locks) */}
+      {/* Active Agent Locks */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
@@ -349,10 +467,11 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
             {snapshot.claims.map((c) => {
               const active = c.status === "in_progress";
               const stale = active && isStaleClaim(c.started_at);
+              const confirmingRm = confirmRemoveLock === c.task_id;
               return (
                 <div key={c.task_id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
                   <div className="min-w-0">
-                    <span className="font-mono font-medium" style={{ color: "var(--ink)" }}>
+                    <span className="font-mono font-medium select-text" style={{ color: "var(--ink)" }}>
                       {c.task_id}
                     </span>
                     <span className="ml-2 text-[11px]" style={{ color: stale ? "var(--err)" : active ? "var(--warn)" : "var(--ok)" }}>
@@ -362,7 +481,7 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
                       {c.claimed_by_agent} on {c.claimed_on_machine} ({c.branch})
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
                     {active && (
                       <button
                         onClick={() => handleRelease(c.task_id, false)}
@@ -372,11 +491,22 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
                         <span>Unlock</span>
                       </button>
                     )}
+                    {confirmingRm && (
+                      <button
+                        onClick={() => setConfirmRemoveLock(null)}
+                        className="text-xs btn-ghost px-2 py-1 rounded cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
                     <button
                       onClick={() => handleRelease(c.task_id, true)}
-                      className="text-xs btn-ghost px-2 py-1 rounded cursor-pointer"
+                      className={`text-xs px-2 py-1 rounded cursor-pointer ${
+                        confirmingRm ? "text-white font-medium" : "btn-ghost"
+                      }`}
+                      style={confirmingRm ? { backgroundColor: "var(--err)" } : undefined}
                     >
-                      Remove
+                      {confirmingRm ? "Confirm remove" : "Remove"}
                     </button>
                   </div>
                 </div>
@@ -386,24 +516,34 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
         )}
       </section>
 
-      {/* Session Journals & Recent Commits */}
+      {/* Clickable Session Journals & Recent Commits */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-10">
         <div className="space-y-2.5">
           <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
             Session journals ({snapshot.journals.length})
           </h2>
-          <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-            {snapshot.journals.slice(0, 6).map((j) => (
-              <div key={j.rel_path} className="py-2.5 text-xs">
-                <div className="font-medium truncate" style={{ color: "var(--ink)" }}>
-                  {j.title}
-                </div>
-                <div className="text-[11px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
-                  {j.agent_id} on {j.hostname}, {j.modified_at.slice(0, 10)}
-                </div>
-              </div>
-            ))}
-          </div>
+          {snapshot.journals.length === 0 ? (
+            <p className="text-xs" style={{ color: "var(--ink-3)" }}>
+              Agent session logs will appear here.
+            </p>
+          ) : (
+            <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
+              {snapshot.journals.slice(0, 6).map((j) => (
+                <button
+                  key={j.rel_path}
+                  onClick={() => openJournal(j.rel_path)}
+                  className="row-interactive w-full px-2 -mx-2 py-2.5 rounded-lg text-left text-xs cursor-pointer block"
+                >
+                  <div className="font-medium truncate" style={{ color: "var(--ink)" }}>
+                    {j.title}
+                  </div>
+                  <div className="text-[11px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
+                    {j.agent_id} on {j.hostname}, {j.modified_at.slice(0, 10)}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="space-y-2.5">
@@ -413,7 +553,7 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
           <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
             {snapshot.git.commits.slice(0, 6).map((c) => (
               <div key={c.hash} className="py-2.5 flex items-baseline justify-between gap-3 text-xs">
-                <span className="truncate" style={{ color: "var(--ink)" }}>
+                <span className="truncate select-text" style={{ color: "var(--ink)" }}>
                   <span className="font-mono mr-2" style={{ color: "var(--ink-3)" }}>
                     {c.short_hash}
                   </span>
@@ -428,32 +568,98 @@ export function SyncGitView({ snapshot, onRefresh, onNotify }: SyncGitViewProps)
         </div>
       </section>
 
-      {/* Remote HTTPS / Gemini Web App Streamable HTTP Helper */}
+      {/* Remote HTTPS / Gemini Web App Streamable HTTP + Built-In OAuth 2.1 Helper */}
       <details className="pt-4 border-t text-xs" style={{ borderColor: "var(--hairline)" }}>
         <summary className="cursor-pointer font-medium" style={{ color: "var(--ink-2)" }}>
-          Connect Gemini Web App (gemini.google.com) via Streamable HTTP MCP
+          Connect Gemini Web &amp; Mobile App (OAuth 2.1 + Streamable HTTP MCP)
         </summary>
-        <div className="mt-3 space-y-2" style={{ color: "var(--ink-2)" }}>
-          <p>
-            Expose MemoryDeck over HTTPS with Tailscale Funnel or Cloudflare Tunnel, then add the{" "}
-            <span className="font-mono">/mcp</span> URL under Gemini Settings, Connected Apps, Custom apps:
+        <div className="mt-3 space-y-2.5" style={{ color: "var(--ink-2)" }}>
+          <p className="leading-relaxed">
+            <span className="font-mono">memorydeck-mcp --http</span> includes built-in{" "}
+            <strong style={{ color: "var(--ink)" }}>OAuth 2.1 (PKCE + Dynamic Client Registration)</strong>{" "}
+            locked by your private passcode. Expose port <span className="font-mono">7842</span> via Cloudflare Tunnel
+            or Tailscale Funnel, add <span className="font-mono">https://&lt;host&gt;/mcp</span> under Gemini
+            Connected Apps, and approve with your passcode:
           </p>
           <div className="flex items-center gap-2">
             <pre
               className="flex-1 px-3 py-2 rounded-lg font-mono text-[11px] overflow-x-auto"
               style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink)" }}
             >
-              memorydeck-mcp --http --port 7842 --token YOUR_SECRET
+              {geminiCmd}
             </pre>
             <button
-              onClick={() => copyText("memorydeck-mcp --http --port 7842 --token YOUR_SECRET", "HTTP MCP command")}
-              className="h-8 px-2.5 rounded-lg btn-subtle cursor-pointer"
+              onClick={() => copyText(geminiCmd, "HTTP MCP command")}
+              className="h-8 px-2.5 rounded-lg btn-subtle cursor-pointer shrink-0"
             >
               Copy
             </button>
           </div>
         </div>
       </details>
+
+      {/* Journal Quick-Read Drawer */}
+      {readingJournalPath && (
+        <div
+          onClick={() => setReadingJournalPath(null)}
+          className="fixed inset-0 z-40 bg-black/25 flex justify-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl h-full border-l flex flex-col"
+            style={{
+              backgroundColor: "var(--surface)",
+              borderColor: "var(--hairline-strong)",
+              boxShadow: "var(--shadow-popover)",
+            }}
+          >
+            <div
+              className="px-6 pt-8 pb-3.5 border-b flex items-center justify-between gap-3"
+              style={{ borderColor: "var(--hairline)" }}
+            >
+              <span className="text-xs font-mono truncate select-text" style={{ color: "var(--ink-2)" }}>
+                {readingJournalPath}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenVaultPath && (
+                  <button
+                    onClick={() => {
+                      const p = readingJournalPath;
+                      setReadingJournalPath(null);
+                      onOpenVaultPath(p);
+                    }}
+                    className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Open in Memory</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  onClick={() => setReadingJournalPath(null)}
+                  className="p-1.5 rounded-md btn-ghost cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 px-8 py-6 overflow-y-auto">
+              <MarkdownView
+                content={readingJournalContent}
+                stripFrontmatter
+                onOpenWikilink={(target) => {
+                  const resolved = resolveWikilinkPath(target, knownPaths);
+                  if (resolved && onOpenVaultPath) {
+                    setReadingJournalPath(null);
+                    onOpenVaultPath(resolved);
+                  } else {
+                    onNotify(`Linked note not found: ${target}`);
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

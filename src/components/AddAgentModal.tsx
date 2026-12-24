@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import type { AgentAdapter } from "../types";
 
@@ -25,6 +25,17 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   const splitLines = (v: string) =>
     v
       .split(/[\n,]/)
@@ -49,18 +60,19 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
       mcpStyle: "standard",
     },
     {
-      id: "zed",
-      name: "Zed Editor",
+      id: "roo-code",
+      name: "Roo Code (VS Code)",
       icon: "layers",
-      detect: "~/.config/zed, /Applications/Zed.app",
-      cli: "zed",
+      detect: "~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline",
+      cli: "",
       rMode: "symlink",
-      rTargets: "~/.config/zed/AGENTS.md",
-      sMode: "none",
-      sTargets: "",
-      mcpPath: "~/.config/zed/settings.json",
-      mcpFormat: "jsonc",
-      mcpRoot: "context_servers",
+      rTargets: "~/.roo/rules/AGENTS.md",
+      sMode: "per_skill_symlink",
+      sTargets: "~/.roo/skills",
+      mcpPath:
+        "~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json",
+      mcpFormat: "json",
+      mcpRoot: "mcpServers",
       mcpStyle: "standard",
     },
     {

@@ -76,7 +76,14 @@ pub fn run() {
                         std::thread::spawn(move || {
                             let cfg = config::load_config();
                             let _ = sync_git::run_git_snapshot(&cfg, "memorydeck", None);
-                            let _ = app_handle.emit("vault-changed", ());
+                            let _ = app_handle.emit(
+                                "vault-changed",
+                                watcher::VaultChangeEvent {
+                                    kind: "git_snapshot".to_string(),
+                                    paths: vec![],
+                                    timestamp: chrono::Local::now().to_rfc3339(),
+                                },
+                            );
                         });
                     }
                     "quit" => {
@@ -98,9 +105,38 @@ pub fn run() {
                             if is_visible {
                                 let _ = pop.hide();
                             } else {
-                                // Position popover directly beneath the clicked macOS tray icon
-                                let scale = pop.scale_factor().unwrap_or(2.0);
+                                // Position popover beneath clicked tray icon with multi-monitor & right-edge clamping
+                                let fallback_scale = pop.scale_factor().unwrap_or(2.0);
+                                let raw_x = match rect.position {
+                                    tauri::Position::Physical(p) => p.x,
+                                    tauri::Position::Logical(l) => (l.x * fallback_scale) as i32,
+                                };
+                                let raw_y = match rect.position {
+                                    tauri::Position::Physical(p) => p.y,
+                                    tauri::Position::Logical(l) => (l.y * fallback_scale) as i32,
+                                };
+
+                                let target_monitor = pop
+                                    .available_monitors()
+                                    .ok()
+                                    .and_then(|mons| {
+                                        mons.into_iter().find(|m| {
+                                            let pos = m.position();
+                                            let sz = m.size();
+                                            raw_x >= pos.x
+                                                && raw_x < pos.x + sz.width as i32
+                                                && raw_y >= pos.y
+                                                && raw_y < pos.y + sz.height as i32
+                                        })
+                                    })
+                                    .or_else(|| pop.current_monitor().ok().flatten());
+
+                                let scale = target_monitor
+                                    .as_ref()
+                                    .map(|m| m.scale_factor())
+                                    .unwrap_or(fallback_scale);
                                 let pop_width = (324.0 * scale) as i32;
+                                let margin = (12.0 * scale) as i32;
                                 let icon_x = match rect.position {
                                     tauri::Position::Physical(p) => p.x,
                                     tauri::Position::Logical(l) => (l.x * scale) as i32,
@@ -117,7 +153,15 @@ pub fn run() {
                                     tauri::Size::Physical(s) => s.height as i32,
                                     tauri::Size::Logical(s) => (s.height * scale) as i32,
                                 };
-                                let x = (icon_x + icon_w / 2 - pop_width / 2).max(12);
+
+                                let mut x = icon_x + icon_w / 2 - pop_width / 2;
+                                if let Some(mon) = target_monitor {
+                                    let mon_x = mon.position().x;
+                                    let mon_w = mon.size().width as i32;
+                                    let min_x = mon_x + margin;
+                                    let max_x = (mon_x + mon_w - pop_width - margin).max(min_x);
+                                    x = x.clamp(min_x, max_x);
+                                }
                                 let y = icon_y + icon_h + (6.0 * scale) as i32;
                                 let _ = pop.set_position(PhysicalPosition::new(x, y));
                                 let _ = pop.show();

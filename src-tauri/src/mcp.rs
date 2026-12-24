@@ -552,7 +552,8 @@ pub fn index_vault_hybrid(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let hash = fnv1a_hex(&body);
-        notes_collected.push((rel_path, title, mtime, hash, note_type, status, body));
+        let fts_body = strip_yaml_frontmatter(&body);
+        notes_collected.push((rel_path, title, mtime, hash, note_type, status, fts_body));
     }
 
     // Refresh FTS5 + metadata transactionally
@@ -899,7 +900,7 @@ pub fn search_vault_hybrid(
             _ => "semantic",
         };
         let (title, snippet) = if let Some((_, t, s)) = fts {
-            (t.clone(), s.clone())
+            (t.clone(), clean_snippet_preview(s))
         } else {
             let meta_title: String = conn
                 .query_row(
@@ -908,18 +909,16 @@ pub fn search_vault_hybrid(
                     |r| r.get(0),
                 )
                 .unwrap_or_else(|_| rel.clone());
-            let body = fs::read_to_string(vault_path.join(&rel)).unwrap_or_default();
-            let preview: String = body
+            let raw = fs::read_to_string(vault_path.join(&rel)).unwrap_or_default();
+            let clean = strip_yaml_frontmatter(&raw);
+            let preview: String = clean
                 .lines()
                 .map(|l| l.trim())
                 .filter(|l| !l.is_empty() && !l.starts_with("---"))
                 .take(3)
                 .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(180)
-                .collect();
-            (meta_title, preview)
+                .join(" ");
+            (meta_title, clean_snippet_preview(&preview))
         };
 
         fused.push(VaultSearchHit {
@@ -960,8 +959,8 @@ pub fn ensure_mcp_index_ready(
     }
     fs::create_dir_all(&index_dir)?;
 
-    // Keep native Rust Hybrid FTS5 + Ollama vector index up to date!
-    let _ = index_vault_hybrid(
+    // Keep native Rust Hybrid FTS5 + Ollama vector index up to date incrementally (no wipe on unchanged vault)
+    let _ = index_vault_hybrid_if_changed(
         vault_path,
         &index_dir,
         Some(&spec.ollama_url),
@@ -1051,7 +1050,11 @@ pub fn write_structured_memory_note(
     let dir = vault_path.join("02_memory").join(subdir);
     fs::create_dir_all(&dir)?;
 
-    let id = format!("{prefix}-{}", clean_slug);
+    let prefix_lower = format!("{}-", prefix.to_lowercase());
+    let slug_without_dup = clean_slug
+        .strip_prefix(&prefix_lower)
+        .unwrap_or(&clean_slug);
+    let id = format!("{prefix}-{slug_without_dup}");
     let filename = format!("{clean_slug}.md");
     let rel_path = format!("02_memory/{subdir}/{filename}");
     let full_path = dir.join(&filename);
@@ -1074,8 +1077,9 @@ pub fn write_structured_memory_note(
     );
     fs::write(&full_path, content)?;
 
-    // If superseding an existing note, atomically mark it superseded!
-    if let Some(old_ref) = supersedes_id.filter(|s| !s.trim().is_empty()) {
+    // If superseding an existing note, atomically mark it superseded (supports exact ID, prefix like ADR-001, or stem)
+    if let Some(old_ref) = supersedes_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let old_ref_lower = old_ref.to_lowercase();
         for entry in WalkDir::new(vault_path.join("02_memory"))
             .into_iter()
             .flatten()
@@ -1088,15 +1092,28 @@ pub fn write_structured_memory_note(
                 continue;
             }
             if let Ok(raw) = fs::read_to_string(p) {
-                let matches_id = raw.contains(&format!("id: \"{old_ref}\""))
-                    || raw.contains(&format!("id: {old_ref}"))
-                    || p.file_stem().and_then(|s| s.to_str()) == Some(old_ref);
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let note_id = raw
+                    .lines()
+                    .find_map(|l| l.strip_prefix("id:"))
+                    .map(|v| v.trim().trim_matches('"').trim_matches('\''))
+                    .unwrap_or("");
+                let matches_id = note_id.eq_ignore_ascii_case(old_ref)
+                    || note_id.to_lowercase().starts_with(&format!("{old_ref_lower}-"))
+                    || stem.eq_ignore_ascii_case(old_ref)
+                    || stem.to_lowercase().starts_with(&format!("{old_ref_lower}-"));
                 if matches_id {
                     let updated = raw
                         .replacen("status: \"active\"", "status: \"superseded\"", 1)
-                        .replacen("status: active", "status: superseded", 1)
+                        .replacen("status: 'active'", "status: \"superseded\"", 1)
+                        .replacen("status: active", "status: \"superseded\"", 1)
                         .replacen(
                             "superseded_by: \"\"",
+                            &format!("superseded_by: \"{id}\""),
+                            1,
+                        )
+                        .replacen(
+                            "superseded_by: ''",
                             &format!("superseded_by: \"{id}\""),
                             1,
                         );
@@ -1548,6 +1565,81 @@ pub fn live_mcp_search(
         raw_mcp_output,
         hits,
     })
+}
+
+/// Fast in-process hybrid search for Desktop UI & Command Palette (zero child process spawning, mtime-skip index).
+pub fn search_vault_fast(
+    vault_path: &Path,
+    spec: &McpServerSpec,
+    query: &str,
+) -> Result<McpSearchResponse> {
+    let start = Instant::now();
+    let index_dir = expand_path(&spec.index_dir, Some(vault_path));
+    if !index_dir.starts_with(vault_path) {
+        let _ = fs::create_dir_all(&index_dir);
+        let _ = index_vault_hybrid_if_changed(
+            vault_path,
+            &index_dir,
+            Some(&spec.ollama_url),
+            Some(&spec.embedding_model),
+        );
+    }
+
+    let (search_mode, hits) = search_vault_hybrid(
+        vault_path,
+        &index_dir,
+        Some(&spec.ollama_url),
+        Some(&spec.embedding_model),
+        query,
+        10,
+        None,
+        None,
+    )
+    .unwrap_or_else(|_| ("FTS5 BM25".to_string(), vec![]));
+
+    Ok(McpSearchResponse {
+        engine_used: spec.engine.clone(),
+        search_mode,
+        query: query.to_string(),
+        latency_ms: start.elapsed().as_millis() as u64,
+        raw_mcp_output: None,
+        hits,
+    })
+}
+
+fn strip_yaml_frontmatter(raw: &str) -> String {
+    let norm = raw.replace("\r\n", "\n");
+    if !norm.starts_with("---\n") {
+        return norm;
+    }
+    if let Some(end_rel) = norm[4..].find("\n---") {
+        let after_idx = 4 + end_rel + 4;
+        let rest = &norm[after_idx..];
+        if rest.is_empty() || rest.starts_with('\n') {
+            return rest.trim_start_matches('\n').to_string();
+        }
+    }
+    norm
+}
+
+fn clean_snippet_preview(raw: &str) -> String {
+    let cleaned = raw
+        .replace("**", "")
+        .replace("__", "")
+        .replace("[[", "")
+        .replace("]]", "")
+        .replace('`', "")
+        .replace("### ", "")
+        .replace("## ", "")
+        .replace("# ", "")
+        .replace("> ", "");
+    cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(185)
+        .collect()
 }
 
 #[cfg(test)]
