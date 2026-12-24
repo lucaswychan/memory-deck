@@ -86,6 +86,12 @@ fn tool_definitions() -> Value {
         {
             "name": "vault_find",
             "description": "Search or inspect ~/agent_vault. mode: search(default)|list|backlinks|status.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -100,6 +106,12 @@ fn tool_definitions() -> Value {
         {
             "name": "vault_read",
             "description": "Read a vault note cleanly by path with optional heading section or line range (default cap 2400 chars).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -114,6 +126,12 @@ fn tool_definitions() -> Value {
         {
             "name": "vault_write",
             "description": "Save a structured memory note (decision|fact|lesson) or scoped journal.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -131,6 +149,12 @@ fn tool_definitions() -> Value {
         {
             "name": "vault_claim",
             "description": "Manage atomic task locks in 04_progress/claims/. op: list|lock|release|rm.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
