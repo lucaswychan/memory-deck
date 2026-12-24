@@ -1,7 +1,7 @@
 {
   "name": "memorydeck",
   "version": "1.0.0",
-  "description": "One local Markdown memory bank & native Rust MCP server for every AI coding agent.",
+  "description": "One local Markdown memory bank, knowledge base, and native Rust MCP server for all AI agents.",
   "license": "MIT",
   "homepage": "https://lucaswychan.github.io/memory-deck/",
   "repository": {

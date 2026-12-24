@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MemoryDeck — One local memory folder for every AI coding agent</title>
+    <title>MemoryDeck — One local memory bank and knowledge base for all AI agents</title>
     <meta
       name="description"
-      content="Local-first macOS app and native Rust MCP server that keeps your Markdown memory, global rules, and skills in sync across Claude Code, Codex, Antigravity, Gemini CLI, Hermes, Cursor, Pi, Zed, and the Gemini web app."
+      content="11 MB local-first macOS app and native Rust Hybrid MCP server uniting your shared AI agent memory bank and structured research knowledge base in plain Markdown across Claude Code, Codex, Antigravity, Gemini, Hermes, Cursor, Pi, and Zed."
     />
     <style>
       :root {
@@ -597,11 +597,12 @@
 
     <main>
       <div class="wrap hero" id="install">
-        <h1>One memory folder for every AI coding agent.</h1>
+        <h1>One local memory bank and knowledge base for all AI agents.</h1>
         <p class="hero-sub">
-          MemoryDeck keeps your rules, playbooks, and project decisions in plain local Markdown —
-          wired automatically into Claude Code, Codex, Antigravity, Gemini CLI, Hermes, Cursor, Pi,
-          Zed, and the Gemini web app.
+          MemoryDeck keeps your agent memory (decisions, rules, skills, task locks) and your
+          structured research library (papers, reports, articles, docs) in plain local Markdown —
+          wired automatically across Claude Code, Codex, Antigravity, Gemini CLI, Gemini Web &amp;
+          Mobile, Hermes, Cursor, Pi, and Zed.
         </p>
 
         <div class="install-box">
@@ -610,8 +611,9 @@
               <button class="tab-btn" role="tab" aria-selected="true" data-tab="brew">Homebrew</button>
               <button class="tab-btn" role="tab" aria-selected="false" data-tab="curl">curl</button>
               <button class="tab-btn" role="tab" aria-selected="false" data-tab="npx">npx</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="skills">Skills only</button>
             </div>
-            <span class="win-dim mono" id="install-note">macOS 12+ · Apple Silicon</span>
+            <span class="win-dim mono" id="install-note">macOS 12+ · Apple Silicon · 11 MB native app</span>
           </div>
           <div class="install-body">
             <code class="install-cmd mono" id="install-cmd">brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck && brew install --cask memorydeck</code>
@@ -619,7 +621,7 @@
           </div>
         </div>
         <p class="meta-note">
-          MIT open-core · Zero telemetry · Never mutates your Markdown · Opens directly in Obsidian whenever you want.
+          MIT open-core · 11 MB native Rust app · Zero telemetry · Never mutates your Markdown · Opens directly in Obsidian whenever you want.
         </p>
 
         <div class="window-frame" aria-label="MemoryDeck macOS application preview">
@@ -627,10 +629,12 @@
             <div>
               <div class="traffic"><span></span><span></span><span></span></div>
               <ul class="win-nav">
-                <li class="active"><span>Home</span><span class="tabular">4</span></li>
+                <li class="active"><span>Home</span><span class="tabular">8</span></li>
                 <li><span>Agents</span><span class="tabular">12</span></li>
-                <li><span>Playbooks</span><span class="tabular">6</span></li>
+                <li><span>Playbooks</span><span class="tabular">5</span></li>
                 <li><span>Memory</span><span class="tabular">24</span></li>
+                <li><span>Sources</span><span class="tabular">12</span></li>
+                <li><span>Devices</span><span class="tabular">3</span></li>
                 <li><span>Sync</span></li>
               </ul>
             </div>
@@ -639,8 +643,8 @@
           <div class="win-main">
             <div class="win-head">
               <div>
-                <h3>4 agents in sync</h3>
-                <div class="win-dim">Silent background watcher &amp; local hybrid search active</div>
+                <h3>8 agents in sync</h3>
+                <div class="win-dim">Shared memory bank (02_memory/) &amp; research library (06_sources/) live</div>
               </div>
               <span class="win-dim mono tabular">769 tok / turn</span>
             </div>
@@ -658,6 +662,10 @@
                 <span class="win-dim mono">~/.gemini/config/mcp_config.json</span>
               </div>
               <div class="win-row">
+                <span><span class="dot"></span>Gemini Web &amp; Mobile</span>
+                <span class="win-dim mono">OAuth 2.1 · Streamable HTTP MCP</span>
+              </div>
+              <div class="win-row">
                 <span><span class="dot"></span>Nous Hermes Agent</span>
                 <span class="win-dim mono">~/.hermes/config.yaml · 1,507 / 2,200 chars</span>
               </div>
@@ -668,27 +676,27 @@
 
       <section id="how">
         <div class="wrap">
-          <h2 class="sec-title">Quiet infrastructure, zero copy-paste.</h2>
+          <h2 class="sec-title">Memory bank and knowledge base, built as one calm system.</h2>
           <p class="sec-lead">
-            Every coding agent invents its own config format and folder path. MemoryDeck turns that drift into one calm, versioned Markdown folder.
+            Distilled agent memory stays clean in <code>02_memory/</code> while organized papers, reports, blog posts, and technical docs live in their own <code>06_sources/</code> library — searchable by every agent in 41 ms.
           </p>
           <div class="grid-3">
             <div class="pillar">
-              <h3>Install an agent, it already knows you</h3>
+              <h3>Shared memory + structured sources</h3>
               <p>
-                Add Cursor, Gemini CLI, Pi, or Zed tomorrow. MemoryDeck detects it automatically, snapshots your dotfiles before touching them, and merges TOML, YAML, or JSON cleanly.
+                Built-in skills (<code>memorydeck-vault-hygiene</code> and <code>memorydeck-source-ingest</code>) turn any raw paper, PDF, or article into a zero-fabrication Markdown reference in <code>06_sources/</code> that future decisions cite with <code>[[wikilinks]]</code>.
               </p>
             </div>
             <div class="pillar">
-              <h3>72% smaller context footprint</h3>
+              <h3>78% leaner MCP, 11 MB footprint</h3>
               <p>
-                Four multiplexed Rust MCP tools replace bloated 16-tool servers. Hybrid SQLite FTS5 + local Ollama vector search runs on your Mac in 41 ms without touching the cloud.
+                Four unified Rust tools (<code>memorydeck_find</code>, <code>memorydeck_read</code>, <code>memorydeck_write</code>, <code>memorydeck_claim</code>) replace bloated 16-tool servers. Hybrid SQLite FTS5 + local Ollama search runs locally in 41 ms.
               </p>
             </div>
             <div class="pillar">
-              <h3>Built for multi-Mac workflows</h3>
+              <h3>One-click multi-Mac &amp; cloud sync</h3>
               <p>
-                Sync Markdown peer-to-peer with Syncthing while keeping SQLite indexes local per Mac and Git history owned cleanly by your primary machine.
+                Pair your Mac mini and MacBook right inside the Devices tab with zero CLI commands, sync all linked devices in one click, and connect Gemini Web &amp; Mobile over built-in OAuth 2.1.
               </p>
             </div>
           </div>
@@ -738,8 +746,14 @@
               <tr>
                 <td>Cold MCP startup &amp; handshake</td>
                 <td class="num">8,283 ms</td>
-                <td class="num"><strong>91 ms</strong></td>
-                <td class="num gain">91× faster</td>
+                <td class="num"><strong>64 ms</strong></td>
+                <td class="num gain">129× faster</td>
+              </tr>
+              <tr>
+                <td>macOS app bundle footprint</td>
+                <td class="num">~180 MB (Electron)</td>
+                <td class="num"><strong>11 MB (2.6 MB MCP)</strong></td>
+                <td class="num gain">16× lighter</td>
               </tr>
             </tbody>
           </table>
@@ -768,14 +782,14 @@
           </div>
 
           <div class="callout">
-            <h3 style="font-size: 16px; margin-bottom: 6px;">Connect directly to gemini.google.com</h3>
+            <h3 style="font-size: 16px; margin-bottom: 6px;">Connect directly to gemini.google.com with built-in OAuth 2.1</h3>
             <p style="margin: 0; font-size: 14px; color: var(--ink-2);">
-              Consumer Gemini web and mobile apps connect to custom MCP servers over Streamable HTTP.
-              Start MemoryDeck's built-in HTTP server with a Bearer token, expose it over Tailscale Funnel or Cloudflare Tunnel, and paste the <code>/mcp</code> URL under
-              <strong>Settings → Connected Apps → Custom apps</strong>.
+              Consumer Gemini web and mobile apps connect over Streamable HTTP + OAuth 2.1.
+              MemoryDeck ships built-in OAuth 2.1 (PKCE + Dynamic Client Registration) locked by your private passcode. Expose port <code>7842</code> over Cloudflare Tunnel or Tailscale Funnel, paste the <code>/mcp</code> URL under
+              <strong>Settings → Connected Apps → Custom apps</strong>, and approve once in your browser.
             </p>
-            <pre><code>memorydeck-mcp --http --port 7842 --token "your-long-secret"
-tailscale funnel 7842   # exposes https://&lt;your-mac&gt;.ts.net/mcp</code></pre>
+            <pre><code>memorydeck-mcp --http --port 7842 --token "$(openssl rand -hex 24)"
+cloudflared tunnel --url http://127.0.0.1:7842   # exposes https://&lt;host&gt;.trycloudflare.com/mcp</code></pre>
           </div>
         </div>
       </section>
@@ -854,15 +868,19 @@ tailscale funnel 7842   # exposes https://&lt;your-mac&gt;.ts.net/mcp</code></pr
       const commands = {
         brew: {
           cmd: "brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck && brew install --cask memorydeck",
-          note: "Homebrew Cask · macOS 12+ Apple Silicon",
+          note: "Homebrew Cask · macOS 12+ Apple Silicon · 11 MB native app",
         },
         curl: {
           cmd: "curl -fsSL https://raw.githubusercontent.com/lucaswychan/memory-deck/main/install.sh | bash",
-          note: "Installs MemoryDeck.app, links CLI + MCP & syncs detected agents",
+          note: "Installs MemoryDeck.app, links CLI + MCP, seeds official skills & syncs detected agents",
         },
         npx: {
           cmd: "npx github:lucaswychan/memory-deck install",
           note: "Zero-dependency Node launcher · macOS 12+",
+        },
+        skills: {
+          cmd: "npx skills add lucaswychan/memory-deck",
+          note: "Installs memorydeck-vault-hygiene & memorydeck-source-ingest directly from GitHub",
         },
       };
 

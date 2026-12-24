@@ -5,7 +5,7 @@ cask "memorydeck" do
   url "https://github.com/lucaswychan/memory-deck/releases/download/v#{version}/MemoryDeck_#{version}_aarch64.dmg",
       verified: "github.com/lucaswychan/memory-deck/"
   name "MemoryDeck"
-  desc "One local Markdown memory bank and native Rust MCP server for every AI coding agent"
+  desc "One local Markdown memory bank, knowledge base, and Rust MCP server for all AI agents"
   homepage "https://lucaswychan.github.io/memory-deck/"
 
   depends_on macos: ">= :monterey"

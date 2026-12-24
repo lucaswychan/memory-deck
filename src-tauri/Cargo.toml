@@ -1,7 +1,7 @@
 [package]
 name = "memorydeck"
 version = "1.0.0"
-description = "MemoryDeck — Local-first macOS Dashboard & Menu Bar app for shared AI agent memory, skills, rules, claims, and MCP wiring"
+description = "MemoryDeck — One local memory bank and knowledge base for all AI agents"
 authors = ["Lucas Chan"]
 edition = "2021"
 default-run = "memorydeck"

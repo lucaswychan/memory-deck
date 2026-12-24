@@ -126,7 +126,7 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
                 Welcome to MemoryDeck
               </h1>
               <p className="text-[14px] leading-relaxed" style={{ color: "var(--ink-2)" }}>
-                Teach one AI coding agent once. Every agent on your Mac remembers it automatically, stored as plain Markdown in{" "}
+                One local memory bank and knowledge base for all your AI agents. Decisions, skills, and organized research sources live as plain Markdown in{" "}
                 <span className="font-mono text-xs">{vaultDisplay}</span>.
               </p>
             </div>
