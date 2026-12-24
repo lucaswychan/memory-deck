@@ -12,6 +12,7 @@ use memorydeck_lib::{
         detect_ollama_status, find_backlinks, index_vault_hybrid_if_changed, search_vault_hybrid,
         write_structured_memory_note,
     },
+    oauth::{base64_decode, parse_form_urlencoded, OAuthStore},
     vault::{
         compute_budget_metrics, create_claim, read_vault_section_or_lines, release_claim,
         scan_claims, scan_memory_notes, write_vault_file,
@@ -604,22 +605,32 @@ fn read_http_body<R: BufRead>(
     }
 }
 
-/// Lightweight Streamable HTTP MCP transport (`POST /mcp` or `POST /mcp/<TOKEN>`)
+/// Lightweight Streamable HTTP MCP transport (`POST /mcp`) with built-in OAuth 2.1 + PKCE + DCR
 /// for Gemini Web/Mobile Custom Apps behind Cloudflare Tunnel or Tailscale Funnel.
 fn run_streamable_http(opts: CliOpts) {
     let addr = format!("127.0.0.1:{}", opts.port);
     let listener = TcpListener::bind(&addr).expect("Failed to bind Streamable HTTP MCP port");
+    let oauth_path = opts
+        .index_dir
+        .parent()
+        .unwrap_or(&opts.index_dir)
+        .join("oauth_tokens.json");
+    let oauth_store = std::sync::Arc::new(OAuthStore::load(
+        &oauth_path,
+        opts.auth_token.clone().unwrap_or_default(),
+    ));
     let shared_opts = std::sync::Arc::new(opts);
     eprintln!(
-        "MemoryDeck Streamable HTTP MCP listening on http://{addr}/mcp (vault: {})",
+        "MemoryDeck Streamable HTTP MCP + OAuth 2.1 listening on http://{addr}/mcp (vault: {})",
         shared_opts.vault.display()
     );
     if shared_opts.auth_token.is_some() {
-        eprintln!("Token protection enabled (Bearer header or /mcp/<token> path).");
+        eprintln!("OAuth 2.1 (PKCE + DCR) + Bearer token protection enabled.");
     }
 
     for stream in listener.incoming().flatten() {
         let opts_ref = std::sync::Arc::clone(&shared_opts);
+        let oauth_ref = std::sync::Arc::clone(&oauth_store);
         std::thread::spawn(move || {
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
@@ -630,13 +641,18 @@ fn run_streamable_http(opts: CliOpts) {
             }
             let parts: Vec<&str> = req_line.split_whitespace().collect();
             let method = parts.first().copied().unwrap_or("");
-            let raw_path = parts.get(1).copied().unwrap_or("/");
-            let path = raw_path.split('?').next().unwrap_or(raw_path).trim_end_matches('/');
-            let norm_path = if path.is_empty() { "/" } else { path };
+            let raw_target = parts.get(1).copied().unwrap_or("/");
+            let (raw_path, query_str) = raw_target.split_once('?').unwrap_or((raw_target, ""));
+            let trimmed_path = raw_path.trim_end_matches('/');
+            let norm_path = if trimmed_path.is_empty() { "/" } else { trimmed_path };
 
             let mut content_length: usize = 0;
             let mut is_chunked = false;
             let mut auth_header = String::new();
+            let mut content_type_req = String::new();
+            let mut host_header = String::new();
+            let mut fwd_host = String::new();
+            let mut fwd_proto = String::new();
             loop {
                 let mut hline = String::new();
                 if reader.read_line(&mut hline).is_err()
@@ -648,15 +664,39 @@ fn run_streamable_http(opts: CliOpts) {
                 }
                 if let Some((k, v)) = hline.split_once(':') {
                     let kl = k.trim().to_lowercase();
-                    if kl == "content-length" {
-                        content_length = v.trim().parse().unwrap_or(0);
-                    } else if kl == "transfer-encoding" && v.to_lowercase().contains("chunked") {
-                        is_chunked = true;
-                    } else if kl == "authorization" {
-                        auth_header = v.trim().to_string();
+                    let val = v.trim();
+                    match kl.as_str() {
+                        "content-length" => content_length = val.parse().unwrap_or(0),
+                        "transfer-encoding" if val.to_lowercase().contains("chunked") => {
+                            is_chunked = true;
+                        }
+                        "authorization" => auth_header = val.to_string(),
+                        "content-type" => content_type_req = val.to_lowercase(),
+                        "host" => host_header = val.to_string(),
+                        "x-forwarded-host" => fwd_host = val.to_string(),
+                        "x-forwarded-proto" => fwd_proto = val.to_string(),
+                        _ => {}
                     }
                 }
             }
+
+            let effective_host = if !fwd_host.is_empty() {
+                fwd_host
+            } else if !host_header.is_empty() {
+                host_header
+            } else {
+                format!("127.0.0.1:{}", opts_ref.port)
+            };
+            let is_local = effective_host.starts_with("127.0.0.1")
+                || effective_host.starts_with("localhost");
+            let scheme = if !fwd_proto.is_empty() {
+                fwd_proto
+            } else if is_local {
+                "http".to_string()
+            } else {
+                "https".to_string()
+            };
+            let origin = format!("{scheme}://{effective_host}");
 
             let write_resp = |status: &str, content_type: &str, extra_headers: &str, body: &str| {
                 let mut w = &stream;
@@ -685,17 +725,171 @@ fn run_streamable_http(opts: CliOpts) {
                     "status": "ok",
                     "server": "memorydeck-mcp",
                     "version": "1.0.0",
-                    "transport": "streamable-http"
+                    "transport": "streamable-http",
+                    "oauth": true
                 })
                 .to_string();
                 write_resp("200 OK", "application/json", "", &health);
                 return;
             }
 
-            // Auth check: accept Authorization: Bearer <token> OR capability path /mcp/<token>
+            // --- OAuth 2.1 Discovery Metadata (RFC 9728 + RFC 8414 + OIDC) ---
+            if method == "GET" && norm_path.starts_with("/.well-known/oauth-protected-resource") {
+                let meta = OAuthStore::protected_resource_metadata(&origin).to_string();
+                write_resp("200 OK", "application/json", "", &meta);
+                return;
+            }
+            if method == "GET"
+                && (norm_path.starts_with("/.well-known/oauth-authorization-server")
+                    || norm_path.starts_with("/.well-known/openid-configuration"))
+            {
+                let meta = OAuthStore::auth_server_metadata(&origin).to_string();
+                write_resp("200 OK", "application/json", "", &meta);
+                return;
+            }
+
+            // --- RFC 7591 Dynamic Client Registration ---
+            if method == "POST" && (norm_path == "/oauth/register" || norm_path == "/register") {
+                let body_buf = read_http_body(&mut reader, content_length, is_chunked)
+                    .unwrap_or_else(|_| b"{}".to_vec());
+                let req_val: Value = serde_json::from_slice(&body_buf).unwrap_or_else(|_| json!({}));
+                let reg = oauth_ref.register_client(&req_val).to_string();
+                write_resp("201 Created", "application/json", "Cache-Control: no-store\r\n", &reg);
+                return;
+            }
+
+            // --- Interactive OAuth 2.1 Authorize Endpoint ---
+            if norm_path == "/oauth/authorize" || norm_path == "/authorize" {
+                if method == "GET" {
+                    let params = parse_form_urlencoded(query_str);
+                    let html = OAuthStore::render_authorize_html(&params, None);
+                    write_resp("200 OK", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", &html);
+                    return;
+                }
+                if method == "POST" {
+                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked) {
+                        Ok(b) => b,
+                        Err(_) => {
+                            write_resp("400 Bad Request", "text/plain", "", "Invalid form body");
+                            return;
+                        }
+                    };
+                    let form_str = String::from_utf8_lossy(&body_buf);
+                    let params = parse_form_urlencoded(&form_str);
+                    let passcode = params.get("passcode").map(|s| s.as_str()).unwrap_or("");
+                    let client_id = params.get("client_id").cloned().unwrap_or_default();
+                    let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
+                    let state = params.get("state").cloned().unwrap_or_default();
+                    let code_challenge = params
+                        .get("code_challenge")
+                        .filter(|s| !s.is_empty())
+                        .cloned();
+                    let code_challenge_method = params
+                        .get("code_challenge_method")
+                        .filter(|s| !s.is_empty())
+                        .cloned();
+                    let scope = params.get("scope").cloned().unwrap_or_default();
+
+                    match oauth_ref.create_auth_code(
+                        passcode,
+                        client_id,
+                        redirect_uri.clone(),
+                        code_challenge,
+                        code_challenge_method,
+                        scope,
+                    ) {
+                        Ok(code) => {
+                            let sep = if redirect_uri.contains('?') { "&" } else { "?" };
+                            let mut loc = format!(
+                                "{redirect_uri}{sep}code={}",
+                                urlencoding::encode(&code)
+                            );
+                            if !state.is_empty() {
+                                loc.push_str(&format!("&state={}", urlencoding::encode(&state)));
+                            }
+                            let extra = format!("Location: {loc}\r\nCache-Control: no-store\r\n");
+                            write_resp("302 Found", "text/plain", &extra, "Redirecting...");
+                        }
+                        Err(err_msg) => {
+                            let html = OAuthStore::render_authorize_html(&params, Some(err_msg));
+                            write_resp("401 Unauthorized", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", &html);
+                        }
+                    }
+                    return;
+                }
+            }
+
+            // --- OAuth 2.1 Token Endpoint ---
+            if method == "POST" && (norm_path == "/oauth/token" || norm_path == "/token") {
+                let body_buf = match read_http_body(&mut reader, content_length, is_chunked) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        write_resp(
+                            "400 Bad Request",
+                            "application/json",
+                            "",
+                            r#"{"error":"invalid_request","error_description":"incomplete body"}"#,
+                        );
+                        return;
+                    }
+                };
+                let body_str = String::from_utf8_lossy(&body_buf);
+                let params = if content_type_req.contains("application/json")
+                    || body_str.trim_start().starts_with('{')
+                {
+                    let mut m = std::collections::HashMap::new();
+                    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&body_str) {
+                        for (k, v) in obj {
+                            if let Some(s) = v.as_str() {
+                                m.insert(k, s.to_string());
+                            }
+                        }
+                    }
+                    m
+                } else {
+                    parse_form_urlencoded(&body_str)
+                };
+
+                let basic_auth = auth_header
+                    .strip_prefix("Basic ")
+                    .or_else(|| auth_header.strip_prefix("basic "))
+                    .and_then(base64_decode)
+                    .and_then(|decoded| {
+                        decoded
+                            .split_once(':')
+                            .map(|(u, p)| (u.to_string(), p.to_string()))
+                    });
+
+                match oauth_ref.exchange_token(&params, basic_auth) {
+                    Ok(tok_json) => {
+                        write_resp(
+                            "200 OK",
+                            "application/json",
+                            "Cache-Control: no-store\r\nPragma: no-cache\r\n",
+                            &tok_json.to_string(),
+                        );
+                    }
+                    Err((err, desc)) => {
+                        let body = json!({ "error": err, "error_description": desc }).to_string();
+                        write_resp(
+                            "400 Bad Request",
+                            "application/json",
+                            "Cache-Control: no-store\r\n",
+                            &body,
+                        );
+                    }
+                }
+                return;
+            }
+
+            // Auth check for MCP endpoints: OAuth access token OR master Bearer passcode OR /mcp/<passcode>
             let (authorized, valid_mcp_path) = match opts_ref.auth_token {
                 Some(ref expected) => {
-                    let bearer_ok = auth_header == format!("Bearer {expected}");
+                    let bearer_ok = auth_header
+                        .strip_prefix("Bearer ")
+                        .or_else(|| auth_header.strip_prefix("bearer "))
+                        .map(|tok| oauth_ref.is_valid_bearer(tok.trim()))
+                        .unwrap_or(false);
                     let secret_path = format!("/mcp/{expected}");
                     let path_secret_ok = norm_path == secret_path;
                     let base_mcp_path = norm_path == "/mcp" || norm_path == "/";
@@ -705,10 +899,13 @@ fn run_streamable_http(opts: CliOpts) {
             };
 
             if !authorized {
+                let www_auth = format!(
+                    "WWW-Authenticate: Bearer realm=\"MemoryDeck\", resource_metadata=\"{origin}/.well-known/oauth-protected-resource\"\r\n"
+                );
                 write_resp(
                     "401 Unauthorized",
                     "application/json",
-                    "",
+                    &www_auth,
                     r#"{"error":"unauthorized"}"#,
                 );
                 return;

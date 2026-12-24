@@ -5,6 +5,7 @@ pub mod config;
 pub mod config_merge;
 pub mod manifest;
 pub mod mcp;
+pub mod oauth;
 pub mod sync_git;
 pub mod vault;
 pub mod watcher;
