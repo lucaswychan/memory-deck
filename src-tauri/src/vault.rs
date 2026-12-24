@@ -948,6 +948,7 @@ pub fn ensure_vault_ignore_rules(vault_path: &Path) {
     }
 
     // Untrack any previously staged device presence files so Syncthing IDs never enter Git history
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if vault_path.join(".git").exists() {
         let git = crate::config::resolve_binary_abs("git")
             .map(|p| p.to_string_lossy().to_string())

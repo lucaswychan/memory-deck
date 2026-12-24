@@ -78,11 +78,17 @@ export function resolveWikilinkPath(target: string, knownPaths: string[]): strin
     const pl = p.toLowerCase();
     if (pl === lowerMd || pl === lowerClean) return p;
   }
+  const strippedPrefix = lowerClean.replace(/^(adr|fact|lesson|src)-/, "");
   for (const p of knownPaths) {
     const pl = p.toLowerCase();
     const base = pl.split("/").pop() ?? pl;
     const stem = base.replace(/\.md$/, "");
-    if (base === lowerMd || stem === lowerClean || stem.startsWith(`${lowerClean}-`)) {
+    if (
+      base === lowerMd ||
+      stem === lowerClean ||
+      stem.startsWith(`${lowerClean}-`) ||
+      (strippedPrefix !== lowerClean && (stem === strippedPrefix || stem.startsWith(`${strippedPrefix}-`)))
+    ) {
       return p;
     }
   }

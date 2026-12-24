@@ -732,6 +732,7 @@ fn compute_vault_fingerprint(vault_path: &Path) -> String {
             acc = acc.wrapping_mul(0x100000001b3);
         }
     };
+    let mut records: Vec<(String, u64, u128)> = Vec::new();
     for entry in WalkDir::new(vault_path).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
         !matches!(n.as_ref(), ".git" | ".obsidian" | ".trash" | ".index" | "node_modules")
@@ -749,14 +750,18 @@ fn compute_vault_fingerprint(vault_path: &Path) -> String {
             continue;
         }
         if let Ok(meta) = fs::metadata(path) {
-            let mtime = meta
+            let mtime_ns = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
+                .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            mix(&format!("{}|{}|{}\n", path.display(), meta.len(), mtime));
+            records.push((path.to_string_lossy().to_string(), meta.len(), mtime_ns));
         }
+    }
+    records.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, len, mtime_ns) in records {
+        mix(&format!("{p}|{len}|{mtime_ns}\n"));
     }
     format!("{acc:016x}")
 }
@@ -1173,9 +1178,10 @@ pub fn write_structured_memory_note(
             .join("\n")
     };
 
+    let title_yaml = serde_json::to_string(title).unwrap_or_else(|_| format!("\"{}\"", title.replace('"', "\\\"")));
+    let clean_heading = title.replace('\r', " ").replace('\n', " ");
     let content = format!(
-        "---\nid: \"{id}\"\ntitle: \"{}\"\ntype: \"{note_type}\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"{agent_id}\"\nmachine: \"{host}\"\ntags:\n{tags_yaml}\n---\n\n# {title}\n\n{}\n",
-        title.replace('"', "\\\""),
+        "---\nid: \"{id}\"\ntitle: {title_yaml}\ntype: \"{note_type}\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"{agent_id}\"\nmachine: \"{host}\"\ntags:\n{tags_yaml}\n---\n\n# {clean_heading}\n\n{}\n",
         body.trim()
     );
     fs::write(&full_path, content)?;

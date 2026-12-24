@@ -235,3 +235,100 @@ html.dark {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ==========================================================================
+   MemoryDeck Mobile (Native Tauri iOS + /app Installable iPhone PWA)
+   Scoped cleanly so macOS desktop density is completely untouched.
+   ========================================================================== */
+
+html.mobile-root,
+html.mobile-root body {
+  height: 100dvh;
+  max-height: 100dvh;
+  width: 100vw;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.mobile-shell button,
+.mobile-shell a,
+.mobile-shell [role="button"] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Mandatory 16px floor on iOS Safari / WKWebView so focus never triggers viewport zoom */
+.mobile-shell input,
+.mobile-shell textarea,
+.mobile-shell select {
+  font-size: 16px !important;
+  line-height: 1.45;
+}
+
+.mobile-scroll {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile-row:active {
+  background-color: var(--row-hover);
+}
+
+.mobile-press {
+  transition: transform 90ms ease, opacity 90ms ease;
+}
+.mobile-press:active {
+  transform: scale(0.975);
+  opacity: 0.88;
+}
+
+.mobile-frosted-bar {
+  background-color: rgba(251, 251, 250, 0.86);
+  background-color: color-mix(in srgb, var(--canvas) 82%, transparent);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
+
+html.dark .mobile-frosted-bar {
+  background-color: rgba(20, 20, 19, 0.86);
+  background-color: color-mix(in srgb, var(--canvas) 82%, transparent);
+}
+
+@keyframes mobile-slide-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes mobile-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.animate-mobile-slide-in {
+  animation: mobile-slide-in 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.animate-mobile-sheet-up {
+  animation: mobile-sheet-up 240ms cubic-bezier(0.32, 0.72, 0, 1);
+}

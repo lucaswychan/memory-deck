@@ -90,7 +90,7 @@ pub fn random_hex(num_bytes: usize) -> String {
     s
 }
 
-/// Constant-time string comparison to avoid timing side channels on passcodes/tokens.
+/// Constant-time string comparison to avoid timing side channels on fixed-length tokens.
 pub fn ct_eq(a: &str, b: &str) -> bool {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
@@ -102,6 +102,17 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Length-hiding constant-time secret comparison via SHA-256 digest XOR.
+pub fn ct_eq_secret(a: &str, b: &str) -> bool {
+    let ha = sha256(a.as_bytes());
+    let hb = sha256(b.as_bytes());
+    let mut diff = 0u8;
+    for (&x, &y) in ha.iter().zip(hb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0 && a.len() == b.len()
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 (for OAuth 2.1 PKCE S256 verification).
@@ -338,14 +349,18 @@ impl OAuthStore {
         }
     }
 
-    pub fn validate_passcode(&self, candidate: &str) -> bool {
-        !self.passcode.is_empty() && ct_eq(candidate.trim(), &self.passcode)
+    pub fn has_passcode(&self) -> bool {
+        !self.passcode.is_empty()
     }
 
-    /// Accepts either the static master passcode OR any issued unexpired OAuth access token.
-    pub fn is_valid_bearer(&self, token: &str) -> bool {
-        if !self.passcode.is_empty() && ct_eq(token, &self.passcode) {
-            return true;
+    pub fn validate_passcode(&self, candidate: &str) -> bool {
+        !self.passcode.is_empty() && ct_eq_secret(candidate.trim(), &self.passcode)
+    }
+
+    /// Checks ONLY issued, unexpired OAuth/mobile session tokens (never accepts raw master passcode).
+    pub fn is_valid_issued_token(&self, token: &str) -> bool {
+        if token.is_empty() {
+            return false;
         }
         let Ok(mut inner) = self.inner.lock() else {
             return false;
@@ -357,6 +372,84 @@ impl OAuthStore {
             .get(token)
             .map(|t| t.expires_at > now)
             .unwrap_or(false)
+    }
+
+    /// Accepts either the static master passcode OR any issued unexpired OAuth/mobile access token.
+    pub fn is_valid_bearer(&self, token: &str) -> bool {
+        if !self.passcode.is_empty() && ct_eq_secret(token, &self.passcode) {
+            return true;
+        }
+        self.is_valid_issued_token(token)
+    }
+
+    /// Issue a 30-day persisted session token for MemoryDeck Mobile (iOS app / PWA).
+    /// Shows up in Desktop DevicesView under connected cloud apps with one-click revocation.
+    pub fn issue_mobile_session(&self, device_name: &str) -> IssuedToken {
+        let now = now_epoch();
+        let clean_name: String = device_name
+            .trim()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_' || *c == '.')
+            .take(40)
+            .collect();
+        let display_name = if clean_name.is_empty() {
+            "MemoryDeck Mobile".to_string()
+        } else {
+            format!("MemoryDeck Mobile ({clean_name})")
+        };
+        let client_id = format!(
+            "memorydeck-mobile-{}",
+            clean_name
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .trim_matches('-')
+        );
+        let client_id = if client_id == "memorydeck-mobile-" {
+            "memorydeck-mobile".to_string()
+        } else {
+            client_id
+        };
+
+        let access_token = format!("md_at_{}", random_hex(24));
+        let refresh_token = format!("md_rt_{}", random_hex(24));
+        let issued = IssuedToken {
+            access_token: access_token.clone(),
+            refresh_token,
+            client_id: client_id.clone(),
+            scope: "vault:read vault:write".to_string(),
+            expires_at: now + ACCESS_TOKEN_TTL_SECS,
+        };
+
+        if let Ok(mut inner) = self.inner.lock() {
+            self.reload_if_changed_locked(&mut inner);
+            inner.clients.entry(client_id.clone()).or_insert_with(|| RegisteredClient {
+                client_id,
+                client_secret: None,
+                client_name: display_name,
+                redirect_uris: Vec::new(),
+                token_endpoint_auth_method: "none".to_string(),
+            });
+            // Prune expired tokens before saving
+            inner.tokens.retain(|_, t| t.expires_at > now);
+            inner.tokens.insert(access_token, issued.clone());
+            self.save_locked(&mut inner);
+        }
+        issued
+    }
+
+    /// Revoke an active access token (e.g. on mobile logout).
+    pub fn revoke_token(&self, token: &str) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        self.reload_if_changed_locked(&mut inner);
+        let removed = inner.tokens.remove(token).is_some();
+        if removed {
+            self.save_locked(&mut inner);
+        }
+        removed
     }
 
     /// RFC 9728 Protected Resource Metadata
@@ -479,6 +572,26 @@ impl OAuthStore {
 
         if let Ok(mut inner) = self.inner.lock() {
             self.reload_if_changed_locked(&mut inner);
+            // Bound DCR client table (max 128) to prevent unbounded disk/memory growth
+            if inner.clients.len() >= 128 {
+                let now = now_epoch();
+                let active_cids: std::collections::HashSet<String> = inner
+                    .tokens
+                    .values()
+                    .filter(|t| t.expires_at > now)
+                    .map(|t| t.client_id.clone())
+                    .collect();
+                let evict_keys: Vec<String> = inner
+                    .clients
+                    .keys()
+                    .filter(|k| !active_cids.contains(*k))
+                    .take(32)
+                    .cloned()
+                    .collect();
+                for k in evict_keys {
+                    inner.clients.remove(&k);
+                }
+            }
             inner.clients.insert(client_id.clone(), record);
             self.save_locked(&mut inner);
         }
@@ -516,21 +629,37 @@ impl OAuthStore {
             return Err("Invalid MemoryDeck passcode.");
         }
         if redirect_uri.is_empty()
-            || (!redirect_uri.starts_with("https://") && !redirect_uri.starts_with("http://localhost"))
+            || redirect_uri.chars().any(|c| c.is_control())
         {
             return Err("Invalid redirect_uri.");
         }
+        let parsed_redir = url::Url::parse(&redirect_uri).map_err(|_| "Invalid redirect_uri.")?;
+        let scheme = parsed_redir.scheme();
+        let host = parsed_redir.host_str().unwrap_or("");
+        let is_loopback_http = scheme == "http"
+            && matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+        if scheme != "https" && !is_loopback_http {
+            return Err("Invalid redirect_uri.");
+        }
         let code = format!("md_code_{}", random_hex(24));
-        let pending = PendingAuthCode {
-            code: code.clone(),
-            client_id,
-            redirect_uri,
-            code_challenge,
-            code_challenge_method,
-            scope,
-            expires_at: now_epoch() + AUTH_CODE_TTL_SECS,
-        };
         if let Ok(mut inner) = self.inner.lock() {
+            self.reload_if_changed_locked(&mut inner);
+            if let Some(client) = inner.clients.get(&client_id) {
+                if !client.redirect_uris.is_empty()
+                    && !client.redirect_uris.iter().any(|u| u == &redirect_uri)
+                {
+                    return Err("redirect_uri is not registered for this client.");
+                }
+            }
+            let pending = PendingAuthCode {
+                code: code.clone(),
+                client_id,
+                redirect_uri,
+                code_challenge,
+                code_challenge_method,
+                scope,
+                expires_at: now_epoch() + AUTH_CODE_TTL_SECS,
+            };
             let now = now_epoch();
             inner.codes.retain(|_, v| v.expires_at > now);
             inner.codes.insert(code.clone(), pending);
@@ -562,13 +691,16 @@ impl OAuthStore {
         self.reload_if_changed_locked(&mut inner);
         let now = now_epoch();
 
-        // If client registered with a secret, verify secret when provided
+        // Confidential clients registered with a client_secret must always present the matching secret
         if let Some(client) = inner.clients.get(&req_client_id) {
-            if let (Some(expected_sec), Some(provided_sec)) =
-                (&client.client_secret, &req_client_secret)
-            {
-                if !ct_eq(expected_sec, provided_sec) {
-                    return Err(("invalid_client", "client_secret mismatch"));
+            if let Some(ref expected_sec) = client.client_secret {
+                if client.token_endpoint_auth_method != "none" {
+                    let provided = req_client_secret
+                        .as_deref()
+                        .ok_or(("invalid_client", "missing client_secret"))?;
+                    if !ct_eq_secret(expected_sec, provided) {
+                        return Err(("invalid_client", "client_secret mismatch"));
+                    }
                 }
             }
         }
@@ -640,6 +772,14 @@ impl OAuthStore {
                     .find(|(_, t)| ct_eq(&t.refresh_token, rt))
                     .map(|(k, _)| k.clone())
                     .ok_or(("invalid_grant", "unknown refresh_token"))?;
+                if let Some(existing) = inner.tokens.get(&old_key) {
+                    if !req_client_id.is_empty()
+                        && !existing.client_id.is_empty()
+                        && req_client_id != existing.client_id
+                    {
+                        return Err(("invalid_grant", "refresh_token client_id mismatch"));
+                    }
+                }
                 let old = inner.tokens.remove(&old_key).unwrap();
                 let access_token = format!("md_at_{}", random_hex(24));
                 let refresh_token = format!("md_rt_{}", random_hex(24));

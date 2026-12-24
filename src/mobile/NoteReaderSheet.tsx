@@ -1,0 +1,262 @@
+import React, { useMemo } from "react";
+import { ChevronLeft, Copy, Pencil } from "lucide-react";
+import { MarkdownView, splitFrontmatter } from "../components/MarkdownView";
+import type { MobileNotePayload } from "./mobileTypes";
+
+interface NoteReaderSheetProps {
+  note: MobileNotePayload | null;
+  loading: boolean;
+  backLabel: string;
+  onBack: () => void;
+  onOpenWikilink: (target: string) => void;
+  onEdit: (note: MobileNotePayload) => void;
+  onCopyCitation: (relPath: string) => void;
+}
+
+function formatHktTime(unixSec: number): string {
+  if (!unixSec) return "";
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Hong_Kong",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(unixSec * 1000)) + " HKT";
+  } catch {
+    return "";
+  }
+}
+
+export function NoteReaderSheet({
+  note,
+  loading,
+  backLabel,
+  onBack,
+  onOpenWikilink,
+  onEdit,
+  onCopyCitation,
+}: NoteReaderSheetProps) {
+  const parsed = useMemo(() => splitFrontmatter(note?.content ?? ""), [note?.content]);
+
+  const title = useMemo(() => {
+    if (parsed.meta.title) return parsed.meta.title;
+    const heading = parsed.body.match(/^#\s+(.+)$/m);
+    if (heading) return heading[1].trim();
+    return note?.rel_path.split("/").pop()?.replace(/\.md$/i, "") ?? "Note";
+  }, [parsed, note?.rel_path]);
+
+  // Avoid rendering the exact same H1 twice when YAML title matches leading Markdown `# Heading`
+  const displayBody = useMemo(() => {
+    const trimmed = parsed.body.trimStart();
+    const m = trimmed.match(/^#\s+([^\n]+)(?:\r?\n|$)/);
+    if (m && m[1].trim().toLowerCase() === title.trim().toLowerCase()) {
+      return trimmed.slice(m[0].length).trimStart();
+    }
+    return parsed.body;
+  }, [parsed.body, title]);
+
+  const noteType = parsed.meta.type || (note?.rel_path.startsWith("06_sources/") ? "source" : "note");
+  const status = parsed.meta.status || "active";
+
+  const typeStyle =
+    noteType === "decision"
+      ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
+      : noteType === "source"
+      ? { backgroundColor: "rgba(13, 148, 136, 0.11)", color: "#0d9488" }
+      : noteType === "fact"
+      ? { backgroundColor: "var(--ok-soft)", color: "var(--ok)" }
+      : noteType === "lesson"
+      ? { backgroundColor: "var(--warn-soft)", color: "var(--warn)" }
+      : { backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" };
+
+  return (
+    <div
+      className="animate-mobile-slide-in fixed inset-0 z-40 flex flex-col"
+      style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}
+    >
+      {/* iOS Frosted Navigation Bar */}
+      <header
+        className="mobile-frosted-bar shrink-0 border-b flex items-center justify-between px-2 pb-2"
+        style={{
+          paddingTop: "max(env(safe-area-inset-top, 0px), 10px)",
+          borderColor: "var(--hairline)",
+        }}
+      >
+        <button
+          type="button"
+          onClick={onBack}
+          className="mobile-press min-h-[44px] px-2 inline-flex items-center gap-0.5 text-[16px] font-medium cursor-pointer max-w-[60%]"
+          style={{ color: "var(--accent)" }}
+        >
+          <ChevronLeft className="w-5 h-5 shrink-0" strokeWidth={2.2} />
+          <span className="truncate">{backLabel}</span>
+        </button>
+
+        <div className="flex items-center gap-1 pr-1">
+          {note && (
+            <button
+              type="button"
+              onClick={() => onCopyCitation(note.rel_path)}
+              aria-label="Copy wikilink citation"
+              className="mobile-press w-11 h-11 rounded-full inline-flex items-center justify-center cursor-pointer"
+              style={{ color: "var(--ink-2)" }}
+            >
+              <Copy className="w-[18px] h-[18px]" strokeWidth={1.85} />
+            </button>
+          )}
+          {note?.writable && (
+            <button
+              type="button"
+              onClick={() => onEdit(note)}
+              aria-label="Edit note"
+              className="mobile-press min-h-[44px] px-3 rounded-full inline-flex items-center gap-1.5 text-[15px] font-medium cursor-pointer"
+              style={{ color: "var(--accent)" }}
+            >
+              <Pencil className="w-4 h-4" strokeWidth={1.9} />
+              <span>Edit</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Editorial Scrollable Reader Body */}
+      <div
+        className="flex-1 mobile-scroll px-4 pt-4"
+        style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 36px)" }}
+      >
+        {loading || !note ? (
+          <div className="py-12 text-center text-[14px]" style={{ color: "var(--ink-3)" }}>
+            Loading note…
+          </div>
+        ) : (
+          <article className="max-w-[640px] mx-auto space-y-4">
+            {/* Compact Metadata Header */}
+            <div className="space-y-2 pb-3 border-b" style={{ borderColor: "var(--hairline)" }}>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className="px-2 py-0.5 rounded-full text-[11.5px] font-semibold capitalize"
+                  style={typeStyle}
+                >
+                  {noteType}
+                </span>
+                {status === "superseded" && (
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[11.5px] font-medium"
+                    style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
+                  >
+                    Superseded
+                  </span>
+                )}
+                {note.mtime_unix > 0 && (
+                  <span className="text-[12px] tabular" style={{ color: "var(--ink-3)" }}>
+                    {formatHktTime(note.mtime_unix)}
+                  </span>
+                )}
+              </div>
+
+              <h1 className="text-[22px] font-semibold tracking-[-0.024em] leading-snug" style={{ color: "var(--ink)" }}>
+                {title}
+              </h1>
+
+              <div className="text-[11.5px] font-mono break-all select-text" style={{ color: "var(--ink-3)" }}>
+                {note.rel_path}
+                {parsed.meta.updated_by ? ` · ${parsed.meta.updated_by}` : ""}
+              </div>
+
+              {parsed.tags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {parsed.tags.map((t) => (
+                    <span
+                      key={t}
+                      className="px-2 py-0.5 rounded-full text-[11.5px] font-mono"
+                      style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+                    >
+                      #{t}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {status === "superseded" && parsed.meta.superseded_by && (
+                <div
+                  className="mt-2 px-3 py-2.5 rounded-xl text-[13px]"
+                  style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
+                >
+                  Superseded by{" "}
+                  <button
+                    type="button"
+                    onClick={() => onOpenWikilink(parsed.meta.superseded_by)}
+                    className="font-mono font-semibold underline cursor-pointer"
+                  >
+                    {parsed.meta.superseded_by}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Rendered Markdown with clickable wikilinks */}
+            <div className="select-text">
+              <MarkdownView
+                content={displayBody}
+                onOpenWikilink={onOpenWikilink}
+                className="text-[15.5px] leading-[1.68] max-w-none"
+              />
+            </div>
+
+            {/* Incoming & Outgoing Backlinks Footer */}
+            {(note.backlinks.incoming.length > 0 || note.backlinks.outgoing.length > 0) && (
+              <section
+                className="mt-8 pt-4 border-t space-y-3"
+                style={{ borderColor: "var(--hairline)" }}
+              >
+                {note.backlinks.incoming.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--ink-3)" }}>
+                      Linked from ({note.backlinks.incoming.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {note.backlinks.incoming.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => onOpenWikilink(p)}
+                          className="mobile-press min-h-[36px] px-2.5 py-1 rounded-lg font-mono text-[12px] cursor-pointer"
+                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                        >
+                          {p.split("/").pop()?.replace(/\.md$/i, "") ?? p}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {note.backlinks.outgoing.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--ink-3)" }}>
+                      Links to ({note.backlinks.outgoing.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {note.backlinks.outgoing.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => onOpenWikilink(p)}
+                          className="mobile-press min-h-[36px] px-2.5 py-1 rounded-lg font-mono text-[12px] cursor-pointer"
+                          style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+                        >
+                          {p.split("/").pop()?.replace(/\.md$/i, "") ?? p}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+          </article>
+        )}
+      </div>
+    </div>
+  );
+}

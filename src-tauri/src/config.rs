@@ -42,10 +42,19 @@ fn default_syncthing_url() -> String {
 impl Default for AppConfig {
     fn default() -> Self {
         let home = home_dir();
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        let vault_path = home.join("Documents/vault").to_string_lossy().to_string();
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        let vault_path = home.join("agent_vault").to_string_lossy().to_string();
+
         Self {
-            vault_path: home.join("agent_vault").to_string_lossy().to_string(),
+            vault_path,
             repo_path: home.join("code/memorydeck").to_string_lossy().to_string(),
-            machine_role: MachineRole::PrimaryHistorian,
+            machine_role: if cfg!(any(target_os = "ios", target_os = "android")) {
+                MachineRole::SecondaryNode
+            } else {
+                MachineRole::PrimaryHistorian
+            },
             hostname: detect_hostname(),
             auto_snapshot_enabled: false,
             auto_snapshot_interval_minutes: 30,
@@ -59,7 +68,18 @@ pub fn home_dir() -> PathBuf {
 }
 
 pub fn state_dir() -> PathBuf {
-    home_dir().join(".memorydeck")
+    #[cfg(target_os = "ios")]
+    {
+        return home_dir().join("Library/Application Support/memorydeck");
+    }
+    #[cfg(target_os = "android")]
+    {
+        return home_dir().join("files/memorydeck");
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        home_dir().join(".memorydeck")
+    }
 }
 
 pub fn backups_root() -> PathBuf {
@@ -75,23 +95,34 @@ pub fn config_file_path() -> PathBuf {
 }
 
 pub fn detect_hostname() -> String {
-    if let Ok(out) = Command::new("scutil").args(["--get", "LocalHostName"]).output() {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return s;
+    #[cfg(target_os = "ios")]
+    {
+        return "iphone-ios".to_string();
+    }
+    #[cfg(target_os = "android")]
+    {
+        return "android-mobile".to_string();
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        if let Ok(out) = Command::new("scutil").args(["--get", "LocalHostName"]).output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
             }
         }
-    }
-    if let Ok(out) = Command::new("hostname").arg("-s").output() {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return s;
+        if let Ok(out) = Command::new("hostname").arg("-s").output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
             }
         }
+        "mac-node".to_string()
     }
-    "mac-node".to_string()
 }
 
 pub fn expand_path(raw: &str, vault_path: Option<&Path>) -> PathBuf {
@@ -114,7 +145,17 @@ pub fn expand_path(raw: &str, vault_path: Option<&Path>) -> PathBuf {
 pub fn load_config() -> AppConfig {
     let path = config_file_path();
     if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
+            // On iOS/Android, the sandbox container <UUID> rotates across app updates.
+            // Always re-resolve vault_path against the active container at runtime.
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            {
+                cfg.vault_path = home_dir()
+                    .join("Documents/vault")
+                    .to_string_lossy()
+                    .to_string();
+                cfg.machine_role = MachineRole::SecondaryNode;
+            }
             return cfg;
         }
     }

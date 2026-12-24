@@ -1,0 +1,10 @@
+{
+  "identifier": "mobile",
+  "description": "Capabilities for MemoryDeck iOS and Android mobile shell",
+  "platforms": ["iOS", "android"],
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:event:default"
+  ]
+}

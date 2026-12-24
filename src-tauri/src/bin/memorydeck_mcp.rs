@@ -12,17 +12,242 @@ use memorydeck_lib::{
         detect_ollama_status, find_backlinks, index_vault_hybrid_if_changed, search_vault_hybrid,
         write_structured_memory_note,
     },
-    oauth::{base64_decode, parse_form_urlencoded, OAuthStore},
+    mobile_vault::{
+        build_mobile_bundle, build_mobile_snapshot, read_mobile_note, save_mobile_note,
+        search_mobile_vault, MobileSaveRequest,
+    },
+    oauth::{base64_decode, ct_eq_secret, parse_form_urlencoded, OAuthStore},
     vault::{
         compute_budget_metrics, create_claim, read_vault_section_or_lines, release_claim,
         scan_claims, scan_memory_notes, scan_sources, write_vault_file,
     },
 };
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::env;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MOBILE_PWA_HTML: &str = include_str!("../../assets/mobile.html");
+const MOBILE_ICON_PNG: &[u8] = include_bytes!("../../icons/128x128@2x.png");
+const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+const MAX_CONCURRENT_HTTP_WORKERS: usize = 64;
+const MAX_MOBILE_AUTH_BODY: usize = 64 * 1024;
+const MAX_MOBILE_NOTE_BODY: usize = 512 * 1024;
+const MAX_MCP_BODY: usize = 4 * 1024 * 1024;
+
+struct IpAttemptWindow {
+    window_start: u64,
+    failures: u32,
+    strikes: u32,
+    locked_until: u64,
+}
+
+struct AuthRateLimiter {
+    inner: Mutex<RateLimiterInner>,
+}
+
+struct RateLimiterInner {
+    per_ip: HashMap<String, IpAttemptWindow>,
+    global_window_start: u64,
+    global_failures: u32,
+}
+
+impl AuthRateLimiter {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(RateLimiterInner {
+                per_ip: HashMap::new(),
+                global_window_start: 0,
+                global_failures: 0,
+            }),
+        }
+    }
+
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    /// Returns `Some(retry_after_secs)` if blocked, or `None` if allowed.
+    fn check(&self, ip: &str) -> Option<u64> {
+        let now = Self::now_secs();
+        let Ok(mut st) = self.inner.lock() else {
+            return None;
+        };
+        if now.saturating_sub(st.global_window_start) >= 60 {
+            st.global_window_start = now;
+            st.global_failures = 0;
+        }
+        if st.global_failures >= 25 {
+            return Some(60u64.saturating_sub(now.saturating_sub(st.global_window_start)).max(5));
+        }
+        if let Some(entry) = st.per_ip.get(ip) {
+            if entry.locked_until > now {
+                return Some(entry.locked_until - now);
+            }
+        }
+        None
+    }
+
+    fn record_failure(&self, ip: &str) -> Option<u64> {
+        let now = Self::now_secs();
+        let Ok(mut st) = self.inner.lock() else {
+            return None;
+        };
+        if now.saturating_sub(st.global_window_start) >= 60 {
+            st.global_window_start = now;
+            st.global_failures = 0;
+        }
+        st.global_failures += 1;
+
+        if st.per_ip.len() >= 1024 && !st.per_ip.contains_key(ip) {
+            if let Some(oldest_k) = st
+                .per_ip
+                .iter()
+                .min_by_key(|(_, v)| v.window_start)
+                .map(|(k, _)| k.clone())
+            {
+                st.per_ip.remove(&oldest_k);
+            }
+        }
+
+        let entry = st.per_ip.entry(ip.to_string()).or_insert(IpAttemptWindow {
+            window_start: now,
+            failures: 0,
+            strikes: 0,
+            locked_until: 0,
+        });
+        if now.saturating_sub(entry.window_start) >= 60 {
+            entry.window_start = now;
+            entry.failures = 0;
+        }
+        entry.failures += 1;
+        if entry.failures >= 5 {
+            entry.strikes = entry.strikes.saturating_add(1);
+            let cooldown = match entry.strikes {
+                1 => 30,
+                2 => 120,
+                _ => 600,
+            };
+            entry.locked_until = now + cooldown;
+            entry.failures = 0;
+            return Some(cooldown);
+        }
+        None
+    }
+
+    fn record_success(&self, ip: &str) {
+        if let Ok(mut st) = self.inner.lock() {
+            st.per_ip.remove(ip);
+        }
+    }
+}
+
+fn extract_cookie<'a>(cookie_header: &'a str, name: &str) -> Option<&'a str> {
+    for part in cookie_header.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim() == name {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_allowed_mobile_cors_origin(origin: &str, is_local_peer: bool) -> bool {
+    if matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    if is_local_peer
+        && matches!(
+            origin,
+            "http://localhost:1420" | "http://127.0.0.1:1420"
+        )
+    {
+        return true;
+    }
+    false
+}
+
+fn is_valid_host_authority(host: &str) -> bool {
+    if host.is_empty() || host.len() > 255 {
+        return false;
+    }
+    host.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+    })
+}
+
+fn host_without_port(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[') {
+        if let Some((ip6, _)) = rest.split_once(']') {
+            return ip6;
+        }
+        return authority;
+    }
+    authority.split(':').next().unwrap_or(authority)
+}
+
+fn is_exact_loopback_host(authority: &str) -> bool {
+    let h = host_without_port(authority.trim()).to_ascii_lowercase();
+    matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1")
+}
+
+fn redacted_log_path(norm_path: &str) -> &str {
+    if norm_path.starts_with("/mcp/") {
+        "/mcp/<redacted>"
+    } else {
+        norm_path
+    }
+}
+
+fn read_line_limited<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<String, ()> {
+    let mut buf = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let avail = reader.fill_buf().map_err(|_| ())?;
+        if avail.is_empty() {
+            break;
+        }
+        if let Some(nl) = avail.iter().position(|&b| b == b'\n') {
+            let take = nl + 1;
+            if total.saturating_add(take) > max_bytes {
+                return Err(());
+            }
+            buf.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            break;
+        }
+        let n = avail.len();
+        if total.saturating_add(n) > max_bytes {
+            return Err(());
+        }
+        buf.extend_from_slice(avail);
+        total += n;
+        reader.consume(n);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyError {
+    TooLarge,
+    Invalid,
+}
 
 struct CliOpts {
     vault: PathBuf,
@@ -594,47 +819,49 @@ fn read_http_body<R: BufRead>(
     reader: &mut R,
     content_length: usize,
     is_chunked: bool,
-) -> Result<Vec<u8>, ()> {
-    const MAX_BODY: usize = 4 * 1024 * 1024;
+    max_bytes: usize,
+) -> Result<Vec<u8>, BodyError> {
     if is_chunked {
         let mut out = Vec::new();
         loop {
-            let mut size_line = String::new();
-            if reader.read_line(&mut size_line).map_err(|_| ())? == 0 {
-                return Err(());
+            let size_line = read_line_limited(reader, 256).map_err(|_| BodyError::Invalid)?;
+            if size_line.is_empty() {
+                return Err(BodyError::Invalid);
             }
             let hex_part = size_line.split(';').next().unwrap_or("").trim();
-            let chunk_size = usize::from_str_radix(hex_part, 16).map_err(|_| ())?;
+            let chunk_size = usize::from_str_radix(hex_part, 16).map_err(|_| BodyError::Invalid)?;
             if chunk_size == 0 {
-                // Consume trailing CRLF / optional trailers
                 loop {
-                    let mut trailer = String::new();
-                    if reader.read_line(&mut trailer).unwrap_or(0) == 0
-                        || trailer == "\r\n"
-                        || trailer == "\n"
-                    {
+                    let trailer = read_line_limited(reader, 1024).unwrap_or_default();
+                    if trailer.is_empty() || trailer == "\r\n" || trailer == "\n" {
                         break;
                     }
                 }
                 break;
             }
-            if out.len().saturating_add(chunk_size) > MAX_BODY {
-                return Err(());
+            if out.len().saturating_add(chunk_size) > max_bytes {
+                return Err(BodyError::TooLarge);
             }
             let mut chunk = vec![0u8; chunk_size];
-            reader.read_exact(&mut chunk).map_err(|_| ())?;
+            reader.read_exact(&mut chunk).map_err(|_| BodyError::Invalid)?;
             out.extend_from_slice(&chunk);
-            let mut crlf = String::new();
-            let _ = reader.read_line(&mut crlf);
+            let _ = read_line_limited(reader, 128);
         }
         Ok(out)
     } else {
-        if content_length > MAX_BODY {
-            return Err(());
+        if content_length > max_bytes {
+            return Err(BodyError::TooLarge);
         }
         let mut body_buf = vec![0u8; content_length];
-        reader.read_exact(&mut body_buf).map_err(|_| ())?;
+        reader.read_exact(&mut body_buf).map_err(|_| BodyError::Invalid)?;
         Ok(body_buf)
+    }
+}
+
+struct ActiveWorkerGuard(std::sync::Arc<AtomicUsize>);
+impl Drop for ActiveWorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -652,49 +879,86 @@ fn run_streamable_http(opts: CliOpts) {
         &oauth_path,
         opts.auth_token.clone().unwrap_or_default(),
     ));
+    let rate_limiter = std::sync::Arc::new(AuthRateLimiter::new());
+    let active_workers = std::sync::Arc::new(AtomicUsize::new(0));
     let shared_opts = std::sync::Arc::new(opts);
+    let shared_oauth_path = std::sync::Arc::new(oauth_path);
     eprintln!(
-        "MemoryDeck Streamable HTTP MCP + OAuth 2.1 listening on http://{addr}/mcp (vault: {})",
+        "MemoryDeck Streamable HTTP MCP + OAuth 2.1 + Mobile /app listening on http://{addr} (vault: {})",
         shared_opts.vault.display()
     );
     if shared_opts.auth_token.is_some() {
-        eprintln!("OAuth 2.1 (PKCE + DCR) + Bearer token protection enabled.");
+        eprintln!("OAuth 2.1 (PKCE + DCR) + Mobile Passcode Session protection enabled.");
     }
 
-    for stream in listener.incoming().flatten() {
+    for mut stream in listener.incoming().flatten() {
+        let prev = active_workers.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_CONCURRENT_HTTP_WORKERS {
+            active_workers.fetch_sub(1, Ordering::AcqRel);
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{\"error\":\"busy\"}   ",
+            );
+            let _ = stream.flush();
+            continue;
+        }
+        let worker_guard = ActiveWorkerGuard(std::sync::Arc::clone(&active_workers));
         let opts_ref = std::sync::Arc::clone(&shared_opts);
         let oauth_ref = std::sync::Arc::clone(&oauth_store);
+        let oauth_path_ref = std::sync::Arc::clone(&shared_oauth_path);
+        let limiter_ref = std::sync::Arc::clone(&rate_limiter);
         std::thread::spawn(move || {
+            let _guard = worker_guard;
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+            let peer_ip = stream
+                .peer_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_else(|_| "unknown".to_string());
+            let peer_is_loopback = peer_ip == "127.0.0.1" || peer_ip == "::1";
             let mut reader = BufReader::new(&stream);
-            let mut req_line = String::new();
-            if reader.read_line(&mut req_line).is_err() || req_line.is_empty() {
-                return;
-            }
+            let req_line = match read_line_limited(&mut reader, MAX_HTTP_LINE_BYTES) {
+                Ok(l) if !l.is_empty() => l,
+                _ => return,
+            };
             let parts: Vec<&str> = req_line.split_whitespace().collect();
             let method = parts.first().copied().unwrap_or("");
             let raw_target = parts.get(1).copied().unwrap_or("/");
             let (raw_path, query_str) = raw_target.split_once('?').unwrap_or((raw_target, ""));
             let trimmed_path = raw_path.trim_end_matches('/');
             let norm_path = if trimmed_path.is_empty() { "/" } else { trimmed_path };
-            eprintln!("[HTTP-IN] {method} {norm_path}");
+            let log_path = redacted_log_path(norm_path);
+            eprintln!("[HTTP-IN] {method} {log_path}");
 
             let mut content_length: usize = 0;
             let mut is_chunked = false;
             let mut expect_continue = false;
             let mut auth_header = String::new();
+            let mut cookie_header = String::new();
+            let mut origin_header = String::new();
+            let mut sec_fetch_site = String::new();
+            let mut cf_connecting_ip = String::new();
+            let mut x_forwarded_for = String::new();
             let mut content_type_req = String::new();
             let mut host_header = String::new();
             let mut fwd_host = String::new();
             let mut fwd_proto = String::new();
+            let mut header_bytes = 0usize;
             loop {
-                let mut hline = String::new();
-                if reader.read_line(&mut hline).is_err()
-                    || hline == "\r\n"
-                    || hline == "\n"
-                    || hline.is_empty()
-                {
+                let hline = match read_line_limited(&mut reader, MAX_HTTP_LINE_BYTES) {
+                    Ok(l) => l,
+                    Err(_) => {
+                        let mut w = &stream;
+                        let _ = w.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                };
+                header_bytes = header_bytes.saturating_add(hline.len());
+                if header_bytes > MAX_HTTP_HEADER_BYTES {
+                    let mut w = &stream;
+                    let _ = w.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                if hline == "\r\n" || hline == "\n" || hline.is_empty() {
                     break;
                 }
                 if let Some((k, v)) = hline.split_once(':') {
@@ -709,6 +973,11 @@ fn run_streamable_http(opts: CliOpts) {
                             expect_continue = true;
                         }
                         "authorization" => auth_header = val.to_string(),
+                        "cookie" => cookie_header = val.to_string(),
+                        "origin" => origin_header = val.to_string(),
+                        "sec-fetch-site" => sec_fetch_site = val.to_lowercase(),
+                        "cf-connecting-ip" => cf_connecting_ip = val.to_string(),
+                        "x-forwarded-for" => x_forwarded_for = val.to_string(),
                         "content-type" => content_type_req = val.to_lowercase(),
                         "host" => host_header = val.to_string(),
                         "x-forwarded-host" => fwd_host = val.to_string(),
@@ -718,32 +987,55 @@ fn run_streamable_http(opts: CliOpts) {
                 }
             }
 
+            let has_proxy_headers = !cf_connecting_ip.is_empty()
+                || !x_forwarded_for.is_empty()
+                || !fwd_host.is_empty()
+                || !fwd_proto.is_empty();
+
+            // Local ONLY when socket peer is loopback, zero proxy headers are present, AND Host is exact loopback
+            let is_local = peer_is_loopback
+                && !has_proxy_headers
+                && (host_header.is_empty() || is_exact_loopback_host(&host_header));
+
+            let client_ip = if peer_is_loopback && !cf_connecting_ip.is_empty() {
+                cf_connecting_ip
+            } else if peer_is_loopback && !x_forwarded_for.is_empty() {
+                x_forwarded_for
+                    .split(',')
+                    .next()
+                    .unwrap_or("proxy")
+                    .trim()
+                    .to_string()
+            } else {
+                peer_ip
+            };
+
             if expect_continue {
                 let mut w = &stream;
                 let _ = w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
                 let _ = w.flush();
             }
 
-            let effective_host = if !fwd_host.is_empty() {
-                fwd_host
-            } else if !host_header.is_empty() {
-                host_header
+            // Prefer actual Host header (set by Cloudflare/Tailscale tunnel) over untrusted X-Forwarded-Host
+            let candidate_host = if !host_header.is_empty() && is_valid_host_authority(&host_header) {
+                host_header.clone()
+            } else if !fwd_host.is_empty() && is_valid_host_authority(&fwd_host) {
+                fwd_host.clone()
             } else {
                 format!("127.0.0.1:{}", opts_ref.port)
             };
-            let is_local = effective_host.starts_with("127.0.0.1")
-                || effective_host.starts_with("localhost");
-            let scheme = if !fwd_proto.is_empty() {
-                fwd_proto
-            } else if is_local {
+            let effective_host = candidate_host;
+            let scheme = if is_local {
                 "http".to_string()
+            } else if fwd_proto == "http" || fwd_proto == "https" {
+                fwd_proto.clone()
             } else {
                 "https".to_string()
             };
             let origin = format!("{scheme}://{effective_host}");
 
             let write_resp = |status: &str, content_type: &str, extra_headers: &str, body: &str| {
-                eprintln!("[HTTP] {method} {norm_path} -> {status}");
+                eprintln!("[HTTP] {method} {log_path} -> {status}");
                 let mut w = &stream;
                 let resp = format!(
                     "HTTP/1.1 {status}\r\n\
@@ -759,6 +1051,43 @@ fn run_streamable_http(opts: CliOpts) {
                 let _ = w.write_all(resp.as_bytes());
                 let _ = w.flush();
             };
+
+            let write_bytes_resp = |status: &str, content_type: &str, extra_headers: &str, body: &[u8]| {
+                eprintln!("[HTTP] {method} {log_path} -> {status}");
+                let mut w = &stream;
+                let head = format!(
+                    "HTTP/1.1 {status}\r\n\
+                     Content-Type: {content_type}\r\n\
+                     Content-Length: {}\r\n\
+                     X-Content-Type-Options: nosniff\r\n\
+                     Referrer-Policy: no-referrer\r\n\
+                     {extra_headers}\
+                     Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = w.write_all(head.as_bytes());
+                let _ = w.write_all(body);
+                let _ = w.flush();
+            };
+
+            let write_mobile_resp = |status: &str, content_type: &str, extra_headers: &str, body: &str| {
+                let mut cors = String::new();
+                if is_allowed_mobile_cors_origin(&origin_header, is_local) {
+                    cors.push_str(&format!(
+                        "Access-Control-Allow-Origin: {origin_header}\r\n\
+                         Vary: Origin\r\n\
+                         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+                         Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
+                    ));
+                }
+                let merged = format!("Cache-Control: no-store\r\n{cors}{extra_headers}");
+                write_bytes_resp(status, content_type, &merged, body.as_bytes());
+            };
+
+            if method == "OPTIONS" && norm_path.starts_with("/api/mobile/") {
+                write_mobile_resp("204 No Content", "text/plain", "", "");
+                return;
+            }
 
             if method == "OPTIONS" || (method == "GET" && norm_path == "/favicon.ico") {
                 write_resp("204 No Content", "text/plain", "", "");
@@ -810,8 +1139,23 @@ fn run_streamable_http(opts: CliOpts) {
 
             // --- RFC 7591 Dynamic Client Registration ---
             if method == "POST" && (norm_path == "/oauth/register" || norm_path == "/register") {
-                let body_buf = read_http_body(&mut reader, content_length, is_chunked)
-                    .unwrap_or_else(|_| b"{}".to_vec());
+                if let Some(wait_s) = limiter_ref.check(&client_ip) {
+                    write_resp(
+                        "429 Too Many Requests",
+                        "application/json",
+                        &format!("Retry-After: {wait_s}\r\n"),
+                        r#"{"error":"rate_limited"}"#,
+                    );
+                    return;
+                }
+                let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
+                    Ok(b) => b,
+                    Err(BodyError::TooLarge) => {
+                        write_resp("413 Payload Too Large", "application/json", "", r#"{"error":"body_too_large"}"#);
+                        return;
+                    }
+                    Err(BodyError::Invalid) => b"{}".to_vec(),
+                };
                 let req_val: Value = serde_json::from_slice(&body_buf).unwrap_or_else(|_| json!({}));
                 let cname = req_val
                     .get("client_name")
@@ -825,16 +1169,21 @@ fn run_streamable_http(opts: CliOpts) {
 
             // --- Interactive OAuth 2.1 Authorize Endpoint ---
             if norm_path == "/oauth/authorize" || norm_path == "/authorize" {
+                let frame_sec = "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n";
                 if method == "GET" {
                     let params = parse_form_urlencoded(query_str);
                     let html = OAuthStore::render_authorize_html(&params, None);
-                    write_resp("200 OK", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", &html);
+                    write_resp("200 OK", "text/html; charset=utf-8", frame_sec, &html);
                     return;
                 }
                 if method == "POST" {
-                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked) {
+                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
                         Ok(b) => b,
-                        Err(_) => {
+                        Err(BodyError::TooLarge) => {
+                            write_resp("413 Payload Too Large", "text/plain", "", "Body too large");
+                            return;
+                        }
+                        Err(BodyError::Invalid) => {
                             write_resp("400 Bad Request", "text/plain", "", "Invalid form body");
                             return;
                         }
@@ -855,6 +1204,16 @@ fn run_streamable_http(opts: CliOpts) {
                         .cloned();
                     let scope = params.get("scope").cloned().unwrap_or_default();
 
+                    if let Some(wait_s) = limiter_ref.check(&client_ip) {
+                        let html = OAuthStore::render_authorize_html(
+                            &params,
+                            Some("Too many failed passcode attempts. Please wait a moment."),
+                        );
+                        let extra = format!("Cache-Control: no-store\r\nRetry-After: {wait_s}\r\n");
+                        write_resp("429 Too Many Requests", "text/html; charset=utf-8", &extra, &html);
+                        return;
+                    }
+
                     match oauth_ref.create_auth_code(
                         passcode,
                         client_id,
@@ -864,6 +1223,7 @@ fn run_streamable_http(opts: CliOpts) {
                         scope,
                     ) {
                         Ok(code) => {
+                            limiter_ref.record_success(&client_ip);
                             let sep = if redirect_uri.contains('?') { "&" } else { "?" };
                             let mut loc = format!(
                                 "{redirect_uri}{sep}code={}",
@@ -876,6 +1236,7 @@ fn run_streamable_http(opts: CliOpts) {
                             write_resp("302 Found", "text/plain", &extra, "Redirecting...");
                         }
                         Err(err_msg) => {
+                            let _ = limiter_ref.record_failure(&client_ip);
                             eprintln!("[OAUTH] /oauth/authorize rejected: {err_msg}");
                             let html = OAuthStore::render_authorize_html(&params, Some(err_msg));
                             write_resp("401 Unauthorized", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", &html);
@@ -887,9 +1248,18 @@ fn run_streamable_http(opts: CliOpts) {
 
             // --- OAuth 2.1 Token Endpoint ---
             if method == "POST" && (norm_path == "/oauth/token" || norm_path == "/token") {
-                let body_buf = match read_http_body(&mut reader, content_length, is_chunked) {
+                let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
                     Ok(b) => b,
-                    Err(_) => {
+                    Err(BodyError::TooLarge) => {
+                        write_resp(
+                            "413 Payload Too Large",
+                            "application/json",
+                            "",
+                            r#"{"error":"invalid_request","error_description":"body too large"}"#,
+                        );
+                        return;
+                    }
+                    Err(BodyError::Invalid) => {
                         write_resp(
                             "400 Bad Request",
                             "application/json",
@@ -951,6 +1321,410 @@ fn run_streamable_http(opts: CliOpts) {
                 return;
             }
 
+            // =========================================================================
+            // MOBILE PWA SHELL (`/app`, `/app/manifest.webmanifest`, `/app/icon.png`)
+            // =========================================================================
+            if method == "GET" && norm_path == "/app" {
+                write_bytes_resp(
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    "Cache-Control: no-cache\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n",
+                    MOBILE_PWA_HTML.as_bytes(),
+                );
+                return;
+            }
+            if method == "GET" && norm_path == "/app/manifest.webmanifest" {
+                let manifest_json = json!({
+                    "name": "MemoryDeck",
+                    "short_name": "MemoryDeck",
+                    "description": "One local memory bank and knowledge base for all AI agents.",
+                    "start_url": "/app",
+                    "scope": "/app",
+                    "display": "standalone",
+                    "background_color": "#fbfbfa",
+                    "theme_color": "#fbfbfa",
+                    "icons": [
+                        {
+                            "src": "/app/icon.png",
+                            "sizes": "256x256",
+                            "type": "image/png",
+                            "purpose": "any maskable"
+                        }
+                    ]
+                })
+                .to_string();
+                write_bytes_resp(
+                    "200 OK",
+                    "application/manifest+json; charset=utf-8",
+                    "Cache-Control: public, max-age=3600\r\n",
+                    manifest_json.as_bytes(),
+                );
+                return;
+            }
+            if method == "GET" && norm_path == "/app/icon.png" {
+                write_bytes_resp(
+                    "200 OK",
+                    "image/png",
+                    "Cache-Control: public, max-age=86400\r\n",
+                    MOBILE_ICON_PNG,
+                );
+                return;
+            }
+
+            // =========================================================================
+            // MOBILE SYNC & WEB APP API (`/api/mobile/*`)
+            // Scoped CORS (no wildcard), HttpOnly cookie + Bearer token, rate limiting.
+            // =========================================================================
+            if norm_path.starts_with("/api/mobile/") {
+                let bearer_tok = auth_header
+                    .strip_prefix("Bearer ")
+                    .or_else(|| auth_header.strip_prefix("bearer "))
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let cookie_tok = extract_cookie(&cookie_header, "md_mob_sess");
+                let presented_tok = bearer_tok.or(cookie_tok);
+                let using_cookie_auth = bearer_tok.is_none() && cookie_tok.is_some();
+
+                // CSRF protection on Cookie-authenticated POST mutations
+                if method == "POST" && using_cookie_auth && norm_path != "/api/mobile/auth" {
+                    if !content_type_req.contains("application/json")
+                        || sec_fetch_site == "cross-site"
+                        || sec_fetch_site == "same-site"
+                    {
+                        write_mobile_resp(
+                            "403 Forbidden",
+                            "application/json",
+                            "",
+                            r#"{"error":"csrf_rejected"}"#,
+                        );
+                        return;
+                    }
+                }
+
+                // 1. POST /api/mobile/auth (passcode login OR active session probe)
+                if method == "POST" && norm_path == "/api/mobile/auth" {
+                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
+                        Ok(b) => b,
+                        Err(BodyError::TooLarge) => {
+                            write_mobile_resp(
+                                "413 Payload Too Large",
+                                "application/json",
+                                "",
+                                r#"{"error":"body_too_large"}"#,
+                            );
+                            return;
+                        }
+                        Err(BodyError::Invalid) => {
+                            write_mobile_resp(
+                                "400 Bad Request",
+                                "application/json",
+                                "",
+                                r#"{"error":"invalid_request_body"}"#,
+                            );
+                            return;
+                        }
+                    };
+                    let body_val: Value =
+                        serde_json::from_slice(&body_buf).unwrap_or_else(|_| json!({}));
+                    let passcode_opt = body_val
+                        .get("passcode")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty());
+
+                    // Session probe (`{}` with no passcode): ONLY accepts issued md_at_* tokens (never raw master passcode!)
+                    if passcode_opt.is_none() {
+                        let ok = if !oauth_ref.has_passcode() && is_local {
+                            true
+                        } else {
+                            presented_tok
+                                .map(|t| oauth_ref.is_valid_issued_token(t))
+                                .unwrap_or(false)
+                        };
+                        if ok {
+                            let res = json!({
+                                "authenticated": true,
+                                "hostname": detect_hostname(),
+                            })
+                            .to_string();
+                            write_mobile_resp("200 OK", "application/json", "", &res);
+                        } else {
+                            write_mobile_resp(
+                                "401 Unauthorized",
+                                "application/json",
+                                "",
+                                r#"{"authenticated":false}"#,
+                            );
+                        }
+                        return;
+                    }
+
+                    // Fail closed over remote tunnel when no passcode is configured
+                    if !is_local && !oauth_ref.has_passcode() {
+                        write_mobile_resp(
+                            "403 Forbidden",
+                            "application/json",
+                            "",
+                            r#"{"error":"passcode_not_configured"}"#,
+                        );
+                        return;
+                    }
+
+                    if let Some(wait_s) = limiter_ref.check(&client_ip) {
+                        let body = json!({
+                            "error": "rate_limited",
+                            "retry_after_secs": wait_s
+                        })
+                        .to_string();
+                        write_mobile_resp(
+                            "429 Too Many Requests",
+                            "application/json",
+                            &format!("Retry-After: {wait_s}\r\n"),
+                            &body,
+                        );
+                        return;
+                    }
+
+                    let candidate = passcode_opt.unwrap_or("");
+                    if !oauth_ref.validate_passcode(candidate) {
+                        if let Some(wait_s) = limiter_ref.record_failure(&client_ip) {
+                            let body = json!({
+                                "error": "rate_limited",
+                                "retry_after_secs": wait_s
+                            })
+                            .to_string();
+                            write_mobile_resp(
+                                "429 Too Many Requests",
+                                "application/json",
+                                &format!("Retry-After: {wait_s}\r\n"),
+                                &body,
+                            );
+                        } else {
+                            write_mobile_resp(
+                                "401 Unauthorized",
+                                "application/json",
+                                "",
+                                r#"{"authenticated":false,"error":"Invalid passcode"}"#,
+                            );
+                        }
+                        return;
+                    }
+
+                    limiter_ref.record_success(&client_ip);
+                    let dev_name = body_val
+                        .get("device_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("iPhone");
+                    let issued = oauth_ref.issue_mobile_session(dev_name);
+                    let secure_attr = if is_local { "" } else { "; Secure" };
+                    let set_cookie = format!(
+                        "Set-Cookie: md_mob_sess={}; HttpOnly{}; SameSite=Strict; Path=/api/mobile; Max-Age=2592000\r\n",
+                        issued.access_token, secure_attr
+                    );
+                    let res = json!({
+                        "authenticated": true,
+                        "token": issued.access_token,
+                        "expires_at": issued.expires_at,
+                        "hostname": detect_hostname(),
+                    })
+                    .to_string();
+                    write_mobile_resp("200 OK", "application/json", &set_cookie, &res);
+                    return;
+                }
+
+                // 2. POST /api/mobile/logout
+                if method == "POST" && norm_path == "/api/mobile/logout" {
+                    if let Some(tok) = presented_tok {
+                        oauth_ref.revoke_token(tok);
+                    }
+                    let secure_attr = if is_local { "" } else { "; Secure" };
+                    let clear_cookie = format!(
+                        "Set-Cookie: md_mob_sess=; HttpOnly{}; SameSite=Strict; Path=/api/mobile; Max-Age=0\r\n",
+                        secure_attr
+                    );
+                    write_mobile_resp("200 OK", "application/json", &clear_cookie, r#"{"ok":true}"#);
+                    return;
+                }
+
+                // Auth gate for all remaining /api/mobile/* endpoints: ONLY issued md_at_* tokens!
+                let authed = if !oauth_ref.has_passcode() && is_local {
+                    true
+                } else {
+                    presented_tok
+                        .map(|t| oauth_ref.is_valid_issued_token(t))
+                        .unwrap_or(false)
+                };
+                if !authed {
+                    if presented_tok.is_some() {
+                        let _ = limiter_ref.record_failure(&client_ip);
+                    }
+                    write_mobile_resp(
+                        "401 Unauthorized",
+                        "application/json",
+                        "",
+                        r#"{"error":"unauthorized"}"#,
+                    );
+                    return;
+                }
+
+                // 3. GET /api/mobile/snapshot
+                if method == "GET" && norm_path == "/api/mobile/snapshot" {
+                    let empty_dirty = HashSet::new();
+                    let snap = build_mobile_snapshot(
+                        &opts_ref.vault,
+                        &opts_ref.index_dir,
+                        Some(&opts_ref.ollama_url),
+                        Some(&opts_ref.embed_model),
+                        Some(oauth_path_ref.as_path()),
+                        &empty_dirty,
+                    );
+                    let body = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string());
+                    write_mobile_resp("200 OK", "application/json", "", &body);
+                    return;
+                }
+
+                // 4. GET /api/mobile/search?q=...&k=15&folder=...&status=...
+                if method == "GET" && norm_path == "/api/mobile/search" {
+                    let params = parse_form_urlencoded(query_str);
+                    let q = params.get("q").map(|s| s.as_str()).unwrap_or("").trim();
+                    let k = params
+                        .get("k")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(15);
+                    let folder = params.get("folder").map(|s| s.as_str()).filter(|s| !s.is_empty());
+                    let status = params.get("status").map(|s| s.as_str()).filter(|s| !s.is_empty());
+                    if q.is_empty() {
+                        write_mobile_resp(
+                            "400 Bad Request",
+                            "application/json",
+                            "",
+                            r#"{"error":"missing query parameter q"}"#,
+                        );
+                        return;
+                    }
+                    match search_mobile_vault(
+                        &opts_ref.vault,
+                        &opts_ref.index_dir,
+                        Some(&opts_ref.ollama_url),
+                        Some(&opts_ref.embed_model),
+                        q,
+                        k,
+                        folder,
+                        status,
+                    ) {
+                        Ok(res) => {
+                            let body = serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string());
+                            write_mobile_resp("200 OK", "application/json", "", &body);
+                        }
+                        Err(e) => {
+                            let body = json!({ "error": e.to_string() }).to_string();
+                            write_mobile_resp("500 Internal Server Error", "application/json", "", &body);
+                        }
+                    }
+                    return;
+                }
+
+                // 5. GET /api/mobile/note?path=...
+                if method == "GET" && norm_path == "/api/mobile/note" {
+                    let params = parse_form_urlencoded(query_str);
+                    let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
+                    match read_mobile_note(&opts_ref.vault, rel) {
+                        Ok(payload) => {
+                            let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                            write_mobile_resp("200 OK", "application/json", "", &body);
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let code = if msg.contains("not found") || msg.contains("Note not found") {
+                                "404 Not Found"
+                            } else {
+                                "400 Bad Request"
+                            };
+                            let body = json!({ "error": msg }).to_string();
+                            write_mobile_resp(code, "application/json", "", &body);
+                        }
+                    }
+                    return;
+                }
+
+                // 6. POST /api/mobile/note (create or conflict-safe put, strictly capped at 512 KB including chunked)
+                if method == "POST" && norm_path == "/api/mobile/note" {
+                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_NOTE_BODY) {
+                        Ok(b) => b,
+                        Err(BodyError::TooLarge) => {
+                            write_mobile_resp(
+                                "413 Payload Too Large",
+                                "application/json",
+                                "",
+                                r#"{"error":"note exceeds 512 KB mobile limit"}"#,
+                            );
+                            return;
+                        }
+                        Err(BodyError::Invalid) => {
+                            write_mobile_resp(
+                                "400 Bad Request",
+                                "application/json",
+                                "",
+                                r#"{"error":"invalid request body"}"#,
+                            );
+                            return;
+                        }
+                    };
+                    let req: MobileSaveRequest = match serde_json::from_slice(&body_buf) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let body = json!({ "error": format!("Invalid JSON: {e}") }).to_string();
+                            write_mobile_resp("400 Bad Request", "application/json", "", &body);
+                            return;
+                        }
+                    };
+                    match save_mobile_note(
+                        &opts_ref.vault,
+                        &opts_ref.index_dir,
+                        Some(&opts_ref.ollama_url),
+                        Some(&opts_ref.embed_model),
+                        &req,
+                        "mobile",
+                    ) {
+                        Ok(outcome) => {
+                            let status = if !outcome.ok && outcome.conflict {
+                                "409 Conflict"
+                            } else {
+                                "200 OK"
+                            };
+                            let body = serde_json::to_string(&outcome).unwrap_or_else(|_| "{}".to_string());
+                            write_mobile_resp(status, "application/json", "", &body);
+                        }
+                        Err(e) => {
+                            let body = json!({ "error": e.to_string() }).to_string();
+                            write_mobile_resp("400 Bad Request", "application/json", "", &body);
+                        }
+                    }
+                    return;
+                }
+
+                // 7. GET /api/mobile/bundle?since=<unix_ts> (incremental offline pull for Native iOS)
+                if method == "GET" && norm_path == "/api/mobile/bundle" {
+                    let params = parse_form_urlencoded(query_str);
+                    let since = params
+                        .get("since")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let bundle = build_mobile_bundle(&opts_ref.vault, since);
+                    let body = serde_json::to_string(&bundle).unwrap_or_else(|_| "{}".to_string());
+                    write_mobile_resp("200 OK", "application/json", "", &body);
+                    return;
+                }
+
+                write_mobile_resp(
+                    "404 Not Found",
+                    "application/json",
+                    "",
+                    r#"{"error":"unknown mobile endpoint"}"#,
+                );
+                return;
+            }
+
             // Only /mcp (and /mcp/<passcode>) requires auth; return 404 for random unknown routes instead of 401
             let is_mcp_route = norm_path == "/mcp" || norm_path == "/" || norm_path.starts_with("/mcp/");
             if !is_mcp_route {
@@ -959,22 +1733,45 @@ fn run_streamable_http(opts: CliOpts) {
             }
 
             // Auth check for MCP endpoints: OAuth access token OR master Bearer passcode OR /mcp/<passcode>
-            let (authorized, valid_mcp_path) = match opts_ref.auth_token {
+            if opts_ref.auth_token.is_some() {
+                if let Some(wait_s) = limiter_ref.check(&client_ip) {
+                    write_resp(
+                        "429 Too Many Requests",
+                        "application/json",
+                        &format!("Retry-After: {wait_s}\r\n"),
+                        r#"{"error":"rate_limited"}"#,
+                    );
+                    return;
+                }
+            }
+            let (authorized, valid_mcp_path, attempted_secret) = match opts_ref.auth_token {
                 Some(ref expected) => {
-                    let bearer_ok = auth_header
+                    let bearer_tok = auth_header
                         .strip_prefix("Bearer ")
                         .or_else(|| auth_header.strip_prefix("bearer "))
-                        .map(|tok| oauth_ref.is_valid_bearer(tok.trim()))
+                        .map(|t| t.trim())
+                        .filter(|t| !t.is_empty());
+                    let bearer_ok = bearer_tok
+                        .map(|tok| oauth_ref.is_valid_bearer(tok))
                         .unwrap_or(false);
-                    let secret_path = format!("/mcp/{expected}");
-                    let path_secret_ok = norm_path == secret_path;
+                    let path_secret_candidate = norm_path.strip_prefix("/mcp/");
+                    let path_secret_ok = path_secret_candidate
+                        .map(|cand| ct_eq_secret(cand, expected))
+                        .unwrap_or(false);
                     let base_mcp_path = norm_path == "/mcp" || norm_path == "/";
-                    (bearer_ok || path_secret_ok, base_mcp_path || path_secret_ok)
+                    (
+                        bearer_ok || path_secret_ok,
+                        base_mcp_path || path_secret_ok,
+                        bearer_tok.is_some() || path_secret_candidate.is_some(),
+                    )
                 }
-                None => (true, norm_path == "/mcp" || norm_path == "/"),
+                None => (true, norm_path == "/mcp" || norm_path == "/", false),
             };
 
             if !authorized {
+                if attempted_secret {
+                    let _ = limiter_ref.record_failure(&client_ip);
+                }
                 let www_auth = format!(
                     "WWW-Authenticate: Bearer realm=\"MemoryDeck\", resource_metadata=\"{origin}/.well-known/oauth-protected-resource\"\r\n"
                 );
@@ -985,6 +1782,9 @@ fn run_streamable_http(opts: CliOpts) {
                     r#"{"error":"unauthorized"}"#,
                 );
                 return;
+            }
+            if attempted_secret {
+                limiter_ref.record_success(&client_ip);
             }
 
             if !valid_mcp_path {
@@ -1023,14 +1823,23 @@ fn run_streamable_http(opts: CliOpts) {
                 return;
             }
 
-            let body_buf = match read_http_body(&mut reader, content_length, is_chunked) {
+            let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MCP_BODY) {
                 Ok(b) => b,
-                Err(_) => {
+                Err(BodyError::TooLarge) => {
+                    write_resp(
+                        "413 Payload Too Large",
+                        "application/json",
+                        "",
+                        r#"{"error":"body too large"}"#,
+                    );
+                    return;
+                }
+                Err(BodyError::Invalid) => {
                     write_resp(
                         "400 Bad Request",
                         "application/json",
                         "",
-                        r#"{"error":"incomplete or oversized body"}"#,
+                        r#"{"error":"incomplete or invalid body"}"#,
                     );
                     return;
                 }

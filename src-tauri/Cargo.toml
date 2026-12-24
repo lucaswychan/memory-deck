@@ -8,7 +8,8 @@ default-run = "memorydeck"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:notify"]
+tauri-app = ["dep:tauri"]
+desktop = ["tauri-app", "dep:notify"]
 
 [lib]
 name = "memorydeck_lib"
@@ -31,8 +32,7 @@ path = "src/bin/memorydeck_mcp.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
-notify = { version = "8", optional = true }
+tauri = { version = "2", features = ["image-png"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -45,6 +45,10 @@ anyhow = "1"
 regex = "1"
 url = "2"
 urlencoding = "2"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"], optional = true }
+notify = { version = "8", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

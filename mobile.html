@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" class="mobile-root">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="MemoryDeck" />
+    <meta name="theme-color" content="#fbfbfa" />
+    <link rel="manifest" href="/app/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/app/icon.png" />
+    <link rel="icon" type="image/png" href="/app/icon.png" />
+    <title>MemoryDeck</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("memorydeck-mobile-theme");
+          var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var isDark = saved === "dark" || ((saved === "system" || !saved) && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add("dark");
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute("content", "#141413");
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="overflow-hidden antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/mobile/mobileMain.tsx"></script>
+  </body>
+</html>

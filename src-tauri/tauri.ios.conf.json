@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MemoryDeck",
+  "identifier": "dev.memorydeck.ios",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MemoryDeck",
+        "url": "index.html?view=mobile"
+      }
+    ]
+  },
+  "bundle": {
+    "iOS": {
+      "minimumSystemVersion": "15.0"
+    }
+  }
+}

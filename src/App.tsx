@@ -4,9 +4,12 @@ import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport } from "./type
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { OverviewView } from "./components/OverviewView";
 
-// Split TrayPopover completely from Dashboard views so the hidden Menu Bar window stays ultra-light
+// Split TrayPopover and MobileApp completely from Dashboard views so each runtime stays ultra-light
 const TrayPopover = lazy(() =>
   import("./components/TrayPopover").then((m) => ({ default: m.TrayPopover }))
+);
+const MobileApp = lazy(() =>
+  import("./mobile/MobileApp").then((m) => ({ default: m.MobileApp }))
 );
 const RegistryView = lazy(() =>
   import("./components/RegistryView").then((m) => ({ default: m.RegistryView }))
@@ -46,14 +49,23 @@ function isPlaybookPath(relPath: string): boolean {
 }
 
 export default function App() {
-  const isTray =
-    typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("view") === "tray";
+  const viewParam =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("view")
+      : null;
 
-  if (isTray) {
+  if (viewParam === "tray") {
     return (
       <Suspense fallback={null}>
         <TrayPopover />
+      </Suspense>
+    );
+  }
+
+  if (viewParam === "mobile") {
+    return (
+      <Suspense fallback={null}>
+        <MobileApp />
       </Suspense>
     );
   }

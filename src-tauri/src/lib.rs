@@ -1,6 +1,6 @@
 pub mod adapter;
 pub mod backup;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
 pub mod commands;
 pub mod config;
 pub mod config_merge;
@@ -8,15 +8,18 @@ pub mod devices;
 pub mod local_http;
 pub mod manifest;
 pub mod mcp;
+#[cfg(feature = "tauri-app")]
+pub mod mobile_commands;
+pub mod mobile_vault;
 pub mod oauth;
 pub mod sync_git;
 pub mod vault;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
 pub mod watcher;
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
 use std::path::PathBuf;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -24,7 +27,33 @@ use tauri::{
     Emitter, Manager, PhysicalPosition, WindowEvent,
 };
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "tauri-app", any(target_os = "ios", target_os = "android")))]
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|_app| {
+            let cfg = config::load_config();
+            let vault_path = std::path::PathBuf::from(&cfg.vault_path);
+            let _ = std::fs::create_dir_all(&vault_path);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            mobile_commands::mobile_get_snapshot_cmd,
+            mobile_commands::mobile_search_cmd,
+            mobile_commands::mobile_read_note_cmd,
+            mobile_commands::mobile_save_note_cmd,
+            mobile_commands::mobile_get_sync_config_cmd,
+            mobile_commands::mobile_save_sync_config_cmd,
+            mobile_commands::mobile_list_dirty_notes_cmd,
+            mobile_commands::mobile_mark_pushed_cmd,
+            mobile_commands::mobile_find_missing_manifest_paths_cmd,
+            mobile_commands::mobile_apply_bundle_cmd,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while building MemoryDeck Mobile application");
+}
+
+#[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -117,7 +146,6 @@ pub fn run() {
                             if is_visible {
                                 let _ = pop.hide();
                             } else {
-                                // Position popover beneath clicked tray icon with multi-monitor & right-edge clamping
                                 let fallback_scale = pop.scale_factor().unwrap_or(2.0);
                                 let raw_x = match rect.position {
                                     tauri::Position::Physical(p) => p.x,
@@ -185,7 +213,6 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Auto-hide tray popover on blur; hide main window to tray on close button
             if let Some(pop) = app.get_webview_window("tray-popover") {
                 let pop_clone = pop.clone();
                 pop.on_window_event(move |event| {
@@ -247,6 +274,16 @@ pub fn run() {
             commands::open_main_dashboard_cmd,
             commands::hide_tray_popover_cmd,
             commands::quit_app_cmd,
+            mobile_commands::mobile_get_snapshot_cmd,
+            mobile_commands::mobile_search_cmd,
+            mobile_commands::mobile_read_note_cmd,
+            mobile_commands::mobile_save_note_cmd,
+            mobile_commands::mobile_get_sync_config_cmd,
+            mobile_commands::mobile_save_sync_config_cmd,
+            mobile_commands::mobile_list_dirty_notes_cmd,
+            mobile_commands::mobile_mark_pushed_cmd,
+            mobile_commands::mobile_find_missing_manifest_paths_cmd,
+            mobile_commands::mobile_apply_bundle_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MemoryDeck application")
