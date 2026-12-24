@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 use crate::adapter::{
-    auto_discover_and_sync_all, connect_and_sync_agent, evaluate_all_agents, sync_agents,
-    AgentHealthCard, SyncReport,
+    auto_discover_and_sync_all, connect_and_sync_agent, evaluate_all_agents_with_context,
+    sync_agents, AgentHealthCard, SyncReport,
 };
 use crate::backup::{list_backups, restore_backup, BackupSummary};
 use crate::config::{expand_path, load_config, save_config, AppConfig, MachineRole};
@@ -20,9 +20,9 @@ use crate::manifest::{
 };
 use crate::mcp::{
     build_knowledge_graph, count_vault_notes_fast, detect_ollama_status, index_vault_hybrid,
-    index_vault_hybrid_if_changed, probe_mcp_health, pull_ollama_model, search_vault_fast,
-    write_structured_memory_note, HybridIndexStats, KnowledgeGraph, McpHealthReport,
-    McpSearchResponse, OllamaEmbeddingStatus,
+    index_vault_hybrid_if_changed, invalidate_ollama_cache, probe_mcp_health, pull_ollama_model,
+    search_vault_fast, write_structured_memory_note, HybridIndexStats, KnowledgeGraph,
+    McpHealthReport, McpSearchResponse, OllamaEmbeddingStatus,
 };
 use crate::sync_git::{
     export_bootstrap_secondary_script, generate_bootstrap_secondary_script, git_historian_status,
@@ -30,9 +30,9 @@ use crate::sync_git::{
     set_auto_snapshot, GitHistorianStatus, SyncConflict, SyncthingStatus,
 };
 use crate::vault::{
-    bootstrap_fresh_vault, compute_budget_metrics, create_claim, read_vault_file, release_claim,
-    scan_claims, scan_journals, scan_memory_notes, scan_skills, write_vault_file, BudgetMetrics,
-    JournalEntry, MemoryNote, SkillEntry, TaskClaim,
+    bootstrap_fresh_vault, compute_budget_metrics, create_claim, create_vault_skill,
+    read_vault_file, release_claim, scan_claims, scan_journals, scan_memory_notes, scan_skills,
+    write_vault_file, BudgetMetrics, JournalEntry, MemoryNote, SkillEntry, TaskClaim,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,7 +85,23 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             default_open_source_manifest()
         };
 
-        let agents = evaluate_all_agents(&vault, Some(&repo), &manifest);
+        let skills = if vault_initialized {
+            scan_skills(&vault, &manifest).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let (journals, last_journals) = if vault_initialized {
+            scan_journals(&vault).unwrap_or_default()
+        } else {
+            (vec![], Default::default())
+        };
+        let agents = evaluate_all_agents_with_context(
+            &vault,
+            Some(&repo),
+            &manifest,
+            &skills,
+            &last_journals,
+        );
         let unconnected_detected = agents
             .iter()
             .filter(|a| a.detected && !a.enabled)
@@ -99,16 +115,6 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
         );
 
         let budgets = compute_budget_metrics(&vault, &manifest);
-        let skills = if vault_initialized {
-            scan_skills(&vault, &manifest).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        let (journals, _) = if vault_initialized {
-            scan_journals(&vault).unwrap_or_default()
-        } else {
-            (vec![], Default::default())
-        };
         let memory_notes = if vault_initialized {
             scan_memory_notes(&vault).unwrap_or_default()
         } else {
@@ -243,6 +249,7 @@ pub async fn search_mcp_cmd(query: String) -> Result<McpSearchResponse, String> 
 #[tauri::command]
 pub async fn reindex_hybrid_cmd() -> Result<HybridIndexStats, String> {
     run_blocking(|| {
+        invalidate_ollama_cache();
         let cfg = load_config();
         let vault = PathBuf::from(&cfg.vault_path);
         let manifest = load_manifest(&vault).map_err(err_str)?;
@@ -262,6 +269,7 @@ pub async fn reindex_hybrid_cmd() -> Result<HybridIndexStats, String> {
 pub async fn pull_ollama_model_cmd(model: String) -> Result<String, String> {
     run_blocking(move || {
         let msg = pull_ollama_model(&model).map_err(err_str)?;
+        invalidate_ollama_cache();
         let cfg = load_config();
         let vault = PathBuf::from(&cfg.vault_path);
         if let Ok(mut manifest) = load_manifest(&vault) {
@@ -336,6 +344,25 @@ pub async fn toggle_skill_cmd(
         let manifest =
             set_skill_toggle(&vault, &skill_name, agent_id.as_deref(), enabled).map_err(err_str)?;
         sync_agents(&vault, Some(&repo), &manifest, agent_id.as_deref()).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_skill_cmd(
+    slug: String,
+    description: String,
+    body: String,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let repo = PathBuf::from(&cfg.repo_path);
+        let rel_path = create_vault_skill(&vault, &slug, &description, &body).map_err(err_str)?;
+        if let Ok(manifest) = load_manifest(&vault) {
+            let _ = sync_agents(&vault, Some(&repo), &manifest, None);
+        }
+        Ok(rel_path)
     })
     .await
 }

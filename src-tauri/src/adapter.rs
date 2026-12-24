@@ -13,7 +13,7 @@ use crate::config_merge::{
 };
 use crate::manifest::{AgentAdapter, AgentsManifest};
 use crate::mcp::{ensure_mcp_index_ready, resolve_mcp_command};
-use crate::vault::{extract_hermes_compact, scan_journals, scan_skills};
+use crate::vault::{extract_hermes_compact, scan_journals, scan_skills, SkillEntry};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHealthCard {
@@ -88,14 +88,13 @@ fn detect_agent(agent: &AgentAdapter, vault_path: &Path) -> (bool, Vec<String>, 
     (detected, found, cli_path)
 }
 
-fn enabled_vault_skills(
-    vault_path: &Path,
+fn enabled_vault_skills_from_slice(
+    skills: &[SkillEntry],
     manifest: &AgentsManifest,
     agent: &AgentAdapter,
 ) -> Vec<String> {
-    let skills = scan_skills(vault_path, manifest).unwrap_or_default();
     skills
-        .into_iter()
+        .iter()
         .filter(|s| {
             !manifest
                 .global_disabled_skills
@@ -107,8 +106,17 @@ fn enabled_vault_skills(
                     .iter()
                     .any(|d| d == &s.dir_name)
         })
-        .map(|s| s.dir_name)
+        .map(|s| s.dir_name.clone())
         .collect()
+}
+
+fn enabled_vault_skills(
+    vault_path: &Path,
+    manifest: &AgentsManifest,
+    agent: &AgentAdapter,
+) -> Vec<String> {
+    let skills = scan_skills(vault_path, manifest).unwrap_or_default();
+    enabled_vault_skills_from_slice(&skills, manifest, agent)
 }
 
 pub fn evaluate_all_agents(
@@ -117,12 +125,32 @@ pub fn evaluate_all_agents(
     manifest: &AgentsManifest,
 ) -> Vec<AgentHealthCard> {
     let (_, last_journals) = scan_journals(vault_path).unwrap_or_else(|_| (Vec::new(), BTreeMap::new()));
+    let skills = scan_skills(vault_path, manifest).unwrap_or_default();
+    evaluate_all_agents_with_context(vault_path, repo_path, manifest, &skills, &last_journals)
+}
+
+pub fn evaluate_all_agents_with_context(
+    vault_path: &Path,
+    repo_path: Option<&Path>,
+    manifest: &AgentsManifest,
+    skills: &[SkillEntry],
+    last_journals: &BTreeMap<String, String>,
+) -> Vec<AgentHealthCard> {
     let resolved_mcp = resolve_mcp_command(vault_path, repo_path, &manifest.mcp_server).ok();
 
     manifest
         .agents
         .iter()
-        .map(|agent| evaluate_agent(vault_path, manifest, agent, &last_journals, resolved_mcp.as_ref()))
+        .map(|agent| {
+            evaluate_agent(
+                vault_path,
+                manifest,
+                agent,
+                skills,
+                last_journals,
+                resolved_mcp.as_ref(),
+            )
+        })
         .collect()
 }
 
@@ -130,6 +158,7 @@ fn evaluate_agent(
     vault_path: &Path,
     manifest: &AgentsManifest,
     agent: &AgentAdapter,
+    skills: &[SkillEntry],
     last_journals: &BTreeMap<String, String>,
     resolved_mcp: Option<&crate::mcp::ResolvedMcpSpec>,
 ) -> AgentHealthCard {
@@ -190,7 +219,7 @@ fn evaluate_agent(
         .iter()
         .map(|t| expand_path(t, Some(vault_path)).to_string_lossy().to_string())
         .collect();
-    let expected_skills = enabled_vault_skills(vault_path, manifest, agent);
+    let expected_skills = enabled_vault_skills_from_slice(skills, manifest, agent);
     let mut linked_skills_count = 0usize;
 
     let (skills_status, skills_detail) = match agent.skills_mapping.mode.as_str() {

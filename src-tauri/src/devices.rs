@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::adapter::auto_discover_and_sync_all;
 use crate::config::{expand_path, home_dir, resolve_binary_abs, save_config, state_dir, AppConfig, MachineRole};
+use crate::local_http;
 use crate::manifest::{load_manifest, AgentsManifest};
 use crate::mcp::index_vault_hybrid_if_changed;
 use crate::oauth::random_hex;
@@ -27,30 +28,13 @@ use crate::sync_git::{
     read_syncthing_config_xml, run_git_commit_if_dirty, run_git_snapshot, SyncthingFolderStatus,
 };
 use crate::vault::{ensure_vault_ignore_rules, prepare_companion_vault_dir};
+use url::Url;
 
 const VAULT_SYNCTHING_FOLDER_ID: &str = "memorydeck-vault";
 const HEARTBEAT_TTL_SECS: i64 = 600; // 10 minutes
 const GIT_CMD_TIMEOUT_SECS: u64 = 30;
-
-fn http_client_fast() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(900))
-            .build()
-            .expect("fast reqwest client")
-    })
-}
-
-fn http_client_std() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(4))
-            .build()
-            .expect("std reqwest client")
-    })
-}
+const HTTP_FAST_TIMEOUT: Duration = Duration::from_millis(900);
+const HTTP_STD_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn trycloudflare_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -261,7 +245,7 @@ pub fn validate_git_remote_url(raw: &str) -> Result<String> {
     }
 
     if lower.starts_with("https://") || lower.starts_with("ssh://") {
-        let parsed = reqwest::Url::parse(trimmed)
+        let parsed = Url::parse(trimmed)
             .map_err(|_| anyhow::anyhow!("Invalid Git remote URL syntax."))?;
         if parsed.host_str().map(|h| h.is_empty()).unwrap_or(true) {
             anyhow::bail!("Git remote URL must include a valid host.");
@@ -288,7 +272,7 @@ pub fn validate_git_remote_url(raw: &str) -> Result<String> {
 
 /// Redact embedded credentials (`https://user:token@host/repo`) before surfacing a Git remote to the UI.
 pub fn redact_git_remote_url(url: &str) -> String {
-    if let Ok(mut parsed) = reqwest::Url::parse(url) {
+    if let Ok(mut parsed) = Url::parse(url) {
         if !parsed.username().is_empty() || parsed.password().is_some() {
             let _ = parsed.set_username("***");
             let _ = parsed.set_password(None);
@@ -493,15 +477,16 @@ fn query_syncthing_peers(
     let Some(api_key) = read_syncthing_api_key() else {
         return map;
     };
-    let client = http_client_fast();
+    let headers = [("X-API-Key", api_key.as_str())];
     let base = api_url.trim_end_matches('/');
 
     // 1. Configured peer devices
-    if let Ok(resp) = client
-        .get(format!("{base}/rest/config/devices"))
-        .header("X-API-Key", &api_key)
-        .send()
-    {
+    if let Ok(resp) = local_http::get_json(
+        &format!("{base}/rest/config/devices"),
+        &headers,
+        HTTP_FAST_TIMEOUT,
+        true,
+    ) {
         if let Ok(arr) = resp.json::<Vec<Value>>() {
             for dev in arr {
                 let id = dev
@@ -535,11 +520,12 @@ fn query_syncthing_peers(
     }
 
     // 2. Live connection states
-    if let Ok(resp) = client
-        .get(format!("{base}/rest/system/connections"))
-        .header("X-API-Key", &api_key)
-        .send()
-    {
+    if let Ok(resp) = local_http::get_json(
+        &format!("{base}/rest/system/connections"),
+        &headers,
+        HTTP_FAST_TIMEOUT,
+        true,
+    ) {
         if let Ok(val) = resp.json::<Value>() {
             if let Some(conns) = val.get("connections").and_then(|c| c.as_object()) {
                 for (id, info) in conns {
@@ -560,15 +546,16 @@ fn query_syncthing_peers(
             if !peer.connected {
                 continue;
             }
-            if let Ok(resp) = client
-                .get(format!(
+            if let Ok(resp) = local_http::get_json(
+                &format!(
                     "{base}/rest/db/completion?folder={}&device={}",
                     urlencoding::encode(fid),
                     urlencoding::encode(id)
-                ))
-                .header("X-API-Key", &api_key)
-                .send()
-            {
+                ),
+                &headers,
+                HTTP_FAST_TIMEOUT,
+                true,
+            ) {
                 if let Ok(v) = resp.json::<Value>() {
                     if let Some(pct) = v.get("completion").and_then(|n| n.as_f64()) {
                         peer.completion_pct = Some(pct.clamp(0.0, 100.0).round() as u8);
@@ -686,8 +673,13 @@ fn read_tail_string(path: &Path, max_bytes: u64) -> Option<String> {
 fn probe_remote_tunnel() -> RemoteTunnelInfo {
     let mut http_mcp_running = false;
     let mut oauth_enabled = false;
-    if let Ok(resp) = http_client_fast().get("http://127.0.0.1:7842/health").send() {
-        if resp.status().is_success() {
+    if let Ok(resp) = local_http::get_json(
+        "http://127.0.0.1:7842/health",
+        &[],
+        Duration::from_millis(350),
+        true,
+    ) {
+        if resp.is_success() {
             http_mcp_running = true;
             if let Ok(v) = resp.json::<Value>() {
                 oauth_enabled = v.get("oauth").and_then(|b| b.as_bool()).unwrap_or(false);
@@ -1005,14 +997,14 @@ pub fn sync_all_devices(cfg: &AppConfig, manifest: &AgentsManifest) -> Result<Sy
 
     if st.running && is_loopback_url(&cfg.syncthing_url) {
         if let Some(api_key) = read_syncthing_api_key() {
-            let client = http_client_std();
+            let headers = [("X-API-Key", api_key.as_str())];
             let base = cfg.syncthing_url.trim_end_matches('/');
             let existing_fid = find_vault_syncthing_folder(&st.folders, &vault).map(|f| f.id.clone());
 
             let active_fid = if let Some(fid) = existing_fid {
                 Some(fid)
             } else {
-                match ensure_syncthing_vault_folder(client, base, &api_key, &vault, st.device_id.as_deref()) {
+                match ensure_syncthing_vault_folder(base, &api_key, &vault, st.device_id.as_deref()) {
                     Ok(()) => Some(VAULT_SYNCTHING_FOLDER_ID.to_string()),
                     Err(e) => {
                         errors.push(format!("Syncthing folder setup failed: {e}"));
@@ -1022,16 +1014,18 @@ pub fn sync_all_devices(cfg: &AppConfig, manifest: &AgentsManifest) -> Result<Sy
             };
 
             if let Some(fid) = active_fid {
-                match client
-                    .post(format!("{base}/rest/db/scan?folder={}", urlencoding::encode(&fid)))
-                    .header("X-API-Key", &api_key)
-                    .send()
-                {
-                    Ok(resp) if resp.status().is_success() => {
+                match local_http::post_json(
+                    &format!("{base}/rest/db/scan?folder={}", urlencoding::encode(&fid)),
+                    &headers,
+                    None,
+                    HTTP_STD_TIMEOUT,
+                    true,
+                ) {
+                    Ok(resp) if resp.is_success() => {
                         syncthing_triggered = true;
                     }
                     Ok(resp) => {
-                        errors.push(format!("Syncthing scan returned HTTP {}", resp.status()));
+                        errors.push(format!("Syncthing scan returned HTTP {}", resp.status));
                     }
                     Err(e) => {
                         errors.push(format!("Syncthing scan failed: {e}"));
@@ -1193,7 +1187,6 @@ fn sync_vault_git_remote(vault: &Path) -> Result<String> {
 
 /// Safely register `memorydeck-vault` in Syncthing ONLY if it does not already exist (never clobbers paired peers).
 fn ensure_syncthing_vault_folder(
-    client: &reqwest::blocking::Client,
     base: &str,
     api_key: &str,
     vault_path: &Path,
@@ -1202,13 +1195,10 @@ fn ensure_syncthing_vault_folder(
     // Always write .stignore BEFORE registering folder so .git/ and *.db never sync
     ensure_vault_ignore_rules(vault_path);
 
+    let headers = [("X-API-Key", api_key)];
     let folder_url = format!("{base}/rest/config/folders/{VAULT_SYNCTHING_FOLDER_ID}");
-    if let Ok(existing) = client
-        .get(&folder_url)
-        .header("X-API-Key", api_key)
-        .send()
-    {
-        if existing.status().is_success() {
+    if let Ok(existing) = local_http::get_json(&folder_url, &headers, HTTP_STD_TIMEOUT, true) {
+        if existing.is_success() {
             return Ok(());
         }
     }
@@ -1227,14 +1217,16 @@ fn ensure_syncthing_vault_folder(
         "fsWatcherEnabled": true,
         "fsWatcherDelayS": 5
     });
-    let resp = client
-        .post(format!("{base}/rest/config/folders"))
-        .header("X-API-Key", api_key)
-        .json(&body)
-        .send()
-        .context("Failed to register vault folder in Syncthing")?;
-    if !resp.status().is_success() {
-        anyhow::bail!("Syncthing returned HTTP {}", resp.status());
+    let resp = local_http::post_json(
+        &format!("{base}/rest/config/folders"),
+        &headers,
+        Some(&body),
+        HTTP_STD_TIMEOUT,
+        true,
+    )
+    .context("Failed to register vault folder in Syncthing")?;
+    if !resp.is_success() {
+        anyhow::bail!("Syncthing returned HTTP {}", resp.status);
     }
     Ok(())
 }
@@ -1336,13 +1328,7 @@ pub fn enable_peer_sync(cfg: &AppConfig) -> Result<String> {
 
     if find_vault_syncthing_folder(&status.folders, &vault).is_none() {
         let base = cfg.syncthing_url.trim_end_matches('/');
-        ensure_syncthing_vault_folder(
-            http_client_std(),
-            base,
-            &api_key,
-            &vault,
-            Some(&device_id),
-        )?;
+        ensure_syncthing_vault_folder(base, &api_key, &vault, Some(&device_id))?;
     }
 
     Ok(format!(
@@ -1394,13 +1380,13 @@ pub fn pair_syncthing_device(
     }
     let api_key = read_syncthing_api_key()
         .ok_or_else(|| anyhow::anyhow!("Could not locate Syncthing API key in config.xml"))?;
-    let client = http_client_std();
+    let headers = [("X-API-Key", api_key.as_str())];
     let base = cfg.syncthing_url.trim_end_matches('/');
 
     // 1. Fetch & merge existing peer device config so custom Tailscale/LAN addresses are preserved
     let dev_url = format!("{base}/rest/config/devices/{}", urlencoding::encode(&clean_id));
-    let mut dev_body: Value = match client.get(&dev_url).header("X-API-Key", &api_key).send() {
-        Ok(r) if r.status().is_success() => r.json().unwrap_or_else(|_| json!({})),
+    let mut dev_body: Value = match local_http::get_json(&dev_url, &headers, HTTP_STD_TIMEOUT, true) {
+        Ok(r) if r.is_success() => r.json().unwrap_or_else(|_| json!({})),
         _ => json!({ "addresses": ["dynamic"] }),
     };
     if let Some(obj) = dev_body.as_object_mut() {
@@ -1413,14 +1399,10 @@ pub fn pair_syncthing_device(
         }
     }
 
-    let dev_resp = client
-        .put(&dev_url)
-        .header("X-API-Key", &api_key)
-        .json(&dev_body)
-        .send()
+    let dev_resp = local_http::put_json(&dev_url, &headers, &dev_body, HTTP_STD_TIMEOUT, true)
         .context("Failed to register peer device in Syncthing")?;
-    if !dev_resp.status().is_success() {
-        anyhow::bail!("Syncthing rejected Pairing ID (HTTP {})", dev_resp.status());
+    if !dev_resp.is_success() {
+        anyhow::bail!("Syncthing rejected Pairing ID (HTTP {})", dev_resp.status);
     }
 
     // 2. Ensure vault folder exists safely and attach peer
@@ -1429,15 +1411,11 @@ pub fn pair_syncthing_device(
         .unwrap_or_else(|| VAULT_SYNCTHING_FOLDER_ID.to_string());
 
     let folder_url = format!("{base}/rest/config/folders/{}", urlencoding::encode(&fid));
-    let mut folder_cfg: Value = match client.get(&folder_url).header("X-API-Key", &api_key).send() {
-        Ok(r) if r.status().is_success() => r.json()?,
+    let mut folder_cfg: Value = match local_http::get_json(&folder_url, &headers, HTTP_STD_TIMEOUT, true) {
+        Ok(r) if r.is_success() => r.json()?,
         _ => {
-            ensure_syncthing_vault_folder(client, base, &api_key, &vault, st.device_id.as_deref())?;
-            client
-                .get(&folder_url)
-                .header("X-API-Key", &api_key)
-                .send()?
-                .json()?
+            ensure_syncthing_vault_folder(base, &api_key, &vault, st.device_id.as_deref())?;
+            local_http::get_json(&folder_url, &headers, HTTP_STD_TIMEOUT, true)?.json()?
         }
     };
 
@@ -1449,13 +1427,9 @@ pub fn pair_syncthing_device(
             arr.push(json!({ "deviceID": clean_id }));
         }
     }
-    let put_f = client
-        .put(&folder_url)
-        .header("X-API-Key", &api_key)
-        .json(&folder_cfg)
-        .send()?;
-    if !put_f.status().is_success() {
-        anyhow::bail!("Could not attach peer to vault folder (HTTP {})", put_f.status());
+    let put_f = local_http::put_json(&folder_url, &headers, &folder_cfg, HTTP_STD_TIMEOUT, true)?;
+    if !put_f.is_success() {
+        anyhow::bail!("Could not attach peer to vault folder (HTTP {})", put_f.status);
     }
 
     Ok(format!(
@@ -1480,7 +1454,7 @@ pub fn unpair_device(
     if let Some(st_id) = syncthing_device_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         if is_loopback_url(&cfg.syncthing_url) {
             if let Some(api_key) = read_syncthing_api_key() {
-                let client = http_client_std();
+                let headers = [("X-API-Key", api_key.as_str())];
                 let base = cfg.syncthing_url.trim_end_matches('/');
                 let st = query_syncthing_status_for_vault(&cfg.syncthing_url, Some(&vault));
                 if let Some(folder) = find_vault_syncthing_folder(&st.folders, &vault) {
@@ -1488,8 +1462,8 @@ pub fn unpair_device(
                         "{base}/rest/config/folders/{}",
                         urlencoding::encode(&folder.id)
                     );
-                    if let Ok(r) = client.get(&folder_url).header("X-API-Key", &api_key).send() {
-                        if r.status().is_success() {
+                    if let Ok(r) = local_http::get_json(&folder_url, &headers, HTTP_STD_TIMEOUT, true) {
+                        if r.is_success() {
                             if let Ok(mut fcfg) = r.json::<Value>() {
                                 if let Some(arr) =
                                     fcfg.get_mut("devices").and_then(|v| v.as_array_mut())
@@ -1498,22 +1472,23 @@ pub fn unpair_device(
                                         d.get("deviceID").and_then(|v| v.as_str()) != Some(st_id)
                                     });
                                 }
-                                let _ = client
-                                    .put(&folder_url)
-                                    .header("X-API-Key", &api_key)
-                                    .json(&fcfg)
-                                    .send();
+                                let _ = local_http::put_json(
+                                    &folder_url,
+                                    &headers,
+                                    &fcfg,
+                                    HTTP_STD_TIMEOUT,
+                                    true,
+                                );
                             }
                         }
                     }
                 }
-                let _ = client
-                    .delete(format!(
-                        "{base}/rest/config/devices/{}",
-                        urlencoding::encode(st_id)
-                    ))
-                    .header("X-API-Key", &api_key)
-                    .send();
+                let _ = local_http::delete(
+                    &format!("{base}/rest/config/devices/{}", urlencoding::encode(st_id)),
+                    &headers,
+                    HTTP_STD_TIMEOUT,
+                    true,
+                );
             }
         }
     }

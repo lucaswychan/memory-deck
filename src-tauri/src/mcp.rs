@@ -161,10 +161,6 @@ pub fn resolve_builtin_mcp_binary(repo_path: Option<&Path>) -> Option<PathBuf> {
             }
         }
     }
-    let state_bin = state_dir().join("bin").join("memorydeck-mcp");
-    if state_bin.is_file() {
-        return Some(state_bin);
-    }
     let app_bin = PathBuf::from("/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp");
     if app_bin.is_file() {
         return Some(app_bin);
@@ -179,6 +175,10 @@ pub fn resolve_builtin_mcp_binary(repo_path: Option<&Path>) -> Option<PathBuf> {
                 return Some(candidate);
             }
         }
+    }
+    let state_bin = state_dir().join("bin").join("memorydeck-mcp");
+    if state_bin.is_file() {
+        return Some(state_bin);
     }
     resolve_binary_abs("memorydeck-mcp")
 }
@@ -294,6 +294,29 @@ pub fn count_vault_notes_fast(vault_path: &Path, index_dir: &Path) -> usize {
         .count()
 }
 
+#[derive(Clone)]
+struct CachedOllamaProbe {
+    checked_at: Instant,
+    ollama_url: String,
+    preferred_model: String,
+    ollama_running: bool,
+    model_ready: bool,
+    active_model: Option<String>,
+    installed_models: Vec<String>,
+}
+
+fn ollama_probe_cache() -> &'static std::sync::Mutex<Option<CachedOllamaProbe>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<CachedOllamaProbe>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+pub fn invalidate_ollama_cache() {
+    if let Ok(mut guard) = ollama_probe_cache().lock() {
+        *guard = None;
+    }
+}
+
 pub fn detect_ollama_status(
     index_dir: &Path,
     ollama_url: &str,
@@ -315,28 +338,46 @@ pub fn detect_ollama_status(
         }
     }
 
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(800))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => {
-            return OllamaEmbeddingStatus {
-                ollama_running: false,
-                model_ready: false,
-                active_model: None,
-                preferred_model: preferred_model.to_string(),
-                installed_models: vec![],
-                indexed_notes,
-                indexed_vectors,
+    // Fast path: reuse recent Ollama loopback probe (15s TTL online, 5s TTL offline)
+    if let Ok(guard) = ollama_probe_cache().lock() {
+        if let Some(ref cached) = *guard {
+            let ttl = if cached.ollama_running {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_secs(5)
             };
+            if cached.ollama_url == ollama_url
+                && cached.preferred_model == preferred_model
+                && cached.checked_at.elapsed() < ttl
+            {
+                return OllamaEmbeddingStatus {
+                    ollama_running: cached.ollama_running,
+                    model_ready: cached.model_ready,
+                    active_model: cached.active_model.clone(),
+                    preferred_model: preferred_model.to_string(),
+                    installed_models: cached.installed_models.clone(),
+                    indexed_notes,
+                    indexed_vectors,
+                };
+            }
         }
-    };
+    }
 
     let url = format!("{}/api/tags", ollama_url.trim_end_matches('/'));
-    let resp = match client.get(&url).send() {
-        Ok(r) if r.status().is_success() => r,
+    let resp = match crate::local_http::get_json(&url, &[], Duration::from_millis(180), false) {
+        Ok(r) if r.is_success() => r,
         _ => {
+            if let Ok(mut guard) = ollama_probe_cache().lock() {
+                *guard = Some(CachedOllamaProbe {
+                    checked_at: Instant::now(),
+                    ollama_url: ollama_url.to_string(),
+                    preferred_model: preferred_model.to_string(),
+                    ollama_running: false,
+                    model_ready: false,
+                    active_model: None,
+                    installed_models: vec![],
+                });
+            }
             return OllamaEmbeddingStatus {
                 ollama_running: false,
                 model_ready: false,
@@ -377,6 +418,18 @@ pub fn detect_ollama_status(
             .cloned()
     });
 
+    if let Ok(mut guard) = ollama_probe_cache().lock() {
+        *guard = Some(CachedOllamaProbe {
+            checked_at: Instant::now(),
+            ollama_url: ollama_url.to_string(),
+            preferred_model: preferred_model.to_string(),
+            ollama_running: true,
+            model_ready: active_model.is_some(),
+            active_model: active_model.clone(),
+            installed_models: installed_models.clone(),
+        });
+    }
+
     OllamaEmbeddingStatus {
         ollama_running: true,
         model_ready: active_model.is_some(),
@@ -389,42 +442,49 @@ pub fn detect_ollama_status(
 }
 
 fn ollama_embed_text(ollama_url: &str, model: &str, text: &str) -> Result<Vec<f32>> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()?;
     let base = ollama_url.trim_end_matches('/');
     let truncated: String = text.chars().take(6000).collect();
+    let timeout = Duration::from_secs(12);
 
     // Modern Ollama /api/embed endpoint
-    let resp = client
-        .post(format!("{base}/api/embed"))
-        .json(&json!({ "model": model, "input": truncated }))
-        .send()?;
-
-    if resp.status().is_success() {
-        let v: JsonValue = resp.json()?;
-        if let Some(arr) = v
-            .get("embeddings")
-            .and_then(|e| e.as_array())
-            .and_then(|a| a.first())
-            .and_then(|e| e.as_array())
-        {
-            let vec: Vec<f32> = arr
-                .iter()
-                .filter_map(|x| x.as_f64().map(|f| f as f32))
-                .collect();
-            if !vec.is_empty() {
-                return Ok(normalize_l2(&vec));
+    let payload1 = json!({ "model": model, "input": truncated });
+    if let Ok(resp) = crate::local_http::post_json(
+        &format!("{base}/api/embed"),
+        &[],
+        Some(&payload1),
+        timeout,
+        false,
+    ) {
+        if resp.is_success() {
+            if let Ok(v) = resp.json::<JsonValue>() {
+                if let Some(arr) = v
+                    .get("embeddings")
+                    .and_then(|e| e.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|e| e.as_array())
+                {
+                    let vec: Vec<f32> = arr
+                        .iter()
+                        .filter_map(|x| x.as_f64().map(|f| f as f32))
+                        .collect();
+                    if !vec.is_empty() {
+                        return Ok(normalize_l2(&vec));
+                    }
+                }
             }
         }
     }
 
     // Legacy /api/embeddings fallback
-    let resp2 = client
-        .post(format!("{base}/api/embeddings"))
-        .json(&json!({ "model": model, "prompt": truncated }))
-        .send()?;
-    if resp2.status().is_success() {
+    let payload2 = json!({ "model": model, "prompt": truncated });
+    let resp2 = crate::local_http::post_json(
+        &format!("{base}/api/embeddings"),
+        &[],
+        Some(&payload2),
+        timeout,
+        false,
+    )?;
+    if resp2.is_success() {
         let v: JsonValue = resp2.json()?;
         if let Some(arr) = v.get("embedding").and_then(|e| e.as_array()) {
             let vec: Vec<f32> = arr
@@ -1050,10 +1110,10 @@ pub fn ensure_mcp_index_ready(
     Ok(resolved)
 }
 
-/// Structured writer for `02_memory/{decisions,facts,lessons}/` with atomic supersession support.
+/// Structured writer for `02_memory/{decisions,facts,lessons,sources}/` with atomic supersession support.
 pub fn write_structured_memory_note(
     vault_path: &Path,
-    note_type: &str, // "decision" | "fact" | "lesson"
+    note_type: &str, // "decision" | "fact" | "lesson" | "source"
     slug: &str,
     title: &str,
     body: &str,
@@ -1064,6 +1124,7 @@ pub fn write_structured_memory_note(
     let (subdir, prefix) = match note_type {
         "decision" => ("decisions", "ADR"),
         "fact" => ("facts", "FACT"),
+        "source" => ("sources", "SRC"),
         _ => ("lessons", "LESSON"),
     };
     let clean_slug: String = slug
@@ -1096,11 +1157,17 @@ pub fn write_structured_memory_note(
     let now = Local::now().to_rfc3339();
     let host = detect_hostname();
 
-    let tags_yaml = if tags.is_empty() {
-        "  - memory".to_string()
+    let clean_tags: Vec<String> = tags
+        .iter()
+        .map(|t| t.trim().trim_start_matches('#').trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let tags_yaml = if clean_tags.is_empty() {
+        "  - \"memory\"".to_string()
     } else {
-        tags.iter()
-            .map(|t| format!("  - {t}"))
+        clean_tags
+            .iter()
+            .map(|t| format!("  - {}", serde_json::to_string(t).unwrap_or_else(|_| format!("\"{t}\""))))
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -1164,7 +1231,8 @@ pub fn write_structured_memory_note(
 
 /// Extract interactive Knowledge Graph (`[[wikilinks]]` + `superseded_by` edges) across the vault.
 pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
-    let wiki_re = Regex::new(r"\[\[([^\]|#]+)").unwrap();
+    static WIKI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let wiki_re = WIKI_RE.get_or_init(|| Regex::new(r"\[\[([^\]|#]+)").unwrap());
     let mut nodes: Vec<GraphNode> = Vec::new();
     let mut rel_by_lookup: HashMap<String, String> = HashMap::new();
     let mut raw_links: Vec<(String, Vec<(String, String)>)> = Vec::new();
@@ -1208,6 +1276,8 @@ pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
             "fact"
         } else if rel.starts_with("02_memory/lessons/") {
             "lesson"
+        } else if rel.starts_with("02_memory/sources/") {
+            "source"
         } else if rel.starts_with("03_skills/") {
             "skill"
         } else if rel.starts_with("04_progress/claims/") {

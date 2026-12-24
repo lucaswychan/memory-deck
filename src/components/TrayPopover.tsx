@@ -10,16 +10,24 @@ export function TrayPopover() {
   const [note, setNote] = useState<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const staleWhileHiddenRef = useRef(false);
+  const snapshotRef = useRef<DashboardSnapshot | null>(null);
 
   const syncTheme = useCallback(() => {
-    const isDark = localStorage.getItem("memorydeck-theme") === "dark";
+    const saved = localStorage.getItem("memorydeck-theme");
+    const prefersDark =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+    const isDark = saved ? saved === "dark" : prefersDark;
     document.documentElement.classList.toggle("dark", isDark);
   }, []);
 
   const load = useCallback(async () => {
     syncTheme();
+    staleWhileHiddenRef.current = false;
     try {
-      setSnapshot(await api.getSnapshot());
+      const s = await api.getSnapshot();
+      snapshotRef.current = s;
+      setSnapshot(s);
     } catch (e) {
       setNote(String(e));
     }
@@ -27,7 +35,18 @@ export function TrayPopover() {
 
   useEffect(() => {
     syncTheme();
-    load();
+    // Skip cold-boot fetch ONLY while hidden; if visible (even before focus), load immediately
+    if (!document.hidden) {
+      void load();
+    } else {
+      staleWhileHiddenRef.current = true;
+    }
+
+    const refreshIfNeeded = () => {
+      if (!document.hidden && (staleWhileHiddenRef.current || !snapshotRef.current)) {
+        void load();
+      }
+    };
 
     const onStorage = (e: StorageEvent) => {
       if (e.key === "memorydeck-theme") syncTheme();
@@ -40,12 +59,13 @@ export function TrayPopover() {
     };
     window.addEventListener("storage", onStorage);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("focus", refreshIfNeeded);
+    document.addEventListener("visibilitychange", refreshIfNeeded);
 
     const unsubs: Array<() => void> = [];
     api
       .onTrayOpened(() => {
-        staleWhileHiddenRef.current = false;
-        load();
+        void load();
       })
       .then((u) => unsubs.push(u));
     api
@@ -54,7 +74,7 @@ export function TrayPopover() {
           staleWhileHiddenRef.current = true;
           return;
         }
-        load();
+        void load();
       })
       .then((u) => unsubs.push(u));
     api
@@ -63,13 +83,15 @@ export function TrayPopover() {
           staleWhileHiddenRef.current = true;
           return;
         }
-        load();
+        void load();
       })
       .then((u) => unsubs.push(u));
 
     return () => {
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("focus", refreshIfNeeded);
+      document.removeEventListener("visibilitychange", refreshIfNeeded);
       if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
       unsubs.forEach((u) => u());
     };

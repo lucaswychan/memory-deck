@@ -7,10 +7,13 @@ import {
   GitCommitHorizontal,
   Home,
   Laptop,
+  Moon,
   Network,
   PlugZap,
+  Plus,
   RefreshCw,
   Search,
+  Sun,
   X,
 } from "lucide-react";
 import { api } from "../api";
@@ -19,9 +22,13 @@ import type { NavTab } from "./Sidebar";
 
 interface CommandPaletteProps {
   snapshot: DashboardSnapshot;
+  dark: boolean;
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
   onOpenVaultPath: (relPath: string) => void;
+  onNewMemoryNote: () => void;
+  onNewSkill: () => void;
+  onToggleTheme: () => void;
   onAutoDiscoverSyncAll: () => void;
   onSyncAllDevices: () => void;
   onConnectAgent: (agentId: string) => void;
@@ -34,15 +41,20 @@ interface PaletteItem {
   group: "command" | "memory";
   label: string;
   subtitle?: string;
+  shortcut?: string;
   icon: React.ReactNode;
   run: () => void;
 }
 
 export function CommandPalette({
   snapshot,
+  dark,
   onClose,
   onNavigate,
   onOpenVaultPath,
+  onNewMemoryNote,
+  onNewSkill,
+  onToggleTheme,
   onAutoDiscoverSyncAll,
   onSyncAllDevices,
   onConnectAgent,
@@ -88,6 +100,27 @@ export function CommandPalette({
   const items = useMemo<PaletteItem[]>(() => {
     const actions: PaletteItem[] = [
       {
+        id: "new-note",
+        group: "command",
+        label: "New memory note",
+        shortcut: "⌘N",
+        icon: <Plus className="w-3.5 h-3.5" />,
+        run: () => {
+          onNewMemoryNote();
+          onClose();
+        },
+      },
+      {
+        id: "new-skill",
+        group: "command",
+        label: "Create new skill",
+        icon: <Plus className="w-3.5 h-3.5" />,
+        run: () => {
+          onNewSkill();
+          onClose();
+        },
+      },
+      {
         id: "sync-devices",
         group: "command",
         label: "Sync all devices",
@@ -118,6 +151,16 @@ export function CommandPalette({
         },
       })),
       {
+        id: "toggle-theme",
+        group: "command",
+        label: dark ? "Switch to light mode" : "Switch to dark mode",
+        icon: dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />,
+        run: () => {
+          onToggleTheme();
+          onClose();
+        },
+      },
+      {
         id: "reindex",
         group: "command",
         label: "Refresh local search index",
@@ -141,12 +184,12 @@ export function CommandPalette({
             },
           ]
         : []),
-      { id: "go-home", group: "command", label: "Go to Home", icon: <Home className="w-3.5 h-3.5" />, run: () => { onNavigate("home"); onClose(); } },
-      { id: "go-agents", group: "command", label: "Go to Agents", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
-      { id: "go-playbooks", group: "command", label: "Go to Playbooks", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
-      { id: "go-memory", group: "command", label: "Go to Memory", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
-      { id: "go-devices", group: "command", label: "Go to Devices", icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
-      { id: "go-sync", group: "command", label: "Go to Sync", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
+      { id: "go-home", group: "command", label: "Go to Home", shortcut: "⌘1", icon: <Home className="w-3.5 h-3.5" />, run: () => { onNavigate("home"); onClose(); } },
+      { id: "go-agents", group: "command", label: "Go to Agents", shortcut: "⌘2", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
+      { id: "go-playbooks", group: "command", label: "Go to Playbooks", shortcut: "⌘3", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
+      { id: "go-memory", group: "command", label: "Go to Memory", shortcut: "⌘4", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
+      { id: "go-devices", group: "command", label: "Go to Devices", shortcut: "⌘5", icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
+      { id: "go-sync", group: "command", label: "Go to Sync", shortcut: "⌘6", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
     ];
 
     const qLower = query.trim().toLowerCase();
@@ -170,8 +213,12 @@ export function CommandPalette({
     return [...filteredActions, ...hitItems];
   }, [
     snapshot,
+    dark,
     query,
     hits,
+    onNewMemoryNote,
+    onNewSkill,
+    onToggleTheme,
     onAutoDiscoverSyncAll,
     onSyncAllDevices,
     onConnectAgent,
@@ -256,11 +303,18 @@ export function CommandPalette({
               data-selected={selectedIdx === idx}
               onMouseEnter={() => setSelectedIdx(idx)}
               onClick={act.run}
-              className="row-interactive w-full h-9 px-3 rounded-lg flex items-center gap-2.5 text-left text-xs font-medium cursor-pointer"
+              className="row-interactive w-full h-9 px-3 rounded-lg flex items-center justify-between gap-2.5 text-left text-xs font-medium cursor-pointer"
               style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink)" }}
             >
-              <span style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink-3)" }}>{act.icon}</span>
-              <span className="truncate">{act.label}</span>
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink-3)" }}>{act.icon}</span>
+                <span className="truncate">{act.label}</span>
+              </span>
+              {act.shortcut && (
+                <kbd className="text-[10.5px] font-mono tabular shrink-0" style={{ color: "var(--ink-3)" }}>
+                  {act.shortcut}
+                </kbd>
+              )}
             </button>
           ))}
 

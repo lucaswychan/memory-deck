@@ -125,7 +125,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "vault_write",
-            "description": "Save a structured memory note (decision|fact|lesson) or scoped journal.",
+            "description": "Save a structured memory note (decision|fact|lesson|source) or scoped journal.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -135,7 +135,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["decision", "fact", "lesson", "journal"] },
+                    "kind": { "type": "string", "enum": ["decision", "fact", "lesson", "source", "journal"] },
                     "slug": { "type": "string" },
                     "title": { "type": "string" },
                     "body": { "type": "string" },

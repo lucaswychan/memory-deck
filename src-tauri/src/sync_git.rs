@@ -10,6 +10,7 @@ use walkdir::WalkDir;
 
 use crate::backup::BackupSession;
 use crate::config::{home_dir, resolve_binary_abs, save_config, AppConfig, MachineRole};
+use crate::local_http;
 use crate::manifest::AgentsManifest;
 use crate::vault::safe_vault_join;
 
@@ -72,26 +73,7 @@ pub struct GitHistorianStatus {
 
 /// Ensure Syncthing API keys are ONLY ever sent to a local loopback endpoint.
 pub(crate) fn is_loopback_url(api_url: &str) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(api_url.trim()) else {
-        return false;
-    };
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return false;
-    }
-    matches!(
-        parsed.host_str(),
-        Some("127.0.0.1") | Some("localhost") | Some("::1") | Some("[::1]")
-    )
-}
-
-fn syncthing_http_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(1000))
-            .build()
-            .expect("syncthing reqwest client")
-    })
+    local_http::is_loopback_http_url(api_url)
 }
 
 pub(crate) fn read_syncthing_config_xml() -> Option<String> {
@@ -138,43 +120,40 @@ pub fn query_syncthing_status_for_vault(
     }
 
     let api_key = read_syncthing_api_key();
-    let client = syncthing_http_client();
+    let timeout = Duration::from_millis(1000);
     let vault_canon = vault_filter.and_then(|v| fs::canonicalize(v).ok().or_else(|| Some(v.to_path_buf())));
 
     let base = api_url.trim_end_matches('/');
-    let mut req = client.get(format!("{base}/rest/system/status"));
-    if let Some(ref k) = api_key {
-        req = req.header("X-API-Key", k);
-    }
+    let headers: Vec<(&str, &str)> = api_key
+        .as_deref()
+        .map(|k| vec![("X-API-Key", k)])
+        .unwrap_or_default();
 
-    match req.send() {
-        Ok(resp) if resp.status().is_success() => {
+    match local_http::get_json(&format!("{base}/rest/system/status"), &headers, timeout, true) {
+        Ok(resp) if resp.is_success() => {
             let body: serde_json::Value = resp.json().unwrap_or_default();
             let device_id = body
                 .get("myID")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
 
-            let mut version = None;
-            let mut ver_req = client.get(format!("{base}/rest/system/version"));
-            if let Some(ref k) = api_key {
-                ver_req = ver_req.header("X-API-Key", k);
-            }
-            if let Ok(vr) = ver_req.send() {
-                if let Ok(vj) = vr.json::<serde_json::Value>() {
-                    version = vj
-                        .get("version")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
-                }
-            }
+            let version = local_http::get_json(
+                &format!("{base}/rest/system/version"),
+                &headers,
+                timeout,
+                true,
+            )
+            .ok()
+            .and_then(|vr| vr.json::<serde_json::Value>().ok())
+            .and_then(|vj| vj.get("version").and_then(|v| v.as_str()).map(|s| s.to_string()));
 
             let mut folders = Vec::new();
-            let mut cfg_req = client.get(format!("{base}/rest/config/folders"));
-            if let Some(ref k) = api_key {
-                cfg_req = cfg_req.header("X-API-Key", k);
-            }
-            if let Ok(cr) = cfg_req.send() {
+            if let Ok(cr) = local_http::get_json(
+                &format!("{base}/rest/config/folders"),
+                &headers,
+                timeout,
+                true,
+            ) {
                 if let Ok(arr) = cr.json::<Vec<serde_json::Value>>() {
                     for f in arr {
                         let fid = f.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -209,18 +188,15 @@ pub fn query_syncthing_status_for_vault(
                         };
 
                         let db = if should_query_db {
-                            let mut db_req = client.get(format!(
-                                "{base}/rest/db/status?folder={}",
-                                urlencoding::encode(&fid)
-                            ));
-                            if let Some(ref k) = api_key {
-                                db_req = db_req.header("X-API-Key", k);
-                            }
-                            db_req
-                                .send()
-                                .ok()
-                                .and_then(|r| r.json::<serde_json::Value>().ok())
-                                .unwrap_or_default()
+                            local_http::get_json(
+                                &format!("{base}/rest/db/status?folder={}", urlencoding::encode(&fid)),
+                                &headers,
+                                timeout,
+                                true,
+                            )
+                            .ok()
+                            .and_then(|r| r.json::<serde_json::Value>().ok())
+                            .unwrap_or_default()
                         } else {
                             serde_json::Value::Null
                         };
@@ -268,7 +244,7 @@ pub fn query_syncthing_status_for_vault(
             folders: Vec::new(),
             message: format!(
                 "Syncthing responded with HTTP {} (check API key in Syncthing config.xml)",
-                resp.status()
+                resp.status
             ),
         },
         Err(_) => SyncthingStatus {
@@ -426,27 +402,37 @@ pub fn git_historian_status(cfg: &AppConfig) -> GitHistorianStatus {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "/usr/bin/git".to_string());
 
-    let branch = Command::new(&git)
+    // Single git subprocess for both branch name and dirty working-tree entries
+    let status_out = Command::new(&git)
         .current_dir(&vault)
-        .args(["branch", "--show-current"])
+        .args(["status", "--porcelain=v1", "-b"])
         .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "main".to_string());
-
-    let dirty_files = Command::new(&git)
-        .current_dir(&vault)
-        .args(["status", "--porcelain"])
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| l.to_string())
-                .collect()
-        })
-        .unwrap_or_default();
+        .ok();
+    let mut branch = "main".to_string();
+    let mut dirty_files = Vec::new();
+    if let Some(out) = status_out {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some(header) = line.strip_prefix("## ") {
+                let raw = header
+                    .strip_prefix("No commits yet on ")
+                    .or_else(|| header.strip_prefix("Initial commit on "))
+                    .unwrap_or(header);
+                let parsed = raw
+                    .split("...")
+                    .next()
+                    .unwrap_or(raw)
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("main")
+                    .trim();
+                if !parsed.is_empty() && parsed != "HEAD" {
+                    branch = parsed.to_string();
+                }
+            } else if !line.trim().is_empty() {
+                dirty_files.push(line.to_string());
+            }
+        }
+    }
 
     let commits = Command::new(&git)
         .current_dir(&vault)

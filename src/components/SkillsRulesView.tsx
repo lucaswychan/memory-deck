@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Save } from "lucide-react";
+import { AlertCircle, ChevronDown, Plus, Save, Wrench, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot } from "../types";
 import { StatusDot } from "./AgentIcon";
@@ -9,16 +9,152 @@ interface SkillsRulesViewProps {
   snapshot: DashboardSnapshot;
   requestedFile?: string | null;
   onConsumeRequestedFile?: () => void;
+  createSkillSignal?: number;
   onDirtyChange?: (dirty: boolean) => void;
   onOpenVaultPath?: (relPath: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
+interface ClientFrontmatterLint {
+  error: string | null;
+  canAutoQuoteDesc: boolean;
+  name: string;
+  description: string;
+}
+
+function lintSkillFrontmatter(raw: string): ClientFrontmatterLint {
+  const norm = raw.replace(/\r\n/g, "\n");
+  if (!norm.startsWith("---\n")) {
+    return {
+      error: "Missing YAML frontmatter block (must start and end with ---)",
+      canAutoQuoteDesc: false,
+      name: "",
+      description: "",
+    };
+  }
+  const rest = norm.slice(4);
+  const closeIdx = rest.indexOf("\n---\n");
+  const endIdx = closeIdx >= 0 ? closeIdx : rest.endsWith("\n---") ? rest.length - 4 : -1;
+  if (endIdx < 0) {
+    return {
+      error: "YAML frontmatter block is missing a closing --- line",
+      canAutoQuoteDesc: false,
+      name: "",
+      description: "",
+    };
+  }
+  const yaml = rest.slice(0, endIdx);
+  const yamlLines = yaml.split("\n");
+  let name = "";
+  let description = "";
+  let unquotedColonInDesc = false;
+
+  for (let i = 0; i < yamlLines.length; i++) {
+    const line = yamlLines[i];
+    // Match ONLY top-level keys (ignore indented nested YAML keys like `metadata:\n  name: ...`)
+    if (/^\s/.test(line)) continue;
+
+    if (line.startsWith("name:")) {
+      name = line.slice(5).trim().replace(/^["']|["']$/g, "");
+    } else if (line.startsWith("description:")) {
+      const val = line.slice(12).trim();
+      // Collect any indented continuation lines belonging to description
+      const contLines: string[] = [];
+      let j = i + 1;
+      while (j < yamlLines.length && (/^\s+/.test(yamlLines[j]) || yamlLines[j].trim() === "")) {
+        if (yamlLines[j].trim() !== "") contLines.push(yamlLines[j].trim());
+        j++;
+      }
+      const isBlockScalar = /^[>|][+-]?\d*$/.test(val);
+      const isDoubleQuotedStart = val.startsWith('"');
+      const isSingleQuotedStart = val.startsWith("'");
+
+      if (isBlockScalar || (val === "" && contLines.length > 0)) {
+        description = contLines.join(" ").trim();
+      } else if (isDoubleQuotedStart || isSingleQuotedStart) {
+        const full = [val, ...contLines].join(" ");
+        const q = isDoubleQuotedStart ? '"' : "'";
+        description =
+          full.endsWith(q) && full.length >= 2
+            ? full.slice(1, -1).replace(/\\"/g, '"')
+            : full.slice(1);
+      } else {
+        // Single-line unquoted scalar only: flag unquoted `: ` safely
+        if (contLines.length === 0 && val.includes(": ")) {
+          unquotedColonInDesc = true;
+        }
+        description = [val, ...contLines].join(" ").trim();
+      }
+      i = j - 1;
+    }
+  }
+
+  if (unquotedColonInDesc) {
+    return {
+      error:
+        'Invalid YAML frontmatter: description contains ": " without quotes. Wrap it in double quotes.',
+      canAutoQuoteDesc: true,
+      name,
+      description,
+    };
+  }
+  if (!name) {
+    return {
+      error: "Frontmatter missing required 'name' field",
+      canAutoQuoteDesc: false,
+      name,
+      description,
+    };
+  }
+  if (!description) {
+    return {
+      error: "Frontmatter missing required 'description' field",
+      canAutoQuoteDesc: false,
+      name,
+      description,
+    };
+  }
+  return { error: null, canAutoQuoteDesc: false, name, description };
+}
+
+function autoQuoteDescriptionInMarkdown(raw: string): string {
+  const norm = raw.replace(/\r\n/g, "\n");
+  if (!norm.startsWith("---\n")) return raw;
+  const rest = norm.slice(4);
+  const closeIdx = rest.indexOf("\n---\n");
+  const endIdx = closeIdx >= 0 ? closeIdx : rest.endsWith("\n---") ? rest.length - 4 : -1;
+  if (endIdx < 0) return raw;
+  const yaml = rest.slice(0, endIdx);
+  const after = rest.slice(endIdx);
+  const yamlLines = yaml.split("\n");
+  const fixedYaml = yamlLines
+    .map((line, idx) => {
+      if (/^\s/.test(line)) return line;
+      const m = line.match(/^(description:\s*)(.+)$/);
+      if (!m) return line;
+      const val = m[2].trim();
+      const nextLine = yamlLines[idx + 1] ?? "";
+      // Never touch block scalars, already-quoted strings, or multiline continuations
+      if (
+        val.startsWith('"') ||
+        val.startsWith("'") ||
+        /^[>|][+-]?\d*$/.test(val) ||
+        /^\s+\S/.test(nextLine)
+      ) {
+        return line;
+      }
+      return `${m[1]}${JSON.stringify(val)}`;
+    })
+    .join("\n");
+  return `---\n${fixedYaml}${after}`;
+}
+
 export function SkillsRulesView({
   snapshot,
   requestedFile,
   onConsumeRequestedFile,
+  createSkillSignal,
   onDirtyChange,
   onOpenVaultPath,
   onRefresh,
@@ -31,7 +167,15 @@ export function SkillsRulesView({
   const [showAgentMenu, setShowAgentMenu] = useState(false);
   const [mode, setMode] = useState<"edit" | "preview">("edit");
   const [pendingFileSwitch, setPendingFileSwitch] = useState<string | null>(null);
+
+  const [showNewSkill, setShowNewSkill] = useState(false);
+  const [newSlug, setNewSlug] = useState("");
+  const [newDesc, setNewDesc] = useState("");
+  const [newBody, setNewBody] = useState("");
+  const [creatingSkill, setCreatingSkill] = useState(false);
+
   const popoverRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const knownPaths = useMemo(
     () => snapshot.knowledge_graph.nodes.map((n) => n.rel_path),
@@ -89,29 +233,46 @@ export function SkillsRulesView({
     }
   }, [requestedFile, requestFileSwitch, onConsumeRequestedFile]);
 
-  const handleSave = useCallback(async () => {
-    if (!dirty || saving) return;
+  useEffect(() => {
+    if (createSkillSignal && createSkillSignal > 0) {
+      setShowNewSkill(true);
+    }
+  }, [createSkillSignal]);
+
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!dirty || saving) return true;
     setSaving(true);
     try {
       await api.writeVaultFile(selectedFile, content);
       updateDirty(false);
       await onRefresh();
       onNotify(`Saved ${selectedFile}`);
+      return true;
     } catch (e) {
       onNotify(`Could not save: ${String(e)}`);
+      return false;
     } finally {
       setSaving(false);
     }
   }, [dirty, saving, selectedFile, content, updateDirty, onRefresh, onNotify]);
 
-  // Native Cmd+S save (stable listener, not re-bound per keystroke)
+  const isMarkdownFile = selectedFile.endsWith(".md");
+  const isSkillFile = selectedFile.startsWith("03_skills/") && selectedFile.endsWith("/SKILL.md");
+
+  // Native Cmd+S save, Cmd+E toggle Edit/Preview, Escape dismissal
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && !showNewSkill) {
         e.preventDefault();
-        handleSave();
+        void handleSave();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "e" && isMarkdownFile && !showNewSkill) {
+        e.preventDefault();
+        setMode((m) => (m === "edit" ? "preview" : "edit"));
       } else if (e.key === "Escape") {
-        if (showAgentMenu) {
+        if (showNewSkill && !creatingSkill) {
+          e.preventDefault();
+          setShowNewSkill(false);
+        } else if (showAgentMenu) {
           e.preventDefault();
           setShowAgentMenu(false);
         } else if (pendingFileSwitch) {
@@ -122,7 +283,7 @@ export function SkillsRulesView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSave, showAgentMenu, pendingFileSwitch]);
+  }, [handleSave, isMarkdownFile, showNewSkill, creatingSkill, showAgentMenu, pendingFileSwitch]);
 
   // Click-outside dismissal for per-agent skill toggle popover
   useEffect(() => {
@@ -139,7 +300,21 @@ export function SkillsRulesView({
   const activeSkill = snapshot.skills.find((s) => s.rel_path === selectedFile) ?? null;
   const enabledAgents = snapshot.manifest.agents.filter((a) => a.enabled);
   const hermesEnabled = snapshot.agents.some((a) => a.id === "hermes" && a.enabled);
-  const isMarkdownFile = selectedFile.endsWith(".md");
+
+  // Live frontmatter validation for SKILL.md files (updates immediately while typing)
+  const liveLint = useMemo(() => {
+    if (!isSkillFile || !content) return null;
+    return lintSkillFrontmatter(content);
+  }, [isSkillFile, content]);
+
+  const activeError =
+    isSkillFile && dirty
+      ? liveLint?.error ?? null
+      : liveLint?.error ?? activeSkill?.validation.errors[0] ?? null;
+  const activeWarning =
+    !activeError && activeSkill && activeSkill.validation.warnings.length > 0
+      ? activeSkill.validation.warnings[0]
+      : null;
 
   const handleToggleSkill = async (skillName: string, agentId: string | null, nextEnabled: boolean) => {
     try {
@@ -151,6 +326,63 @@ export function SkillsRulesView({
     }
   };
 
+  const handleAutoQuoteFix = async () => {
+    const fixed = autoQuoteDescriptionInMarkdown(content);
+    setContent(fixed);
+    setSaving(true);
+    try {
+      await api.writeVaultFile(selectedFile, fixed);
+      updateDirty(false);
+      await onRefresh();
+      onNotify(`Fixed YAML quotes in ${selectedFile}`);
+    } catch (e) {
+      updateDirty(true);
+      onNotify(`Could not save fix: ${String(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateSkill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSlug.trim() || !newDesc.trim()) return;
+    setCreatingSkill(true);
+    try {
+      const rel = await api.createSkill(newSlug.trim(), newDesc.trim(), newBody.trim());
+      setNewSlug("");
+      setNewDesc("");
+      setNewBody("");
+      setShowNewSkill(false);
+      await onRefresh();
+      if (dirty) {
+        setPendingFileSwitch(rel);
+      } else {
+        await loadFileDirect(rel);
+        setMode("edit");
+      }
+      onNotify(`Created and synced ${rel}`);
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setCreatingSkill(false);
+    }
+  };
+
+  const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const next = content.slice(0, start) + "  " + content.slice(end);
+      setContent(next);
+      updateDirty(true);
+      window.requestAnimationFrame(() => {
+        el.selectionStart = el.selectionEnd = start + 2;
+      });
+    }
+  };
+
   const lines = content.split("\n").length;
   const estTokens = Math.ceil(content.length / 4);
   const b = snapshot.budgets;
@@ -158,6 +390,12 @@ export function SkillsRulesView({
   const activeCountForSkill = activeSkill
     ? enabledAgents.filter((a) => activeSkill.agent_enabled[a.id]).length
     : 0;
+
+  const normalizedSlugPreview = newSlug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 
   return (
     <div className="h-full flex overflow-hidden">
@@ -197,8 +435,18 @@ export function SkillsRulesView({
         </div>
 
         <div className="space-y-0.5">
-          <div className="px-2.5 pb-1.5 text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
-            Skills ({snapshot.skills.length})
+          <div className="px-2.5 pb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-medium tabular" style={{ color: "var(--ink-3)" }}>
+              Skills ({snapshot.skills.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowNewSkill(true)}
+              title="Create new skill (⌘N)"
+              className="p-1 -mr-1 rounded btn-ghost cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
           </div>
           {snapshot.skills.map((sk) => {
             const sel = selectedFile === sk.rel_path;
@@ -241,27 +489,20 @@ export function SkillsRulesView({
 
       {/* Right Full-Height Distraction-Free Editorial Studio */}
       <div className="flex-1 flex flex-col min-w-0" style={{ backgroundColor: "var(--surface)" }}>
-        {/* Minimal Editor Header (pt-8 clears the 28px macOS titlebar drag strip) */}
+        {/* Minimal Editor Header */}
         <div
-          className="px-10 pt-8 pb-3 border-b flex flex-wrap items-center justify-between gap-3 relative"
+          className="px-10 pt-8 pb-3 border-b flex flex-wrap items-center justify-between gap-3 relative shrink-0"
           style={{ borderColor: "var(--hairline)" }}
         >
           <div className="min-w-0">
             <h1 className="text-[16px] font-semibold font-mono truncate select-text" style={{ color: "var(--ink)" }}>
               {selectedFile}
             </h1>
-            {activeSkill && activeSkill.validation.errors.length > 0 && (
-              <div className="text-xs mt-0.5" style={{ color: "var(--err)" }}>
-                {activeSkill.validation.errors[0]}
+            {activeWarning && (
+              <div className="text-xs mt-0.5" style={{ color: "var(--warn)" }}>
+                {activeWarning}
               </div>
             )}
-            {activeSkill &&
-              activeSkill.validation.errors.length === 0 &&
-              activeSkill.validation.warnings.length > 0 && (
-                <div className="text-xs mt-0.5" style={{ color: "var(--warn)" }}>
-                  {activeSkill.validation.warnings[0]}
-                </div>
-              )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -357,10 +598,49 @@ export function SkillsRulesView({
           </div>
         </div>
 
+        {/* Actionable YAML Diagnostic Banner with 1-Click Quote Fix */}
+        {activeError && (
+          <div
+            className="px-10 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 text-xs shrink-0"
+            style={{ backgroundColor: "var(--err-soft)", borderColor: "var(--hairline)", color: "var(--err)" }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="break-words font-medium">{activeError}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {liveLint?.canAutoQuoteDesc && (
+                <button
+                  type="button"
+                  onClick={handleAutoQuoteFix}
+                  disabled={saving}
+                  className="h-7 px-2.5 rounded-md text-white font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  style={{ backgroundColor: "var(--err)" }}
+                >
+                  <Wrench className="w-3 h-3" />
+                  <span>Quote description &amp; fix</span>
+                </button>
+              )}
+              {mode === "preview" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("edit");
+                    window.requestAnimationFrame(() => textareaRef.current?.focus());
+                  }}
+                  className="h-7 px-2.5 rounded-md btn-subtle font-medium cursor-pointer"
+                >
+                  Switch to Edit
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Inline Unsaved Guard when switching between Playbook files */}
         {pendingFileSwitch && (
           <div
-            className="px-10 py-2.5 border-b flex items-center justify-between gap-3 text-xs"
+            className="px-10 py-2.5 border-b flex items-center justify-between gap-3 text-xs shrink-0"
             style={{ backgroundColor: "var(--warn-soft)", borderColor: "var(--hairline)" }}
           >
             <span style={{ color: "var(--warn)" }}>
@@ -376,8 +656,10 @@ export function SkillsRulesView({
               <button
                 onClick={async () => {
                   const target = pendingFileSwitch;
-                  await handleSave();
-                  loadFileDirect(target);
+                  const savedOk = await handleSave();
+                  if (savedOk) {
+                    loadFileDirect(target);
+                  }
                 }}
                 className="h-7 px-2.5 rounded-md btn-primary cursor-pointer"
               >
@@ -394,58 +676,206 @@ export function SkillsRulesView({
           </div>
         )}
 
-        {/* Generous Editorial Writing / Preview Area */}
-        <div className="flex-1 overflow-y-auto px-10 py-8">
-          {mode === "preview" && isMarkdownFile ? (
-            <MarkdownView
-              content={content}
-              stripFrontmatter
-              onOpenWikilink={(target) => {
-                const resolved = resolveWikilinkPath(target, knownPaths);
-                if (resolved && onOpenVaultPath) {
-                  onOpenVaultPath(resolved);
-                } else {
-                  onNotify(`Linked note not found: ${target}`);
-                }
-              }}
-            />
-          ) : (
-            <textarea
-              value={content}
-              onChange={(e) => {
-                setContent(e.target.value);
-                updateDirty(true);
-              }}
-              spellCheck={false}
-              className="w-full max-w-[74ch] min-h-[calc(100vh-200px)] bg-transparent font-mono text-[13px] leading-[1.7] focus:outline-none resize-none"
-              style={{ color: "var(--ink)" }}
-            />
-          )}
-        </div>
+        {/* Single-Scroll Editorial Writing / Preview Surface */}
+        {mode === "preview" && isMarkdownFile ? (
+          <div className="flex-1 overflow-y-auto px-10 py-8">
+            <div className="max-w-[70ch] space-y-6">
+              {isSkillFile && liveLint && !liveLint.error && (
+                <div
+                  className="p-4 rounded-xl space-y-1.5 text-xs"
+                  style={{ backgroundColor: "var(--surface-subtle)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold" style={{ color: "var(--ink)" }}>
+                      {liveLint.name}
+                    </span>
+                    <span className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
+                      {liveLint.description.length} / 1,024 chars
+                    </span>
+                  </div>
+                  <p className="leading-relaxed select-text" style={{ color: "var(--ink-2)" }}>
+                    {liveLint.description}
+                  </p>
+                </div>
+              )}
 
-        {/* Quiet Bottom Status Line */}
+              <MarkdownView
+                content={content}
+                stripFrontmatter
+                onOpenWikilink={(target) => {
+                  const resolved = resolveWikilinkPath(target, knownPaths);
+                  if (resolved && onOpenVaultPath) {
+                    onOpenVaultPath(resolved);
+                  } else {
+                    onNotify(`Linked note not found: ${target}`);
+                  }
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <textarea
+            ref={textareaRef}
+            value={content}
+            onChange={(e) => {
+              setContent(e.target.value);
+              updateDirty(true);
+            }}
+            onKeyDown={handleTextareaKeyDown}
+            spellCheck={false}
+            className="flex-1 w-full h-full overflow-y-auto px-10 py-8 bg-transparent font-mono text-[13px] leading-[1.7] focus:outline-none focus:shadow-none resize-none"
+            style={{ color: "var(--ink)" }}
+          />
+        )}
+
+        {/* Quiet Context-Aware Bottom Status Line */}
         <div
-          className="px-10 py-2 border-t flex items-center justify-between text-[11.5px] tabular"
+          className="px-10 py-2 border-t flex items-center justify-between text-[11.5px] tabular shrink-0"
           style={{ borderColor: "var(--hairline)", color: "var(--ink-3)" }}
         >
           <span>
             {lines} lines, ~{estTokens} tokens
           </span>
-          {hermesEnabled && selectedFile === "MEMORY.md" && (
+          {hermesEnabled && selectedFile === "MEMORY.md" ? (
             <span style={{ color: b.hermes_memory_over_budget ? "var(--err)" : "var(--ink-2)" }}>
               Hermes compact summary: {b.hermes_memory_chars} / {b.hermes_memory_limit} chars
             </span>
-          )}
-          {hermesEnabled && selectedFile === "USER.md" && (
+          ) : hermesEnabled && selectedFile === "USER.md" ? (
             <span style={{ color: b.hermes_user_over_budget ? "var(--err)" : "var(--ink-2)" }}>
               Hermes compact summary: {b.hermes_user_chars} / {b.hermes_user_limit} chars
             </span>
-          )}
-          {(!hermesEnabled || (selectedFile !== "MEMORY.md" && selectedFile !== "USER.md")) && (
-            <span>⌘S to save</span>
+          ) : (
+            <span>
+              {dirty
+                ? "Unsaved · ⌘S to save"
+                : mode === "preview" && isMarkdownFile
+                ? "⌘E to edit"
+                : isMarkdownFile
+                ? "⌘E preview · ⌘S save"
+                : "⌘S to save"}
+            </span>
           )}
         </div>
       </div>
+
+      {/* Create New Skill Modal */}
+      {showNewSkill && (
+        <div
+          data-modal="true"
+          onClick={() => {
+            if (!creatingSkill) setShowNewSkill(false);
+          }}
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-xl border overflow-hidden"
+            style={{
+              backgroundColor: "var(--surface)",
+              borderColor: "var(--hairline-strong)",
+              boxShadow: "var(--shadow-popover)",
+            }}
+          >
+            <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: "var(--hairline)" }}>
+              <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+                Create new skill
+              </h3>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={creatingSkill}
+                onClick={() => setShowNewSkill(false)}
+                className="p-1 rounded btn-ghost cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateSkill} className="p-5 space-y-3.5 text-xs">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-medium" style={{ color: "var(--ink-2)" }}>
+                    Skill name (slug)
+                  </label>
+                  {normalizedSlugPreview && (
+                    <span className="font-mono text-[11px]" style={{ color: "var(--ink-3)" }}>
+                      03_skills/{normalizedSlugPreview}/SKILL.md
+                    </span>
+                  )}
+                </div>
+                <input
+                  autoFocus
+                  value={newSlug}
+                  onChange={(e) => setNewSlug(e.target.value)}
+                  placeholder="paper-digest"
+                  required
+                  className="w-full h-8 px-2.5 rounded-md border font-mono"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--hairline)",
+                    color: "var(--ink)",
+                  }}
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-medium" style={{ color: "var(--ink-2)" }}>
+                    Trigger description
+                  </label>
+                  <span className="tabular text-[11px]" style={{ color: "var(--ink-3)" }}>
+                    {newDesc.length} / 1,024
+                  </span>
+                </div>
+                <input
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="When agents should invoke this skill (colons are quoted safely)"
+                  required
+                  className="w-full h-8 px-2.5 rounded-md border"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--hairline)",
+                    color: "var(--ink)",
+                  }}
+                />
+              </div>
+              <div>
+                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>
+                  Instructions (optional, Markdown)
+                </label>
+                <textarea
+                  value={newBody}
+                  onChange={(e) => setNewBody(e.target.value)}
+                  rows={5}
+                  placeholder="Leave blank to seed a clean starter playbook…"
+                  className="w-full p-2.5 rounded-md border font-mono"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--hairline)",
+                    color: "var(--ink)",
+                  }}
+                />
+              </div>
+              <div className="pt-2 border-t flex justify-end gap-2" style={{ borderColor: "var(--hairline)" }}>
+                <button
+                  type="button"
+                  disabled={creatingSkill}
+                  onClick={() => setShowNewSkill(false)}
+                  className="h-8 px-3 rounded-md btn-subtle cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingSkill}
+                  className="h-8 px-4 rounded-md btn-primary font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {creatingSkill ? "Creating…" : "Create & Sync Skill"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

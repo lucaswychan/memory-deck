@@ -1,16 +1,36 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
-import { TrayPopover } from "./components/TrayPopover";
 import { OverviewView } from "./components/OverviewView";
-import { KnowledgeGraphView } from "./components/KnowledgeGraphView";
-import { RegistryView } from "./components/RegistryView";
-import { SkillsRulesView } from "./components/SkillsRulesView";
-import { DevicesView } from "./components/DevicesView";
-import { SyncGitView } from "./components/SyncGitView";
-import { OnboardingView } from "./components/OnboardingView";
-import { CommandPalette } from "./components/CommandPalette";
+
+// Split TrayPopover completely from Dashboard views so the hidden Menu Bar window stays ultra-light
+const TrayPopover = lazy(() =>
+  import("./components/TrayPopover").then((m) => ({ default: m.TrayPopover }))
+);
+const RegistryView = lazy(() =>
+  import("./components/RegistryView").then((m) => ({ default: m.RegistryView }))
+);
+const SkillsRulesView = lazy(() =>
+  import("./components/SkillsRulesView").then((m) => ({ default: m.SkillsRulesView }))
+);
+const KnowledgeGraphView = lazy(() =>
+  import("./components/KnowledgeGraphView").then((m) => ({ default: m.KnowledgeGraphView }))
+);
+const DevicesView = lazy(() =>
+  import("./components/DevicesView").then((m) => ({ default: m.DevicesView }))
+);
+const SyncGitView = lazy(() =>
+  import("./components/SyncGitView").then((m) => ({ default: m.SyncGitView }))
+);
+const OnboardingView = lazy(() =>
+  import("./components/OnboardingView").then((m) => ({ default: m.OnboardingView }))
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
+
+const TAB_ORDER: NavTab[] = ["home", "agents", "playbooks", "memory", "devices", "sync"];
 
 function isPlaybookPath(relPath: string): boolean {
   return (
@@ -28,7 +48,11 @@ export default function App() {
     new URLSearchParams(window.location.search).get("view") === "tray";
 
   if (isTray) {
-    return <TrayPopover />;
+    return (
+      <Suspense fallback={null}>
+        <TrayPopover />
+      </Suspense>
+    );
   }
 
   return <DashboardApp />;
@@ -38,7 +62,9 @@ function DashboardApp() {
   const [tab, setTab] = useState<NavTab>("home");
   const [dark, setDark] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
-    return localStorage.getItem("memorydeck-theme") === "dark";
+    const saved = localStorage.getItem("memorydeck-theme");
+    if (saved) return saved === "dark";
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
   });
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [lastSyncReport, setLastSyncReport] = useState<SyncReport | null>(null);
@@ -52,10 +78,15 @@ function DashboardApp() {
 
   const [requestedMemoryPath, setRequestedMemoryPath] = useState<string | null>(null);
   const [requestedPlaybookPath, setRequestedPlaybookPath] = useState<string | null>(null);
+  const [createNoteSignal, setCreateNoteSignal] = useState(0);
+  const [createSkillSignal, setCreateSkillSignal] = useState(0);
   const [playbooksDirty, setPlaybooksDirty] = useState(false);
+  const [memoryDirty, setMemoryDirty] = useState(false);
   const [pendingNav, setPendingNav] = useState<{ tab: NavTab; path?: string } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const refreshInFlightRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -66,6 +97,28 @@ function DashboardApp() {
     return () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
+  }, []);
+
+  // Warm-preload secondary views during browser idle time so tab switches have zero suspense flash
+  useEffect(() => {
+    const preload = () => {
+      void import("./components/RegistryView");
+      void import("./components/SkillsRulesView");
+      void import("./components/KnowledgeGraphView");
+      void import("./components/DevicesView");
+      void import("./components/SyncGitView");
+      void import("./components/CommandPalette");
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (w.requestIdleCallback) {
+      const id = w.requestIdleCallback(preload, { timeout: 1200 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const t = window.setTimeout(preload, 300);
+    return () => window.clearTimeout(t);
   }, []);
 
   const notify = useCallback((msg: string) => {
@@ -79,18 +132,31 @@ function DashboardApp() {
     }, 4200);
   }, []);
 
+  // Coalesced snapshot refresh: prevents overlapping watcher + mutation refresh stampedes
   const refresh = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
+    refreshInFlightRef.current = true;
     try {
       const s = await api.getSnapshot();
       setSnapshot(s);
       setLoadErr(null);
     } catch (e) {
       setLoadErr(String(e));
+    } finally {
+      refreshInFlightRef.current = false;
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        void refresh();
+      }
     }
   }, []);
 
   const commitNavigation = useCallback((targetTab: NavTab, path?: string) => {
     setPlaybooksDirty(false);
+    setMemoryDirty(false);
     setPendingNav(null);
     if (path) {
       if (targetTab === "playbooks") {
@@ -102,29 +168,58 @@ function DashboardApp() {
     setTab(targetTab);
   }, []);
 
+  const hasUnsavedInCurrentTab =
+    (tab === "playbooks" && playbooksDirty) || (tab === "memory" && memoryDirty);
+
   const handleSelectTab = useCallback(
     (nextTab: NavTab) => {
       if (nextTab === tab) return;
-      if (tab === "playbooks" && playbooksDirty) {
+      if (hasUnsavedInCurrentTab) {
         setPendingNav({ tab: nextTab });
         return;
       }
       commitNavigation(nextTab);
     },
-    [tab, playbooksDirty, commitNavigation]
+    [tab, hasUnsavedInCurrentTab, commitNavigation]
   );
 
   const handleOpenVaultPath = useCallback(
     (relPath: string) => {
       const dest: NavTab = isPlaybookPath(relPath) ? "playbooks" : "memory";
-      if (tab === "playbooks" && playbooksDirty && dest !== "playbooks") {
+      if (hasUnsavedInCurrentTab && dest !== tab) {
         setPendingNav({ tab: dest, path: relPath });
         return;
       }
       commitNavigation(dest, relPath);
     },
-    [tab, playbooksDirty, commitNavigation]
+    [tab, hasUnsavedInCurrentTab, commitNavigation]
   );
+
+  const handleNewMemoryNote = useCallback(() => {
+    if (tab === "memory") {
+      setCreateNoteSignal((n) => n + 1);
+      return;
+    }
+    if (hasUnsavedInCurrentTab) {
+      setPendingNav({ tab: "memory" });
+      return;
+    }
+    commitNavigation("memory");
+    setCreateNoteSignal((n) => n + 1);
+  }, [tab, hasUnsavedInCurrentTab, commitNavigation]);
+
+  const handleNewSkill = useCallback(() => {
+    if (tab === "playbooks") {
+      setCreateSkillSignal((n) => n + 1);
+      return;
+    }
+    if (hasUnsavedInCurrentTab) {
+      setPendingNav({ tab: "playbooks" });
+      return;
+    }
+    commitNavigation("playbooks");
+    setCreateSkillSignal((n) => n + 1);
+  }, [tab, hasUnsavedInCurrentTab, commitNavigation]);
 
   const handleSyncAll = useCallback(
     async (agentId?: string) => {
@@ -239,40 +334,83 @@ function DashboardApp() {
   useEffect(() => {
     refresh();
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setShowPalette((prev) => !prev);
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "r") {
-        e.preventDefault();
-        refresh();
-      }
+    let vaultDebounce: number | null = null;
+    const scheduleRefresh = () => {
+      if (vaultDebounce !== null) window.clearTimeout(vaultDebounce);
+      vaultDebounce = window.setTimeout(() => {
+        vaultDebounce = null;
+        void refresh();
+      }, 120);
     };
-    window.addEventListener("keydown", onKeyDown);
 
     const unsubs: Array<() => void> = [];
-    api.onVaultChanged(() => refresh()).then((u) => unsubs.push(u));
-    api.onTraySyncComplete(() => refresh()).then((u) => unsubs.push(u));
+    api.onVaultChanged(() => scheduleRefresh()).then((u) => unsubs.push(u));
+    api.onTraySyncComplete(() => scheduleRefresh()).then((u) => unsubs.push(u));
 
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      if (vaultDebounce !== null) window.clearTimeout(vaultDebounce);
       unsubs.forEach((u) => u());
     };
   }, [refresh]);
 
+  // Native macOS global keyboard shortcuts: ⌘K, ⌘R, ⌘1–⌘6, ⌘N
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") {
+        e.preventDefault();
+        setShowPalette((prev) => !prev);
+        return;
+      }
+      // Do not hijack tab navigation or creation shortcuts while CommandPalette or a modal is open
+      if (showPalette || document.querySelector('[data-modal="true"]')) {
+        return;
+      }
+      if (key === "r") {
+        e.preventDefault();
+        void refresh();
+      } else if (key >= "1" && key <= "6") {
+        const idx = Number(key) - 1;
+        const target = TAB_ORDER[idx];
+        if (target) {
+          e.preventDefault();
+          handleSelectTab(target);
+        }
+      } else if (key === "n") {
+        if (tab === "memory") {
+          e.preventDefault();
+          setCreateNoteSignal((n) => n + 1);
+        } else if (tab === "playbooks") {
+          e.preventDefault();
+          setCreateSkillSignal((n) => n + 1);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [refresh, handleSelectTab, tab, showPalette]);
+
   if (snapshot && !snapshot.vault_initialized) {
     return (
-      <OnboardingView
-        snapshot={snapshot}
-        onBootstrap={handleBootstrap}
-        onRefresh={refresh}
-      />
+      <Suspense fallback={null}>
+        <OnboardingView
+          snapshot={snapshot}
+          onBootstrap={handleBootstrap}
+          onRefresh={refresh}
+        />
+      </Suspense>
     );
   }
 
   const isSplitPane =
     tab === "agents" || tab === "playbooks" || tab === "memory" || tab === "devices";
+
+  const viewFallback = (
+    <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--ink-3)" }}>
+      Loading…
+    </div>
+  );
 
   return (
     <div
@@ -296,14 +434,14 @@ function DashboardApp() {
           className="h-7 w-full absolute top-0 left-0 z-10 pointer-events-auto"
         />
 
-        {/* Inline Unsaved Changes Guard when switching tabs away from Playbooks */}
+        {/* Inline Unsaved Changes Guard when switching tabs away from Playbooks or Memory */}
         {pendingNav && (
           <div
             className="px-10 pt-8 pb-3 border-b flex items-center justify-between gap-3 text-xs shrink-0 z-20"
             style={{ backgroundColor: "var(--warn-soft)", borderColor: "var(--hairline)" }}
           >
             <span className="font-medium" style={{ color: "var(--warn)" }}>
-              You have unsaved edits in Playbooks. Discard changes and leave?
+              You have unsaved edits in {tab === "memory" ? "Memory" : "Playbooks"}. Discard changes and leave?
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -331,54 +469,58 @@ function DashboardApp() {
             </button>
           </div>
         ) : !snapshot ? (
-          <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--ink-3)" }}>
-            Loading…
-          </div>
+          viewFallback
         ) : isSplitPane ? (
           <div className="flex-1 min-h-0 overflow-hidden">
-            {tab === "agents" && (
-              <RegistryView
-                snapshot={snapshot}
-                lastSyncReport={lastSyncReport}
-                syncing={syncing}
-                onSyncAll={handleSyncAll}
-                onRefresh={refresh}
-                onNotify={notify}
-              />
-            )}
-            {tab === "playbooks" && (
-              <SkillsRulesView
-                snapshot={snapshot}
-                requestedFile={requestedPlaybookPath}
-                onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
-                onDirtyChange={setPlaybooksDirty}
-                onOpenVaultPath={handleOpenVaultPath}
-                onRefresh={refresh}
-                onNotify={notify}
-              />
-            )}
-            {tab === "memory" && (
-              <KnowledgeGraphView
-                snapshot={snapshot}
-                requestedPath={requestedMemoryPath}
-                onConsumeRequestedPath={() => setRequestedMemoryPath(null)}
-                onOpenVaultPath={handleOpenVaultPath}
-                onRefresh={refresh}
-                onNotify={notify}
-              />
-            )}
-            {tab === "devices" && (
-              <DevicesView
-                snapshot={snapshot}
-                syncingDevices={syncingDevices}
-                enablingPeer={enablingPeer}
-                lastDeviceSync={lastDeviceSync}
-                onSyncAllDevices={handleSyncAllDevices}
-                onEnablePeerSync={handleEnablePeerSync}
-                onRefresh={refresh}
-                onNotify={notify}
-              />
-            )}
+            <Suspense fallback={viewFallback}>
+              {tab === "agents" && (
+                <RegistryView
+                  snapshot={snapshot}
+                  lastSyncReport={lastSyncReport}
+                  syncing={syncing}
+                  onSyncAll={handleSyncAll}
+                  onRefresh={refresh}
+                  onNotify={notify}
+                />
+              )}
+              {tab === "playbooks" && (
+                <SkillsRulesView
+                  snapshot={snapshot}
+                  requestedFile={requestedPlaybookPath}
+                  onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
+                  createSkillSignal={createSkillSignal}
+                  onDirtyChange={setPlaybooksDirty}
+                  onOpenVaultPath={handleOpenVaultPath}
+                  onRefresh={refresh}
+                  onNotify={notify}
+                />
+              )}
+              {tab === "memory" && (
+                <KnowledgeGraphView
+                  snapshot={snapshot}
+                  requestedPath={requestedMemoryPath}
+                  onConsumeRequestedPath={() => setRequestedMemoryPath(null)}
+                  createNoteSignal={createNoteSignal}
+                  paletteOpen={showPalette}
+                  onDirtyChange={setMemoryDirty}
+                  onOpenVaultPath={handleOpenVaultPath}
+                  onRefresh={refresh}
+                  onNotify={notify}
+                />
+              )}
+              {tab === "devices" && (
+                <DevicesView
+                  snapshot={snapshot}
+                  syncingDevices={syncingDevices}
+                  enablingPeer={enablingPeer}
+                  lastDeviceSync={lastDeviceSync}
+                  onSyncAllDevices={handleSyncAllDevices}
+                  onEnablePeerSync={handleEnablePeerSync}
+                  onRefresh={refresh}
+                  onNotify={notify}
+                />
+              )}
+            </Suspense>
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto">
@@ -395,13 +537,15 @@ function DashboardApp() {
               />
             )}
             {tab === "sync" && (
-              <SyncGitView
-                snapshot={snapshot}
-                onOpenVaultPath={handleOpenVaultPath}
-                onOpenDevices={() => handleSelectTab("devices")}
-                onRefresh={refresh}
-                onNotify={notify}
-              />
+              <Suspense fallback={viewFallback}>
+                <SyncGitView
+                  snapshot={snapshot}
+                  onOpenVaultPath={handleOpenVaultPath}
+                  onOpenDevices={() => handleSelectTab("devices")}
+                  onRefresh={refresh}
+                  onNotify={notify}
+                />
+              </Suspense>
             )}
           </div>
         )}
@@ -409,7 +553,7 @@ function DashboardApp() {
         {/* Quiet floating bottom-right status notification */}
         {toast && (
           <div
-            className="fixed bottom-5 right-6 z-40 max-w-md px-3.5 py-2.5 rounded-xl border text-xs font-medium leading-snug"
+            className="animate-toast-in fixed bottom-5 right-6 z-40 max-w-md px-3.5 py-2.5 rounded-xl border text-xs font-medium leading-snug"
             style={{
               backgroundColor: "var(--surface)",
               borderColor: "var(--hairline-strong)",
@@ -423,17 +567,23 @@ function DashboardApp() {
       </main>
 
       {showPalette && snapshot && (
-        <CommandPalette
-          snapshot={snapshot}
-          onClose={() => setShowPalette(false)}
-          onNavigate={handleSelectTab}
-          onOpenVaultPath={handleOpenVaultPath}
-          onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
-          onSyncAllDevices={handleSyncAllDevices}
-          onConnectAgent={handleConnectAgent}
-          onSnapshotGit={handleSnapshotGit}
-          onReindex={handleReindex}
-        />
+        <Suspense fallback={null}>
+          <CommandPalette
+            snapshot={snapshot}
+            dark={dark}
+            onClose={() => setShowPalette(false)}
+            onNavigate={handleSelectTab}
+            onOpenVaultPath={handleOpenVaultPath}
+            onNewMemoryNote={handleNewMemoryNote}
+            onNewSkill={handleNewSkill}
+            onToggleTheme={() => setDark((d) => !d)}
+            onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
+            onSyncAllDevices={handleSyncAllDevices}
+            onConnectAgent={handleConnectAgent}
+            onSnapshotGit={handleSnapshotGit}
+            onReindex={handleReindex}
+          />
+        </Suspense>
       )}
     </div>
   );

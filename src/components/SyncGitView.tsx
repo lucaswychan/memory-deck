@@ -621,7 +621,7 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl h-full border-l flex flex-col"
+            className="animate-drawer-in w-full max-w-xl h-full border-l flex flex-col"
             style={{
               backgroundColor: "var(--surface)",
               borderColor: "var(--hairline-strong)",

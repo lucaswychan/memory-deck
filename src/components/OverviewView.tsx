@@ -34,6 +34,8 @@ export function OverviewView({
   const [loadingNote, setLoadingNote] = useState(false);
   const [showFootprint, setShowFootprint] = useState(false);
   const [pullingModel, setPullingModel] = useState(false);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const noteReqRef = useRef(0);
 
   const knownPaths = useMemo(
@@ -67,11 +69,14 @@ export function OverviewView({
     };
   }, [query]);
 
-  // Escape key closes Quick-Read Drawer
+  // Cmd+F focuses Spotlight search; Escape closes Quick-Read Drawer
   useEffect(() => {
-    if (!readingPath) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (e.key === "Escape" && readingPath) {
         e.preventDefault();
         setReadingPath(null);
       }
@@ -164,6 +169,42 @@ export function OverviewView({
 
   const parsedNote = useMemo(() => splitFrontmatter(readingContent), [readingContent]);
 
+  const activeListPaths = useMemo(() => {
+    if (query.trim().length >= 2) {
+      return (searchRes?.hits ?? []).slice(0, 6).map((h) => h.rel_path);
+    }
+    return recentItems.map((r) => r.rel_path);
+  }, [query, searchRes, recentItems]);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [query, activeListPaths.length]);
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape" && query) {
+      e.preventDefault();
+      setQuery("");
+      return;
+    }
+    if (activeListPaths.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSelectedIdx((i) => Math.min(activeListPaths.length - 1, i + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSelectedIdx((i) => Math.max(0, i - 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = activeListPaths[selectedIdx];
+      if (!target) return;
+      if (e.metaKey || e.ctrlKey) {
+        onOpenVaultPath(target);
+      } else {
+        void openNote(target);
+      }
+    }
+  };
+
   return (
     <div className="max-w-[780px] mx-auto px-12 pt-8 pb-16 space-y-10">
       {/* Calm Header & Reassurance Line */}
@@ -240,10 +281,12 @@ export function OverviewView({
             style={{ color: "var(--ink-3)" }}
           />
           <input
+            ref={searchInputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search your shared memory by concept or keyword…"
+            onKeyDown={handleSearchKeyDown}
+            placeholder="Search your shared memory by concept or keyword… (⌘F)"
             className="w-full h-11 pl-10 pr-10 rounded-xl border text-[13.5px] transition-colors"
             style={{
               backgroundColor: "var(--surface)",
@@ -281,14 +324,19 @@ export function OverviewView({
               </div>
             ) : (
               <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-                {searchRes?.hits.slice(0, 6).map((hit) => (
+                {searchRes?.hits.slice(0, 6).map((hit, idx) => (
                   <button
                     key={hit.rel_path}
+                    data-selected={selectedIdx === idx}
+                    onMouseEnter={() => setSelectedIdx(idx)}
                     onClick={() => openNote(hit.rel_path)}
                     className="row-interactive w-full text-left px-2.5 py-3 -mx-2.5 rounded-lg cursor-pointer block"
                   >
                     <div className="flex items-baseline justify-between gap-4">
-                      <span className="text-[13px] font-medium truncate" style={{ color: "var(--ink)" }}>
+                      <span
+                        className="text-[13px] font-medium truncate"
+                        style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink)" }}
+                      >
                         {hit.title}
                       </span>
                       <span className="text-[11px] tabular shrink-0" style={{ color: "var(--ink-3)" }}>
@@ -314,13 +362,18 @@ export function OverviewView({
               </div>
             ) : (
               <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-                {recentItems.map((item) => (
+                {recentItems.map((item, idx) => (
                   <button
                     key={item.rel_path}
+                    data-selected={selectedIdx === idx}
+                    onMouseEnter={() => setSelectedIdx(idx)}
                     onClick={() => openNote(item.rel_path)}
                     className="row-interactive w-full px-2.5 h-10 -mx-2.5 rounded-lg flex items-center justify-between gap-4 text-left cursor-pointer"
                   >
-                    <span className="text-[13px] truncate" style={{ color: "var(--ink)" }}>
+                    <span
+                      className="text-[13px] truncate"
+                      style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink)" }}
+                    >
                       {item.title}
                     </span>
                     <span className="text-[11.5px] tabular shrink-0 capitalize" style={{ color: "var(--ink-3)" }}>
@@ -464,7 +517,7 @@ export function OverviewView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl h-full border-l flex flex-col"
+            className="animate-drawer-in w-full max-w-xl h-full border-l flex flex-col"
             style={{
               backgroundColor: "var(--surface)",
               borderColor: "var(--hairline-strong)",

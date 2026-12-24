@@ -151,8 +151,9 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
 
   return (
     <div
+      data-modal="true"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}

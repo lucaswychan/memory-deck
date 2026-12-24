@@ -25,7 +25,7 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "build:bins": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin memorydeck-cli --bin memorydeck-mcp",
+    "build:bins": "cargo build --release --no-default-features --manifest-path src-tauri/Cargo.toml --bin memorydeck-cli --bin memorydeck-mcp",
     "stage:bins": "cp src-tauri/target/release/memorydeck-cli src-tauri/target/release/memorydeck-mcp src-tauri/target/release/bundle/macos/MemoryDeck.app/Contents/MacOS/",
     "build:app": "npm run tauri:build && npm run build:bins && npm run stage:bins",
     "build:dmg": "npm run build:app && ARCH=$(uname -m); [ \"$ARCH\" = \"arm64\" ] && ARCH=aarch64; mkdir -p src-tauri/target/release/bundle/dmg && rm -rf /tmp/memorydeck_dmg_stage && mkdir -p /tmp/memorydeck_dmg_stage && cp -R src-tauri/target/release/bundle/macos/MemoryDeck.app /tmp/memorydeck_dmg_stage/ && ln -s /Applications /tmp/memorydeck_dmg_stage/Applications && hdiutil create -volname MemoryDeck -srcfolder /tmp/memorydeck_dmg_stage -ov -format UDZO \"src-tauri/target/release/bundle/dmg/MemoryDeck_1.0.0_${ARCH}.dmg\" && rm -rf /tmp/memorydeck_dmg_stage"

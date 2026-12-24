@@ -46,6 +46,7 @@ export function Sidebar({
   const navItems: {
     id: NavTab;
     label: string;
+    shortcut: string;
     icon: React.ReactNode;
     badge?: string;
     alert?: boolean;
@@ -54,18 +55,21 @@ export function Sidebar({
     {
       id: "home",
       label: "Home",
+      shortcut: "⌘1",
       icon: <Home className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: newDetected > 0 ? `+${newDetected}` : undefined,
     },
     {
       id: "agents",
       label: "Agents",
+      shortcut: "⌘2",
       icon: <Blocks className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(enabledCount) : undefined,
     },
     {
       id: "playbooks",
       label: "Playbooks",
+      shortcut: "⌘3",
       icon: <BookOpen className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.skills.length) : undefined,
       dot: playbooksDirty,
@@ -73,18 +77,21 @@ export function Sidebar({
     {
       id: "memory",
       label: "Memory",
+      shortcut: "⌘4",
       icon: <Network className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.knowledge_graph.nodes.length) : undefined,
     },
     {
       id: "devices",
       label: "Devices",
+      shortcut: "⌘5",
       icon: <Laptop className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.devices_count) : undefined,
     },
     {
       id: "sync",
       label: "Sync",
+      shortcut: "⌘6",
       icon: <GitBranch className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: conflicts > 0 ? `${conflicts}!` : dirtyGit > 0 ? String(dirtyGit) : undefined,
       alert: conflicts > 0,
@@ -133,6 +140,7 @@ export function Sidebar({
             <button
               key={item.id}
               onClick={() => onSelect(item.id)}
+              title={`${item.label} (${item.shortcut})`}
               data-selected={isActive}
               className="row-interactive w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-[13px] cursor-pointer"
               style={{

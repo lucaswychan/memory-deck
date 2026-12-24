@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use walkdir::WalkDir;
 
 use crate::manifest::AgentsManifest;
@@ -93,10 +94,12 @@ pub struct TaskClaim {
 /// Extract the `## Hermes Compact Summary` block from MEMORY.md or USER.md.
 /// Falls back to full trimmed content if the heading is absent.
 pub fn extract_hermes_compact(markdown: &str) -> String {
-    let re = Regex::new(r"(?m)^##\s+Hermes Compact Summary\s*$").unwrap();
+    static HERMES_RE: OnceLock<Regex> = OnceLock::new();
+    static NEXT_H2_RE: OnceLock<Regex> = OnceLock::new();
+    let re = HERMES_RE.get_or_init(|| Regex::new(r"(?m)^##\s+Hermes Compact Summary\s*$").unwrap());
     if let Some(m) = re.find(markdown) {
         let after = &markdown[m.end()..];
-        let next_h2 = Regex::new(r"(?m)^##\s+").unwrap();
+        let next_h2 = NEXT_H2_RE.get_or_init(|| Regex::new(r"(?m)^##\s+").unwrap());
         let body = if let Some(nm) = next_h2.find(after) {
             &after[..nm.start()]
         } else {
@@ -171,17 +174,54 @@ pub fn compute_budget_metrics(vault_path: &Path, manifest: &AgentsManifest) -> B
     }
 }
 
-pub fn parse_frontmatter(raw: &str) -> (Option<serde_yaml::Value>, String) {
+pub fn parse_frontmatter_detailed(raw: &str) -> (Option<serde_yaml::Value>, String, Option<String>) {
     let normalized = raw.replace("\r\n", "\n");
     if let Some(rest) = normalized.strip_prefix("---\n") {
-        if let Some(end_idx) = rest.find("\n---") {
+        // Require a true closing `---` on its own line (followed by newline or EOF)
+        let closing = rest
+            .find("\n---\n")
+            .map(|idx| (idx, idx + 5))
+            .or_else(|| {
+                if rest.ends_with("\n---") {
+                    let idx = rest.len() - 4;
+                    Some((idx, rest.len()))
+                } else {
+                    None
+                }
+            });
+        if let Some((end_idx, body_start)) = closing {
             let yaml_part = &rest[..end_idx];
-            let body_part = rest[end_idx + 4..].trim_start_matches('\n').to_string();
-            let parsed = serde_yaml::from_str::<serde_yaml::Value>(yaml_part).ok();
-            return (parsed, body_part);
+            let body_part = rest[body_start..].trim_start_matches('\n').to_string();
+            match serde_yaml::from_str::<serde_yaml::Value>(yaml_part) {
+                Ok(val) => return (Some(val), body_part, None),
+                Err(err) => {
+                    let msg = err.to_string();
+                    let loc = err
+                        .location()
+                        .map(|l| format!(" at line {}, col {}", l.line() + 1, l.column()))
+                        .unwrap_or_default();
+                    let hint = if msg.contains("mapping values are not allowed") {
+                        format!(
+                            "Invalid YAML frontmatter{loc}: wrap values containing ': ' in double quotes (e.g. description: \"...\")"
+                        )
+                    } else {
+                        format!("Invalid YAML frontmatter{loc}: {msg}")
+                    };
+                    return (None, body_part, Some(hint));
+                }
+            }
         }
     }
-    (None, normalized)
+    (
+        None,
+        normalized,
+        Some("Missing YAML frontmatter block (must start and end with ---)".to_string()),
+    )
+}
+
+pub fn parse_frontmatter(raw: &str) -> (Option<serde_yaml::Value>, String) {
+    let (val, body, _) = parse_frontmatter_detailed(raw);
+    (val, body)
 }
 
 fn first_heading_or_fallback(body: &str, fallback: &str) -> String {
@@ -216,8 +256,12 @@ pub fn scan_skills(vault_path: &Path, manifest: &AgentsManifest) -> Result<Vec<S
         return Ok(Vec::new());
     }
 
-    let slug_re = Regex::new(r"^[a-z0-9][a-z0-9-]{0,63}$").unwrap();
-    let abs_path_re = Regex::new(r"(/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+|C:\\Users\\)").unwrap();
+    static SLUG_RE: OnceLock<Regex> = OnceLock::new();
+    static ABS_PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let slug_re = SLUG_RE.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,63}$").unwrap());
+    let abs_path_re = ABS_PATH_RE.get_or_init(|| {
+        Regex::new(r"(/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+|C:\\Users\\)").unwrap()
+    });
     let mut skills = Vec::new();
 
     for entry in fs::read_dir(&skills_root)? {
@@ -236,7 +280,7 @@ pub fn scan_skills(vault_path: &Path, manifest: &AgentsManifest) -> Result<Vec<S
         }
 
         let raw = fs::read_to_string(&skill_md).unwrap_or_default();
-        let (fm_opt, body) = parse_frontmatter(&raw);
+        let (fm_opt, body, fm_err) = parse_frontmatter_detailed(&raw);
 
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
@@ -246,7 +290,11 @@ pub fn scan_skills(vault_path: &Path, manifest: &AgentsManifest) -> Result<Vec<S
 
         match fm_opt {
             None => {
-                errors.push("Missing or invalid YAML frontmatter block (--- ... ---)".to_string());
+                errors.push(
+                    fm_err.unwrap_or_else(|| {
+                        "Missing or invalid YAML frontmatter block (--- ... ---)".to_string()
+                    }),
+                );
             }
             Some(fm) => {
                 name = fm
@@ -415,7 +463,7 @@ pub fn scan_memory_notes(vault_path: &Path) -> Result<Vec<MemoryNote>> {
         return Ok(Vec::new());
     }
     let mut notes = Vec::new();
-    for category in ["decisions", "facts", "lessons"] {
+    for category in ["decisions", "facts", "lessons", "sources"] {
         let dir = root.join(category);
         if !dir.is_dir() {
             continue;
@@ -423,6 +471,7 @@ pub fn scan_memory_notes(vault_path: &Path) -> Result<Vec<MemoryNote>> {
         let default_type = match category {
             "decisions" => "decision",
             "facts" => "fact",
+            "sources" => "source",
             _ => "lesson",
         };
         for w in WalkDir::new(&dir).min_depth(1).into_iter().flatten() {
@@ -714,12 +763,15 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
     }
 
     for sub in [
+        "00_inbox/processed",
         "01_context/projects",
         "02_memory/decisions",
         "02_memory/facts",
         "02_memory/lessons",
+        "02_memory/sources",
         "02_memory/templates",
         "03_skills/vault-hygiene",
+        "03_skills/source-to-memory",
         "04_progress/claims",
         &format!("05_journals/{hostname}/memorydeck"),
         "registry",
@@ -732,6 +784,9 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
     let now = Local::now().to_rfc3339();
     let write_if_missing = |rel: &str, content: &str| -> Result<()> {
         let p = vault_path.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent)?;
+        }
         if !p.exists() {
             fs::write(&p, content)?;
         }
@@ -798,7 +853,12 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
 
     write_if_missing(
         "03_skills/vault-hygiene/SKILL.md",
-        "---\nname: vault-hygiene\ndescription: Maintain ~/agent_vault cleanly with minimal tokens: query vault_find first, read bounded excerpts via vault_read, lock parallel tasks with vault_claim, log scoped journals, and promote verified notes via vault_write.\n---\n\n# Vault Hygiene Playbook\n\n1. Query `vault_find(q=\"...\", k=5)` before scanning raw files; read excerpts via `vault_read(path, section|lines)`.\n2. Claim parallel tasks via `vault_claim(op=\"lock\")` (`04_progress/claims/<task_id>.md`).\n3. Log work via `vault_write(kind=\"journal\")` (`05_journals/<hostname>/<agent_id>/`).\n4. Promote verified facts/decisions via `vault_write` (`02_memory/`).\n5. Keep `MEMORY.md` compact block <= 2,200 chars and `USER.md` <= 1,375 chars.\n",
+        "---\nname: vault-hygiene\ndescription: \"Maintain ~/agent_vault cleanly with minimal tokens: query vault_find first, read bounded excerpts via vault_read, lock parallel tasks with vault_claim, log scoped journals, and promote verified notes via vault_write.\"\n---\n\n# Vault Hygiene Playbook\n\n1. Query `vault_find(q=\"...\", k=5)` before scanning raw files; read excerpts via `vault_read(path, section|lines)`.\n2. Claim parallel tasks via `vault_claim(op=\"lock\")` (`04_progress/claims/<task_id>.md`).\n3. Log work via `vault_write(kind=\"journal\")` (`05_journals/<hostname>/<agent_id>/`).\n4. Promote verified facts/decisions via `vault_write` (`02_memory/`).\n5. Keep `MEMORY.md` compact block <= 2,200 chars and `USER.md` <= 1,375 chars.\n",
+    )?;
+
+    write_if_missing(
+        "03_skills/source-to-memory/SKILL.md",
+        "---\nname: source-to-memory\ndescription: \"Organize any raw source (academic paper, PDF, blog post, essay, technical doc, journal entry, transcript, book notes, or pasted text) into a clean, graph-linked Obsidian Markdown note inside MemoryDeck (~/agent_vault) with structured takeaways, [[wikilinks]], and zero fabrication.\"\n---\n\n# Source to Memory (`source-to-memory`)\n\n1. **Zero fabrication:** Never invent citations, metrics, dates, or claims not in the source. Mark missing fields as `Not stated in source`.\n2. **Search first:** Call `vault_find(q=\"<topic>\", k=6)` to locate existing related notes for `[[wikilinks]]` and avoid duplicates.\n3. **Route & save:** Use `vault_write(kind=\"source\"|\"fact\"|\"lesson\"|\"decision\"|\"journal\", slug, title, body, tags, supersedes?)` (`source` saves to `02_memory/sources/`) with clear sections (`TL;DR`, `Core Ideas & Evidence`, `Actionable Takeaways`, `Open Questions & Gaps`, `Related Notes`).\n4. **Archive inbox sources:** If read from `~/agent_vault/00_inbox/`, move the original file to `00_inbox/processed/`.\n",
     )?;
 
     write_if_missing(
@@ -915,14 +975,114 @@ pub fn prepare_companion_vault_dir(vault_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Create a valid `agentskills.io` skill cleanly inside `03_skills/<slug>/SKILL.md`
+/// with properly YAML-quoted frontmatter so special characters (like colons) never break validation.
+pub fn create_vault_skill(
+    vault_path: &Path,
+    raw_slug: &str,
+    description: &str,
+    body: &str,
+) -> Result<String> {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for c in raw_slug.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+
+    if slug.is_empty() || slug.len() > 64 {
+        anyhow::bail!("Skill name must be 1 to 64 lowercase letters, digits, or hyphens.");
+    }
+    let clean_desc = description.trim();
+    if clean_desc.len() < 12 {
+        anyhow::bail!("Add a brief description (at least 12 characters) explaining when agents should use this skill.");
+    }
+    if clean_desc.chars().count() > 1024 {
+        anyhow::bail!("Skill description cannot exceed 1,024 characters.");
+    }
+
+    let rel_path = format!("03_skills/{slug}/SKILL.md");
+    let target = safe_vault_join(vault_path, &rel_path)?;
+    if target.exists() {
+        anyhow::bail!("Skill '{slug}' already exists.");
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let title = slug
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .map(|w| {
+            let mut ch = w.chars();
+            match ch.next() {
+                Some(first) => first.to_uppercase().to_string() + ch.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let quoted_desc = serde_json::to_string(clean_desc)?;
+    let clean_body = if body.trim().is_empty() {
+        format!("# {title}\n\n## When to Use\n- {clean_desc}\n\n## Steps\n1. Search existing vault notes with `vault_find` first.\n2. Carry out the task cleanly and verify outputs.\n3. Save durable findings via `vault_write`.\n")
+    } else {
+        body.trim().to_string() + "\n"
+    };
+
+    let content = format!(
+        "---\nname: {slug}\ndescription: {quoted_desc}\n---\n\n{clean_body}"
+    );
+    fs::write(&target, content)?;
+    Ok(rel_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::default_open_source_manifest;
+    use tempfile::tempdir;
 
     #[test]
     fn test_extract_hermes_compact() {
         let md = "# Memory\n\nIntro\n\n## Hermes Compact Summary\n\nFact A.\n§\nFact B.\n\n## Deeper Vault Pointers\n\n- [[link]]\n";
         let compact = extract_hermes_compact(md);
         assert_eq!(compact, "Fact A.\n§\nFact B.");
+    }
+
+    #[test]
+    fn test_bootstrapped_skills_pass_yaml_validation() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+        let manifest = default_open_source_manifest();
+        let skills = scan_skills(&vault, &manifest).unwrap();
+        assert!(skills.len() >= 2);
+        for s in &skills {
+            assert!(
+                s.validation.valid,
+                "Skill '{}' failed validation: {:?}",
+                s.dir_name, s.validation.errors
+            );
+        }
+
+        // Verify colon-containing descriptions are quoted safely by create_vault_skill
+        let rel = create_vault_skill(
+            &vault,
+            "My Custom: Skill",
+            "Organize notes cleanly: extract thesis, key claims, and links.",
+            "",
+        )
+        .unwrap();
+        assert_eq!(rel, "03_skills/my-custom-skill/SKILL.md");
+        let skills2 = scan_skills(&vault, &manifest).unwrap();
+        let created = skills2.iter().find(|s| s.rel_path == rel).unwrap();
+        assert!(created.validation.valid, "{:?}", created.validation.errors);
     }
 }

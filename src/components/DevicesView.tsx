@@ -837,6 +837,7 @@ export function DevicesView({
       {/* Link a Mac Modal */}
       {showPairModal && (
         <div
+          data-modal="true"
           onClick={() => {
             if (!pairing) setShowPairModal(false);
           }}

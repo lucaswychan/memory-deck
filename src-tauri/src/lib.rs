@@ -1,17 +1,22 @@
 pub mod adapter;
 pub mod backup;
+#[cfg(feature = "desktop")]
 pub mod commands;
 pub mod config;
 pub mod config_merge;
 pub mod devices;
+pub mod local_http;
 pub mod manifest;
 pub mod mcp;
 pub mod oauth;
 pub mod sync_git;
 pub mod vault;
+#[cfg(feature = "desktop")]
 pub mod watcher;
 
+#[cfg(feature = "desktop")]
 use std::path::PathBuf;
+#[cfg(feature = "desktop")]
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -19,6 +24,7 @@ use tauri::{
     Emitter, Manager, PhysicalPosition, WindowEvent,
 };
 
+#[cfg(feature = "desktop")]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -216,6 +222,7 @@ pub fn run() {
             commands::upsert_agent_cmd,
             commands::delete_agent_cmd,
             commands::toggle_skill_cmd,
+            commands::create_skill_cmd,
             commands::restore_backup_cmd,
             commands::read_vault_file_cmd,
             commands::write_vault_file_cmd,
@@ -241,6 +248,20 @@ pub fn run() {
             commands::hide_tray_popover_cmd,
             commands::quit_app_cmd,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running MemoryDeck application");
+        .build(tauri::generate_context!())
+        .expect("error while building MemoryDeck application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+        });
 }

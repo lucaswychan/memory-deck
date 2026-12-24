@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArchiveRestore, ChevronDown, ChevronRight, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { ArchiveRestore, ChevronDown, ChevronRight, Copy, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { AgentAdapter, DashboardSnapshot, SyncReport } from "../types";
 import { AgentIcon, StatusDot, StatusIndicator } from "./AgentIcon";
@@ -154,6 +154,31 @@ export function RegistryView({
   const selectedAdapter =
     snapshot.manifest.agents.find((a) => a.id === selectedId) ?? sortedAdapters[0] ?? null;
   const selectedCard = selectedAdapter ? cardById.get(selectedAdapter.id) : undefined;
+  const driftedAgents = snapshot.agents.filter((a) => a.enabled && a.overall_status !== "green");
+
+  const copyPath = async (p: string) => {
+    try {
+      await navigator.clipboard.writeText(p);
+      onNotify(`Copied path: ${p}`);
+    } catch {
+      onNotify("Could not copy path");
+    }
+  };
+
+  const renderCopyablePath = (p: string) => (
+    <dd key={p}>
+      <button
+        type="button"
+        onClick={() => copyPath(p)}
+        title="Click to copy path"
+        className="group w-full text-left font-mono text-[11px] break-all flex items-start justify-between gap-2 py-0.5 rounded hover:underline cursor-pointer"
+        style={{ color: "var(--ink-3)" }}
+      >
+        <span>{p}</span>
+        <Copy className="w-3 h-3 mt-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+      </button>
+    </dd>
+  );
 
   return (
     <div className="h-full flex overflow-hidden">
@@ -194,6 +219,27 @@ export function RegistryView({
               </button>
             </div>
           </header>
+
+          {/* Drift repair banner when any enabled agent needs healing */}
+          {driftedAgents.length > 0 && (
+            <div
+              className="px-4 py-2.5 rounded-xl flex items-center justify-between gap-3 text-xs"
+              style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
+            >
+              <span className="font-medium">
+                {driftedAgents.length} connected agent{driftedAgents.length === 1 ? "" : "s"} out of sync (
+                {driftedAgents.map((a) => a.display_name).join(", ")})
+              </span>
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => onSyncAll()}
+                className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                Repair now
+              </button>
+            </div>
+          )}
 
           {/* Single Canonical Borderless Agent List */}
           <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
@@ -320,11 +366,7 @@ export function RegistryView({
                 </dd>
               )}
               {selectedAdapter.rules_mapping.targets.length > 0 ? (
-                selectedAdapter.rules_mapping.targets.map((t) => (
-                  <dd key={t} className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
-                    {t}
-                  </dd>
-                ))
+                selectedAdapter.rules_mapping.targets.map(renderCopyablePath)
               ) : (
                 <dd style={{ color: "var(--ink-3)" }}>Not used by this agent</dd>
               )}
@@ -351,11 +393,7 @@ export function RegistryView({
                 </dd>
               )}
               {selectedAdapter.skills_mapping.targets.length > 0 ? (
-                selectedAdapter.skills_mapping.targets.map((t) => (
-                  <dd key={t} className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
-                    {t}
-                  </dd>
-                ))
+                selectedAdapter.skills_mapping.targets.map(renderCopyablePath)
               ) : (
                 <dd style={{ color: "var(--ink-3)" }}>Not used by this agent</dd>
               )}
@@ -382,16 +420,10 @@ export function RegistryView({
                     {selectedCard.memory_detail}
                   </dd>
                 )}
-                {selectedAdapter.memory_mapping.memory_target && (
-                  <dd className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
-                    {selectedAdapter.memory_mapping.memory_target}
-                  </dd>
-                )}
-                {selectedAdapter.memory_mapping.user_target && (
-                  <dd className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
-                    {selectedAdapter.memory_mapping.user_target}
-                  </dd>
-                )}
+                {selectedAdapter.memory_mapping.memory_target &&
+                  renderCopyablePath(selectedAdapter.memory_mapping.memory_target)}
+                {selectedAdapter.memory_mapping.user_target &&
+                  renderCopyablePath(selectedAdapter.memory_mapping.user_target)}
               </div>
             )}
 
@@ -415,11 +447,7 @@ export function RegistryView({
                   {selectedCard.mcp_detail}
                 </dd>
               )}
-              {selectedAdapter.mcp_mapping.targets.map((m) => (
-                <dd key={m.config_path} className="font-mono text-[11px] break-all select-text" style={{ color: "var(--ink-3)" }}>
-                  {m.config_path}
-                </dd>
-              ))}
+              {selectedAdapter.mcp_mapping.targets.map((m) => renderCopyablePath(m.config_path))}
             </div>
           </dl>
 
@@ -498,7 +526,7 @@ export function RegistryView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md h-full border-l flex flex-col"
+            className="animate-drawer-in w-full max-w-md h-full border-l flex flex-col"
             style={{
               backgroundColor: "var(--surface)",
               borderColor: "var(--hairline-strong)",

@@ -37,6 +37,8 @@ export const api = {
   deleteAgent: (agentId: string) => invoke<AgentsManifest>("delete_agent_cmd", { agentId }),
   toggleSkill: (skillName: string, agentId: string | null, enabled: boolean) =>
     invoke<SyncReport>("toggle_skill_cmd", { skillName, agentId, enabled }),
+  createSkill: (slug: string, description: string, body: string) =>
+    invoke<string>("create_skill_cmd", { slug, description, body }),
   restoreBackup: (backupId: string) => invoke<string[]>("restore_backup_cmd", { backupId }),
   readVaultFile: (relPath: string) => invoke<string>("read_vault_file_cmd", { relPath }),
   writeVaultFile: (relPath: string, content: string) =>
