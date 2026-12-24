@@ -31,8 +31,9 @@ use crate::sync_git::{
 };
 use crate::vault::{
     bootstrap_fresh_vault, compute_budget_metrics, create_claim, create_vault_skill,
-    read_vault_file, release_claim, scan_claims, scan_journals, scan_memory_notes, scan_skills,
-    scan_sources, write_vault_file, BudgetMetrics, JournalEntry, MemoryNote, SkillEntry, TaskClaim,
+    delete_vault_note, read_vault_file, release_claim, scan_claims, scan_journals,
+    scan_memory_notes, scan_skills, scan_sources, write_vault_file, BudgetMetrics, JournalEntry,
+    MemoryNote, SkillEntry, TaskClaim,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -400,7 +401,36 @@ pub async fn write_vault_file_cmd(rel_path: String, content: String) -> Result<B
         let vault = PathBuf::from(&cfg.vault_path);
         write_vault_file(&vault, &rel_path, &content).map_err(err_str)?;
         let manifest = load_manifest(&vault).map_err(err_str)?;
+        if rel_path.starts_with("02_memory/") || rel_path.starts_with("06_sources/") {
+            let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+            let _ = index_vault_hybrid_if_changed(
+                &vault,
+                &index_dir,
+                Some(&manifest.mcp_server.ollama_url),
+                Some(&manifest.mcp_server.embedding_model),
+            );
+        }
         Ok(compute_budget_metrics(&vault, &manifest))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_vault_file_cmd(rel_path: String) -> Result<String, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let backup_id = delete_vault_note(&vault, &rel_path).map_err(err_str)?;
+        if let Ok(manifest) = load_manifest(&vault) {
+            let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+            let _ = index_vault_hybrid_if_changed(
+                &vault,
+                &index_dir,
+                Some(&manifest.mcp_server.ollama_url),
+                Some(&manifest.mcp_server.embedding_model),
+            );
+        }
+        Ok(backup_id)
     })
     .await
 }

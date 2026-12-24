@@ -121,6 +121,12 @@ export interface MobileSaveOutcome {
   current_content: string | null;
 }
 
+export interface MobileDeleteOutcome {
+  ok: boolean;
+  rel_path: string;
+  backup_id: string;
+}
+
 export interface BundleManifestEntry {
   rel_path: string;
   content_hash: string;

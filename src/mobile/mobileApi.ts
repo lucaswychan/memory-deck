@@ -4,6 +4,7 @@ import type {
   IosDirtyNote,
   IosSyncConfig,
   MobileBundle,
+  MobileDeleteOutcome,
   MobileNotePayload,
   MobileSaveOutcome,
   MobileSaveRequest,
@@ -88,6 +89,7 @@ export interface MobileTransport {
   search(query: string, limit?: number, folder?: string): Promise<MobileSearchResponse>;
   readNote(relPath: string): Promise<MobileNotePayload>;
   saveNote(req: MobileSaveRequest): Promise<MobileSaveOutcome>;
+  deleteNote(relPath: string): Promise<MobileDeleteOutcome>;
   getSyncConfig(): Promise<IosSyncConfig | null>;
   linkMac(serverUrl: string, passcode: string): Promise<MobileSyncSummary>;
   unlinkMac(): Promise<void>;
@@ -180,6 +182,16 @@ class WebRemoteTransport implements MobileTransport {
     return data;
   }
 
+  async deleteNote(relPath: string): Promise<MobileDeleteOutcome> {
+    const { data } = await fetchJson<MobileDeleteOutcome>("/api/mobile/delete", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rel_path: relPath }),
+    });
+    return data;
+  }
+
   async getSyncConfig(): Promise<IosSyncConfig | null> {
     return null;
   }
@@ -245,6 +257,39 @@ class NativeIosTransport implements MobileTransport {
 
   async saveNote(req: MobileSaveRequest): Promise<MobileSaveOutcome> {
     return invoke<MobileSaveOutcome>("mobile_save_note_cmd", { req });
+  }
+
+  async deleteNote(relPath: string): Promise<MobileDeleteOutcome> {
+    const cfg = await this.getSyncConfig();
+    if (cfg?.server_url && cfg.bearer_token) {
+      let res: Response;
+      try {
+        res = await fetch(`${cfg.server_url}/api/mobile/delete`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.bearer_token}`,
+          },
+          body: JSON.stringify({ rel_path: relPath }),
+        });
+      } catch {
+        throw new Error("Connect to your Mac to delete synced notes.");
+      }
+      if (res.status === 401) {
+        throw new MobileAuthError("Mac session expired. Relink in Sync tab.", 401);
+      }
+      if (!res.ok && res.status !== 404) {
+        let msg = `Delete failed (${res.status})`;
+        try {
+          const j = (await res.json()) as { error?: string };
+          if (j.error) msg = j.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+    }
+    return invoke<MobileDeleteOutcome>("mobile_delete_note_cmd", { relPath });
   }
 
   async getSyncConfig(): Promise<IosSyncConfig | null> {

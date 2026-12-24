@@ -22,8 +22,8 @@ use crate::mcp::{
 };
 use crate::oauth::{random_hex, sha256};
 use crate::vault::{
-    compute_budget_metrics, parse_frontmatter, scan_memory_notes, scan_skills, scan_sources,
-    BudgetMetrics,
+    compute_budget_metrics, delete_vault_note_with_backup_root, parse_frontmatter,
+    scan_memory_notes, scan_skills, scan_sources, BudgetMetrics,
 };
 
 const READ_ROOT_FILES: &[&str] = &["MEMORY.md", "USER.md", "AGENTS.md", "04_progress/active_context.md"];
@@ -859,6 +859,62 @@ pub fn save_mobile_note(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobileDeleteOutcome {
+    pub ok: bool,
+    pub rel_path: String,
+    pub backup_id: String,
+}
+
+/// Delete a mobile-writable note (`02_memory/` excluding templates, or `06_sources/`)
+/// after taking a timestamped backup, then refresh local SQLite FTS5 & sync metadata.
+pub fn delete_mobile_note(
+    vault: &Path,
+    index_dir: &Path,
+    ollama_url: Option<&str>,
+    embed_model: Option<&str>,
+    rel_path: &str,
+) -> Result<MobileDeleteOutcome> {
+    delete_mobile_note_with_backup_root(
+        vault,
+        index_dir,
+        ollama_url,
+        embed_model,
+        rel_path,
+        &crate::config::backups_root(),
+    )
+}
+
+pub fn delete_mobile_note_with_backup_root(
+    vault: &Path,
+    index_dir: &Path,
+    ollama_url: Option<&str>,
+    embed_model: Option<&str>,
+    rel_path: &str,
+    backup_root: &Path,
+) -> Result<MobileDeleteOutcome> {
+    let clean_rel = rel_path.trim().trim_start_matches("./").to_string();
+    let allowed = (clean_rel.starts_with("02_memory/")
+        && !clean_rel.starts_with("02_memory/templates/"))
+        || clean_rel.starts_with("06_sources/");
+    if !allowed {
+        anyhow::bail!("Only memory notes (02_memory/) and reference sources (06_sources/) can be deleted");
+    }
+    let backup_id = delete_vault_note_with_backup_root(vault, &clean_rel, backup_root)?;
+    if let Ok(conn) = open_sync_meta_db(index_dir) {
+        let _ = conn.execute(
+            "DELETE FROM mobile_sync_meta WHERE rel_path = ?1",
+            params![&clean_rel],
+        );
+    }
+    let _ = index_vault_hybrid_if_changed(vault, index_dir, ollama_url, embed_model);
+    Ok(MobileDeleteOutcome {
+        ok: true,
+        rel_path: clean_rel,
+        backup_id,
+    })
+}
+
 /// Collect all syncable vault Markdown files for Native iOS offline pull (`?since=<unix_ts>`).
 pub fn build_mobile_bundle(vault: &Path, since_unix: u64) -> MobileBundle {
     let mut manifest = Vec::new();
@@ -1296,5 +1352,14 @@ mod tests {
         let search = search_mobile_vault(&ios_vault, &ios_idx, None, None, "transformer", 5, None, None).unwrap();
         assert_eq!(search.hits.len(), 1);
         assert_eq!(search.hits[0].rel_path, "06_sources/attention.md");
+
+        // Deleting from mobile creates backup, removes file, and clears FTS5 hits immediately
+        let backups = dir.path().join("backups");
+        assert!(delete_mobile_note_with_backup_root(&ios_vault, &ios_idx, None, None, "MEMORY.md", &backups).is_err());
+        let del = delete_mobile_note_with_backup_root(&ios_vault, &ios_idx, None, None, "06_sources/attention.md", &backups).unwrap();
+        assert!(del.ok);
+        assert!(!ios_vault.join("06_sources/attention.md").exists());
+        let search2 = search_mobile_vault(&ios_vault, &ios_idx, None, None, "transformer", 5, None, None).unwrap();
+        assert!(search2.hits.is_empty());
     }
 }

@@ -7,9 +7,11 @@ import {
   GitBranch,
   GitCommitHorizontal,
   Home,
+  Keyboard,
   Laptop,
   Moon,
   Network,
+  PanelLeft,
   PlugZap,
   Plus,
   RefreshCw,
@@ -24,6 +26,8 @@ import type { NavTab } from "./Sidebar";
 interface CommandPaletteProps {
   snapshot: DashboardSnapshot;
   dark: boolean;
+  initialQuery?: string;
+  sidebarCollapsed: boolean;
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
   onOpenVaultPath: (relPath: string) => void;
@@ -31,6 +35,8 @@ interface CommandPaletteProps {
   onNewSource: () => void;
   onNewSkill: () => void;
   onToggleTheme: () => void;
+  onToggleSidebar: () => void;
+  onOpenShortcuts: () => void;
   onAutoDiscoverSyncAll: () => void;
   onSyncAllDevices: () => void;
   onConnectAgent: (agentId: string) => void;
@@ -51,6 +57,8 @@ interface PaletteItem {
 export function CommandPalette({
   snapshot,
   dark,
+  initialQuery = "",
+  sidebarCollapsed,
   onClose,
   onNavigate,
   onOpenVaultPath,
@@ -58,13 +66,15 @@ export function CommandPalette({
   onNewSource,
   onNewSkill,
   onToggleTheme,
+  onToggleSidebar,
+  onOpenShortcuts,
   onAutoDiscoverSyncAll,
   onSyncAllDevices,
   onConnectAgent,
   onSnapshotGit,
   onReindex,
 }: CommandPaletteProps) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [hits, setHits] = useState<VaultSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -72,12 +82,20 @@ export function CommandPalette({
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    setQuery(initialQuery);
+  }, [initialQuery]);
 
   useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) {
+    inputRef.current?.focus();
+    const len = inputRef.current?.value.length ?? 0;
+    inputRef.current?.setSelectionRange(len, len);
+  }, [initialQuery]);
+
+  const isCommandOnlyMode = query.trimStart().startsWith(">");
+  const normalizedQuery = isCommandOnlyMode ? query.trimStart().slice(1).trim() : query.trim();
+
+  useEffect(() => {
+    if (isCommandOnlyMode || normalizedQuery.length < 2) {
       setHits([]);
       setSearching(false);
       return;
@@ -86,7 +104,7 @@ export function CommandPalette({
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await api.searchMcp(q);
+        const res = await api.searchMcp(normalizedQuery);
         if (!cancelled) setHits(res.hits.slice(0, 6));
       } catch {
         if (!cancelled) setHits([]);
@@ -98,7 +116,7 @@ export function CommandPalette({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [isCommandOnlyMode, normalizedQuery]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const actions: PaletteItem[] = [
@@ -164,6 +182,28 @@ export function CommandPalette({
         },
       })),
       {
+        id: "toggle-sidebar",
+        group: "command",
+        label: sidebarCollapsed ? "Show primary sidebar" : "Hide primary sidebar",
+        shortcut: "⌘B",
+        icon: <PanelLeft className="w-3.5 h-3.5" />,
+        run: () => {
+          onToggleSidebar();
+          onClose();
+        },
+      },
+      {
+        id: "shortcuts",
+        group: "command",
+        label: "Keyboard shortcuts",
+        shortcut: "⌘/",
+        icon: <Keyboard className="w-3.5 h-3.5" />,
+        run: () => {
+          onClose();
+          onOpenShortcuts();
+        },
+      },
+      {
         id: "toggle-theme",
         group: "command",
         label: dark ? "Switch to light mode" : "Switch to dark mode",
@@ -203,37 +243,44 @@ export function CommandPalette({
       { id: "go-memory", group: "command", label: "Go to Memory", shortcut: "⌘4", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
       { id: "go-sources", group: "command", label: "Go to Sources", shortcut: "⌘5", icon: <BookMarked className="w-3.5 h-3.5" />, run: () => { onNavigate("sources"); onClose(); } },
       { id: "go-devices", group: "command", label: "Go to Devices", shortcut: "⌘6", icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
-      { id: "go-sync", group: "command", label: "Go to Sync", shortcut: "⌘7", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
+      { id: "go-sync", group: "command", label: "Go to Sync & Settings", shortcut: "⌘,", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
     ];
 
-    const qLower = query.trim().toLowerCase();
+    const qLower = normalizedQuery.toLowerCase();
+    const maxActions = isCommandOnlyMode ? 14 : 7;
     const filteredActions = (qLower
       ? actions.filter((a) => a.label.toLowerCase().includes(qLower))
       : actions
-    ).slice(0, 7);
+    ).slice(0, maxActions);
 
-    const hitItems: PaletteItem[] = hits.map((h) => ({
-      id: `hit-${h.rel_path}`,
-      group: "memory",
-      label: h.title,
-      subtitle: h.rel_path,
-      icon: <FileText className="w-3.5 h-3.5" />,
-      run: () => {
-        onOpenVaultPath(h.rel_path);
-        onClose();
-      },
-    }));
+    const hitItems: PaletteItem[] = isCommandOnlyMode
+      ? []
+      : hits.map((h) => ({
+          id: `hit-${h.rel_path}`,
+          group: "memory",
+          label: h.title,
+          subtitle: h.rel_path,
+          icon: <FileText className="w-3.5 h-3.5" />,
+          run: () => {
+            onOpenVaultPath(h.rel_path);
+            onClose();
+          },
+        }));
 
     return [...filteredActions, ...hitItems];
   }, [
     snapshot,
     dark,
-    query,
+    sidebarCollapsed,
+    isCommandOnlyMode,
+    normalizedQuery,
     hits,
     onNewMemoryNote,
     onNewSource,
     onNewSkill,
     onToggleTheme,
+    onToggleSidebar,
+    onOpenShortcuts,
     onAutoDiscoverSyncAll,
     onSyncAllDevices,
     onConnectAgent,
@@ -281,6 +328,7 @@ export function CommandPalette({
 
   return (
     <div
+      data-modal="true"
       onClick={onClose}
       className="fixed inset-0 z-50 bg-black/25 flex items-start justify-center pt-20 p-4"
     >
@@ -299,7 +347,7 @@ export function CommandPalette({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command or search memory…"
+            placeholder={isCommandOnlyMode ? "Type a command…" : "Search memory notes or type > for commands…"}
             className="flex-1 bg-transparent text-[13.5px] focus:outline-none"
             style={{ color: "var(--ink)" }}
           />
@@ -383,8 +431,8 @@ export function CommandPalette({
           className="px-4 py-2 border-t flex items-center justify-between text-[11px]"
           style={{ borderColor: "var(--hairline)", color: "var(--ink-3)" }}
         >
-          <span>↑↓ navigate · ↵ open</span>
-          <span>esc close</span>
+          <span>↑↓ navigate · ↵ open · &gt; commands</span>
+          <span>⌘⇧P · esc</span>
         </div>
       </div>
     </div>

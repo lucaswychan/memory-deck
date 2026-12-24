@@ -1,8 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pencil, Plus, RotateCcw, Save, Search, X } from "lucide-react";
+import { Eye, Pencil, Plus, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, GraphNode } from "../types";
 import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
+
+function isDeletableNotePath(relPath: string): boolean {
+  if (!relPath || !relPath.endsWith(".md")) return false;
+  return (
+    (relPath.startsWith("02_memory/") && !relPath.startsWith("02_memory/templates/")) ||
+    relPath.startsWith("06_sources/") ||
+    relPath.startsWith("05_journals/")
+  );
+}
 
 interface KnowledgeGraphViewProps {
   snapshot: DashboardSnapshot;
@@ -47,10 +56,12 @@ export function KnowledgeGraphView({
   const [rawContent, setRawContent] = useState<string>("");
   const [loadingNote, setLoadingNote] = useState(false);
 
-  // Inline note editing state
+  // Inline note editing & deletion state
   const [editingNote, setEditingNote] = useState(false);
   const [editDraft, setEditDraft] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [pendingNoteSwitch, setPendingNoteSwitch] = useState<string | null>(null);
 
   // New note modal state
@@ -64,7 +75,8 @@ export function KnowledgeGraphView({
   const [supersedesId, setSupersedesId] = useState("");
   const [creating, setCreating] = useState(false);
 
-  const isEditDirty = editingNote && editDraft !== rawContent;
+  const isEditDirty = Boolean(selectedPath) && editDraft !== rawContent;
+  const canDeleteSelected = isDeletableNotePath(selectedPath);
   useEffect(() => {
     onDirtyChange?.(isEditDirty);
     return () => onDirtyChange?.(false);
@@ -87,6 +99,7 @@ export function KnowledgeGraphView({
     const id = ++reqIdRef.current;
     setSelectedPath(relPath);
     setEditingNote(false);
+    setConfirmDelete(false);
     setPendingNoteSwitch(null);
     setLoadingNote(true);
     try {
@@ -162,6 +175,36 @@ export function KnowledgeGraphView({
     }
   }, [selectedPath, editDraft, savingEdit, onRefresh, onNotify]);
 
+  const handleConfirmDelete = useCallback(async () => {
+    if (!selectedPath || !canDeleteSelected || deleting) return;
+    const deletedPath = selectedPath;
+    const curIdx = filteredNotes.findIndex((n) => n.rel_path === deletedPath);
+    const nextPath =
+      curIdx >= 0
+        ? filteredNotes[curIdx + 1]?.rel_path ?? filteredNotes[curIdx - 1]?.rel_path ?? ""
+        : filteredNotes.find((n) => n.rel_path !== deletedPath)?.rel_path ?? "";
+    setDeleting(true);
+    try {
+      await api.deleteVaultFile(deletedPath);
+      setConfirmDelete(false);
+      setEditingNote(false);
+      setPendingNoteSwitch(null);
+      setRawContent("");
+      setEditDraft("");
+      await onRefresh();
+      if (nextPath) {
+        await loadPathDirect(nextPath);
+      } else {
+        setSelectedPath("");
+      }
+      onNotify(`Deleted ${deletedPath} (backup saved)`);
+    } catch (e) {
+      onNotify(`Could not delete note: ${String(e)}`);
+    } finally {
+      setDeleting(false);
+    }
+  }, [selectedPath, canDeleteSelected, deleting, filteredNotes, onRefresh, loadPathDirect, onNotify]);
+
   // Non-passive wheel zoom listener on Knowledge Graph SVG (prevents React passive warning)
   useEffect(() => {
     const svg = svgRef.current;
@@ -181,32 +224,66 @@ export function KnowledgeGraphView({
     return () => svg.removeEventListener("wheel", onWheel);
   }, [viewMode]);
 
-  // Keyboard ergonomics: ignore all shortcuts while CommandPalette is open
+  // VS Code keyboard ergonomics: ⌘F filter, ⌘⇧V Edit/Preview, ⌘S save, ⌘\ Notes/Graph, ⌘⌫ Delete, ↑/↓ navigate
   useEffect(() => {
     if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && viewMode === "notes" && !showCreate) {
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && !e.shiftKey && !e.altKey && key === "f" && viewMode === "notes" && !showCreate) {
         e.preventDefault();
         filterInputRef.current?.focus();
         filterInputRef.current?.select();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && editingNote && !showCreate) {
+      if (mod && !e.shiftKey && !e.altKey && key === "s" && (editingNote || isEditDirty) && !showCreate) {
         e.preventDefault();
         void handleSaveInlineEdit();
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === "v" && selectedPath && !showCreate) {
+        e.preventDefault();
+        setConfirmDelete(false);
+        setEditingNote((prev) => !prev);
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && (e.key === "\\" || e.code === "Backslash") && !showCreate) {
+        e.preventDefault();
+        setViewMode((m) => (m === "notes" ? "graph" : "notes"));
+        return;
+      }
+      if (
+        mod &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key === "Backspace" &&
+        !showCreate &&
+        !editingNote &&
+        !isEditDirty &&
+        canDeleteSelected
+      ) {
+        const el = document.activeElement as HTMLElement | null;
+        const activeTag = (el?.tagName ?? "").toLowerCase();
+        if (activeTag === "input" || activeTag === "textarea" || activeTag === "select" || el?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+        setConfirmDelete(true);
         return;
       }
       if (e.key === "Escape") {
         if (showCreate && !creating) {
           e.preventDefault();
           setShowCreate(false);
+        } else if (confirmDelete && !deleting) {
+          e.preventDefault();
+          setConfirmDelete(false);
         } else if (pendingNoteSwitch) {
           e.preventDefault();
           setPendingNoteSwitch(null);
         } else if (editingNote) {
           e.preventDefault();
           setEditingNote(false);
-          setEditDraft(rawContent);
         }
         return;
       }
@@ -214,6 +291,7 @@ export function KnowledgeGraphView({
         viewMode === "notes" &&
         !showCreate &&
         !editingNote &&
+        !confirmDelete &&
         (e.key === "ArrowDown" || e.key === "ArrowUp") &&
         filteredNotes.length > 0
       ) {
@@ -237,7 +315,22 @@ export function KnowledgeGraphView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, viewMode, showCreate, creating, pendingNoteSwitch, editingNote, rawContent, filteredNotes, selectedPath, loadPath, handleSaveInlineEdit]);
+  }, [
+    paletteOpen,
+    viewMode,
+    showCreate,
+    creating,
+    confirmDelete,
+    deleting,
+    pendingNoteSwitch,
+    editingNote,
+    isEditDirty,
+    canDeleteSelected,
+    filteredNotes,
+    selectedPath,
+    loadPath,
+    handleSaveInlineEdit,
+  ]);
 
   const activeNotesForSupersede = useMemo(
     () => snapshot.memory_notes.filter((n) => n.status === "active"),
@@ -322,8 +415,8 @@ export function KnowledgeGraphView({
   );
 
   const { meta, tags: noteTags, body: cleanBody } = useMemo(
-    () => splitFrontmatter(rawContent),
-    [rawContent]
+    () => splitFrontmatter(isEditDirty ? editDraft : rawContent),
+    [isEditDirty, editDraft, rawContent]
   );
 
   const handleOpenWikilink = useCallback(
@@ -461,8 +554,17 @@ export function KnowledgeGraphView({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {editingNote ? (
+          {editingNote || isEditDirty ? (
             <>
+              <button
+                type="button"
+                onClick={() => setEditingNote((v) => !v)}
+                title="Toggle Edit / Preview (⌘⇧V)"
+                className="h-7 px-2.5 rounded-md btn-subtle text-xs inline-flex items-center gap-1 cursor-pointer"
+              >
+                {editingNote ? <Eye className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
+                <span>{editingNote ? "Preview" : "Edit"}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -471,33 +573,81 @@ export function KnowledgeGraphView({
                 }}
                 className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
               >
-                Cancel
+                {isEditDirty ? "Discard" : "Cancel"}
               </button>
               <button
                 type="button"
-                disabled={savingEdit}
+                disabled={savingEdit || !isEditDirty}
                 onClick={handleSaveInlineEdit}
-                className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                title="Save note (⌘S)"
+                className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
               >
                 <Save className="w-3 h-3" />
                 <span>{savingEdit ? "Saving…" : "Save"}</span>
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setEditDraft(rawContent);
-                setEditingNote(true);
-              }}
-              className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Pencil className="w-3 h-3" />
-              <span>Edit</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDelete(false);
+                  setEditDraft(rawContent);
+                  setEditingNote(true);
+                }}
+                title="Edit note (⌘⇧V)"
+                className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>Edit</span>
+              </button>
+              {canDeleteSelected && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  title="Delete note (⌘⌫)"
+                  className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+                  style={{ color: "var(--err)" }}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Delete</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
+
+      {confirmDelete && canDeleteSelected && (
+        <div
+          className="px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs"
+          style={{ backgroundColor: "var(--err-soft)", borderColor: "var(--hairline)" }}
+        >
+          <div className="min-w-0" style={{ color: "var(--err)" }}>
+            Delete <span className="font-mono font-medium">{selectedPath.split("/").pop()}</span>? A backup is saved automatically under Agents → Backups.
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmDelete(false)}
+              className="h-7 px-2.5 rounded-md btn-subtle cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              autoFocus
+              disabled={deleting}
+              onClick={handleConfirmDelete}
+              className="h-7 px-3 rounded-md font-medium text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: "var(--err)" }}
+            >
+              {deleting ? "Deleting…" : "Delete note"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {loadingNote ? (
         <div className="text-xs" style={{ color: "var(--ink-3)" }}>
@@ -561,6 +711,7 @@ export function KnowledgeGraphView({
           <div
             className="inline-flex p-0.5 rounded-lg text-xs"
             style={{ backgroundColor: "var(--surface-subtle)" }}
+            title="Toggle Notes / Graph (⌘\)"
           >
             {(["notes", "graph"] as const).map((m) => {
               const active = viewMode === m;
@@ -568,6 +719,7 @@ export function KnowledgeGraphView({
                 <button
                   key={m}
                   onClick={() => setViewMode(m)}
+                  title={`${m === "notes" ? "Notes" : "Graph"} view (⌘\\)`}
                   className="h-7 px-3 rounded-md capitalize font-medium cursor-pointer transition-colors"
                   style={{
                     backgroundColor: active ? "var(--surface)" : "transparent",

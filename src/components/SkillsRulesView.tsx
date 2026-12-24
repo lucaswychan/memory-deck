@@ -10,6 +10,7 @@ interface SkillsRulesViewProps {
   requestedFile?: string | null;
   onConsumeRequestedFile?: () => void;
   createSkillSignal?: number;
+  paletteOpen?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
   onOpenVaultPath?: (relPath: string) => void;
   onRefresh: () => Promise<void>;
@@ -155,6 +156,7 @@ export function SkillsRulesView({
   requestedFile,
   onConsumeRequestedFile,
   createSkillSignal,
+  paletteOpen = false,
   onDirtyChange,
   onOpenVaultPath,
   onRefresh,
@@ -259,13 +261,22 @@ export function SkillsRulesView({
   const isMarkdownFile = selectedFile.endsWith(".md");
   const isSkillFile = selectedFile.startsWith("03_skills/") && selectedFile.endsWith("/SKILL.md");
 
-  // Native Cmd+S save, Cmd+E toggle Edit/Preview, Escape dismissal
+  // VS Code shortcuts: ⌘S save, ⌘⇧V (and ⌘E alias) toggle Edit/Preview, Escape dismissal
   useEffect(() => {
+    if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && !showNewSkill) {
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && !e.shiftKey && !e.altKey && key === "s" && !showNewSkill) {
         e.preventDefault();
         void handleSave();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "e" && isMarkdownFile && !showNewSkill) {
+      } else if (
+        mod &&
+        !e.altKey &&
+        ((e.shiftKey && key === "v") || (!e.shiftKey && key === "e")) &&
+        isMarkdownFile &&
+        !showNewSkill
+      ) {
         e.preventDefault();
         setMode((m) => (m === "edit" ? "preview" : "edit"));
       } else if (e.key === "Escape") {
@@ -283,7 +294,7 @@ export function SkillsRulesView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSave, isMarkdownFile, showNewSkill, creatingSkill, showAgentMenu, pendingFileSwitch]);
+  }, [paletteOpen, handleSave, isMarkdownFile, showNewSkill, creatingSkill, showAgentMenu, pendingFileSwitch]);
 
   // Click-outside dismissal for per-agent skill toggle popover
   useEffect(() => {
@@ -510,11 +521,13 @@ export function SkillsRulesView({
               <div
                 className="inline-flex p-0.5 rounded-lg text-xs"
                 style={{ backgroundColor: "var(--surface-subtle)" }}
+                title="Toggle Edit / Preview (⌘⇧V)"
               >
                 {(["edit", "preview"] as const).map((m) => (
                   <button
                     key={m}
                     onClick={() => setMode(m)}
+                    title={m === "preview" ? "Preview Markdown (⌘⇧V)" : "Edit Markdown (⌘⇧V)"}
                     className="h-6 px-2.5 rounded-md capitalize font-medium cursor-pointer"
                     style={{
                       backgroundColor: mode === m ? "var(--surface)" : "transparent",
@@ -747,11 +760,13 @@ export function SkillsRulesView({
           ) : (
             <span>
               {dirty
-                ? "Unsaved · ⌘S to save"
+                ? isMarkdownFile
+                  ? "Unsaved · ⌘⇧V preview · ⌘S save"
+                  : "Unsaved · ⌘S to save"
                 : mode === "preview" && isMarkdownFile
-                ? "⌘E to edit"
+                ? "⌘⇧V to edit"
                 : isMarkdownFile
-                ? "⌘E preview · ⌘S save"
+                ? "⌘⇧V preview · ⌘S save"
                 : "⌘S to save"}
             </span>
           )}

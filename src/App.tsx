@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { PanelLeftOpen } from "lucide-react";
 import { api } from "./api";
 import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
@@ -34,6 +35,9 @@ const OnboardingView = lazy(() =>
 );
 const CommandPalette = lazy(() =>
   import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
+const ShortcutsModal = lazy(() =>
+  import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal }))
 );
 
 const TAB_ORDER: NavTab[] = ["home", "agents", "playbooks", "memory", "sources", "devices", "sync"];
@@ -88,6 +92,12 @@ function DashboardApp() {
   const [syncingDevices, setSyncingDevices] = useState(false);
   const [enablingPeer, setEnablingPeer] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("memorydeck-sidebar-collapsed") === "true";
+  });
   const [toast, setToast] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
 
@@ -110,6 +120,10 @@ function DashboardApp() {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("memorydeck-theme", dark ? "dark" : "light");
   }, [dark]);
+
+  useEffect(() => {
+    localStorage.setItem("memorydeck-sidebar-collapsed", sidebarCollapsed ? "true" : "false");
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     return () => {
@@ -394,20 +408,75 @@ function DashboardApp() {
     };
   }, [refresh]);
 
-  // Native macOS global keyboard shortcuts: ⌘K, ⌘R, ⌘1–⌘6, ⌘N
+  // VS Code macOS global keyboard shortcuts:
+  // ⌘⇧P (Command Palette), ⌘P / ⌘K (Quick Open), ⌘B (Toggle Sidebar),
+  // ⌘, (Settings/Sync), ⌘/ (Shortcuts), ⌘R (Refresh), ⌘1–⌘7 (Tabs), ⌘N (New)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const key = e.key.toLowerCase();
-      if (key === "k") {
+
+      // ⌘⇧P: VS Code Command Palette (commands mode with `>`)
+      if (e.shiftKey && key === "p") {
         e.preventDefault();
-        setShowPalette((prev) => !prev);
+        setShowShortcuts(false);
+        if (showPalette && paletteInitialQuery === ">") {
+          setShowPalette(false);
+        } else {
+          setPaletteInitialQuery(">");
+          setShowPalette(true);
+        }
         return;
       }
-      // Do not hijack tab navigation or creation shortcuts while CommandPalette or a modal is open
-      if (showPalette || document.querySelector('[data-modal="true"]')) {
+
+      // Leave other Cmd+Shift+* shortcuts (like ⌘⇧V Toggle Edit/Preview) to active views!
+      if (e.shiftKey) return;
+
+      // ⌘K or ⌘P: Quick Open & Search
+      if (key === "k" || key === "p") {
+        e.preventDefault();
+        setShowShortcuts(false);
+        if (showPalette && paletteInitialQuery === "") {
+          setShowPalette(false);
+        } else {
+          setPaletteInitialQuery("");
+          setShowPalette(true);
+        }
         return;
       }
+
+      // ⌘/: Keyboard Shortcuts reference (only when not focused inside a text editor/input)
+      if (key === "/" || e.code === "Slash") {
+        const el = document.activeElement as HTMLElement | null;
+        const tag = (el?.tagName ?? "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+        setShowPalette(false);
+        setShowShortcuts((prev) => !prev);
+        return;
+      }
+
+      // Do not hijack navigation or workspace shortcuts while CommandPalette or any modal is open
+      if (showPalette || showShortcuts || document.querySelector('[data-modal="true"]')) {
+        return;
+      }
+
+      // ⌘B: VS Code Toggle Primary Sidebar
+      if (key === "b") {
+        e.preventDefault();
+        setSidebarCollapsed((prev) => !prev);
+        return;
+      }
+
+      // ⌘,: VS Code / macOS Settings (Sync & Settings)
+      if (key === ",") {
+        e.preventDefault();
+        handleSelectTab("sync");
+        return;
+      }
+
       if (key === "r") {
         e.preventDefault();
         void refresh();
@@ -428,12 +497,15 @@ function DashboardApp() {
         } else if (tab === "playbooks") {
           e.preventDefault();
           setCreateSkillSignal((n) => n + 1);
+        } else if (tab === "home") {
+          e.preventDefault();
+          handleNewMemoryNote();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [refresh, handleSelectTab, tab, showPalette]);
+  }, [refresh, handleSelectTab, handleNewMemoryNote, tab, showPalette, paletteInitialQuery, showShortcuts]);
 
   if (snapshot && !snapshot.vault_initialized) {
     return (
@@ -465,17 +537,24 @@ function DashboardApp() {
       className="flex h-screen w-screen overflow-hidden"
       style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}
     >
-      <Sidebar
-        active={tab}
-        onSelect={handleSelectTab}
-        snapshot={snapshot}
-        onOpenPalette={() => setShowPalette(true)}
-        dark={dark}
-        onToggleTheme={() => setDark((d) => !d)}
-        playbooksDirty={playbooksDirty}
-        memoryDirty={memoryDirty}
-        sourcesDirty={sourcesDirty}
-      />
+      {!sidebarCollapsed && (
+        <Sidebar
+          active={tab}
+          onSelect={handleSelectTab}
+          snapshot={snapshot}
+          onOpenPalette={() => {
+            setPaletteInitialQuery("");
+            setShowPalette(true);
+          }}
+          onOpenShortcuts={() => setShowShortcuts(true)}
+          onToggleSidebar={() => setSidebarCollapsed(true)}
+          dark={dark}
+          onToggleTheme={() => setDark((d) => !d)}
+          playbooksDirty={playbooksDirty}
+          memoryDirty={memoryDirty}
+          sourcesDirty={sourcesDirty}
+        />
+      )}
 
       <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden relative">
         {/* Native macOS titlebar drag & double-click zoom region (Tauri v2 native handler) */}
@@ -483,6 +562,17 @@ function DashboardApp() {
           data-tauri-drag-region
           className="h-7 w-full absolute top-0 left-0 z-10 pointer-events-auto"
         />
+
+        {sidebarCollapsed && (
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(false)}
+            title="Show sidebar (⌘B)"
+            className="fixed top-1.5 left-[78px] z-20 p-1 rounded-md btn-ghost cursor-pointer"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5" />
+          </button>
+        )}
 
         {/* Inline Unsaved Changes Guard when switching tabs away from Playbooks or Memory */}
         {pendingNav && (
@@ -539,6 +629,7 @@ function DashboardApp() {
                   requestedFile={requestedPlaybookPath}
                   onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
                   createSkillSignal={createSkillSignal}
+                  paletteOpen={showPalette || showShortcuts}
                   onDirtyChange={setPlaybooksDirty}
                   onOpenVaultPath={handleOpenVaultPath}
                   onRefresh={refresh}
@@ -551,7 +642,7 @@ function DashboardApp() {
                   requestedPath={requestedMemoryPath}
                   onConsumeRequestedPath={() => setRequestedMemoryPath(null)}
                   createNoteSignal={createNoteSignal}
-                  paletteOpen={showPalette}
+                  paletteOpen={showPalette || showShortcuts}
                   onDirtyChange={setMemoryDirty}
                   onOpenVaultPath={handleOpenVaultPath}
                   onRefresh={refresh}
@@ -564,7 +655,7 @@ function DashboardApp() {
                   requestedPath={requestedSourcePath}
                   onConsumeRequestedPath={() => setRequestedSourcePath(null)}
                   createSourceSignal={createSourceSignal}
-                  paletteOpen={showPalette}
+                  paletteOpen={showPalette || showShortcuts}
                   onDirtyChange={setSourcesDirty}
                   onOpenVaultPath={handleOpenVaultPath}
                   onRefresh={refresh}
@@ -634,6 +725,8 @@ function DashboardApp() {
           <CommandPalette
             snapshot={snapshot}
             dark={dark}
+            initialQuery={paletteInitialQuery}
+            sidebarCollapsed={sidebarCollapsed}
             onClose={() => setShowPalette(false)}
             onNavigate={handleSelectTab}
             onOpenVaultPath={handleOpenVaultPath}
@@ -641,12 +734,20 @@ function DashboardApp() {
             onNewSource={handleNewSource}
             onNewSkill={handleNewSkill}
             onToggleTheme={() => setDark((d) => !d)}
+            onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
+            onOpenShortcuts={() => setShowShortcuts(true)}
             onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
             onSyncAllDevices={handleSyncAllDevices}
             onConnectAgent={handleConnectAgent}
             onSnapshotGit={handleSnapshotGit}
             onReindex={handleReindex}
           />
+        </Suspense>
+      )}
+
+      {showShortcuts && (
+        <Suspense fallback={null}>
+          <ShortcutsModal onClose={() => setShowShortcuts(false)} />
         </Suspense>
       )}
     </div>

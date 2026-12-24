@@ -13,8 +13,8 @@ use memorydeck_lib::{
         write_structured_memory_note,
     },
     mobile_vault::{
-        build_mobile_bundle, build_mobile_snapshot, read_mobile_note, save_mobile_note,
-        search_mobile_vault, MobileSaveRequest,
+        build_mobile_bundle, build_mobile_snapshot, delete_mobile_note, read_mobile_note,
+        save_mobile_note, search_mobile_vault, MobileSaveRequest,
     },
     oauth::{base64_decode, ct_eq_secret, parse_form_urlencoded, OAuthStore},
     vault::{
@@ -25,7 +25,7 @@ use memorydeck_lib::{
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1703,7 +1703,64 @@ fn run_streamable_http(opts: CliOpts) {
                     return;
                 }
 
-                // 7. GET /api/mobile/bundle?since=<unix_ts> (incremental offline pull for Native iOS)
+                // 7. POST /api/mobile/delete (backup-first delete for 02_memory/ and 06_sources/)
+                if method == "POST" && norm_path == "/api/mobile/delete" {
+                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
+                        Ok(b) => b,
+                        Err(BodyError::TooLarge) => {
+                            write_mobile_resp(
+                                "413 Payload Too Large",
+                                "application/json",
+                                "",
+                                r#"{"error":"body_too_large"}"#,
+                            );
+                            return;
+                        }
+                        Err(BodyError::Invalid) => {
+                            write_mobile_resp(
+                                "400 Bad Request",
+                                "application/json",
+                                "",
+                                r#"{"error":"invalid request body"}"#,
+                            );
+                            return;
+                        }
+                    };
+                    let val: Value = match serde_json::from_slice(&body_buf) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let body = json!({ "error": format!("Invalid JSON: {e}") }).to_string();
+                            write_mobile_resp("400 Bad Request", "application/json", "", &body);
+                            return;
+                        }
+                    };
+                    let rel = val.get("rel_path").and_then(|v| v.as_str()).unwrap_or("");
+                    match delete_mobile_note(
+                        &opts_ref.vault,
+                        &opts_ref.index_dir,
+                        Some(&opts_ref.ollama_url),
+                        Some(&opts_ref.embed_model),
+                        rel,
+                    ) {
+                        Ok(outcome) => {
+                            let body = serde_json::to_string(&outcome).unwrap_or_else(|_| "{}".to_string());
+                            write_mobile_resp("200 OK", "application/json", "", &body);
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let code = if msg.contains("Note not found") {
+                                "404 Not Found"
+                            } else {
+                                "400 Bad Request"
+                            };
+                            let body = json!({ "error": msg }).to_string();
+                            write_mobile_resp(code, "application/json", "", &body);
+                        }
+                    }
+                    return;
+                }
+
+                // 8. GET /api/mobile/bundle?since=<unix_ts> (incremental offline pull for Native iOS)
                 if method == "GET" && norm_path == "/api/mobile/bundle" {
                     let params = parse_form_urlencoded(query_str);
                     let since = params

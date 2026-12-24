@@ -383,6 +383,39 @@ export function MobileApp() {
     [transport, loadSnapshot, notify, readerStack.length, openNoteAtPath, query]
   );
 
+  const handleDeleteNote = useCallback(
+    async (relPath: string) => {
+      try {
+        await transport.deleteNote(relPath);
+        const remaining = readerStack.filter((p) => p !== relPath);
+        setReaderStack(remaining);
+        if (remaining.length > 0) {
+          void openNoteAtPath(remaining[remaining.length - 1], false);
+        } else {
+          setReaderNote(null);
+        }
+        await loadSnapshot();
+        if (query.trim().length >= 2) {
+          void transport.search(query.trim(), 15).then(setSearchRes).catch(() => {});
+        }
+        notify("Deleted note (backup saved)");
+      } catch (err) {
+        if (err instanceof MobileAuthError && err.status === 401) {
+          if (!isNative) {
+            setReaderStack([]);
+            setUnlocked(false);
+          } else {
+            setSyncAuthExpired(true);
+            notify("Mac session expired. Relink in Sync tab.");
+          }
+        } else {
+          notify(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [transport, readerStack, openNoteAtPath, loadSnapshot, query, notify, isNative]
+  );
+
   const handlePasscodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!passcodeInput.trim() || authLoading || lockoutSecs > 0) return;
@@ -1591,6 +1624,7 @@ export function MobileApp() {
             setEditingNote(n);
             setCaptureOpen(true);
           }}
+          onDelete={handleDeleteNote}
           onCopyCitation={handleCopyCitation}
         />
       )}

@@ -5,9 +5,11 @@ import {
   BookOpen,
   GitBranch,
   Home,
+  Keyboard,
   Laptop,
   Moon,
   Network,
+  PanelLeftClose,
   Search,
   Sun,
 } from "lucide-react";
@@ -20,6 +22,8 @@ interface SidebarProps {
   onSelect: (tab: NavTab) => void;
   snapshot: DashboardSnapshot | null;
   onOpenPalette: () => void;
+  onOpenShortcuts: () => void;
+  onToggleSidebar: () => void;
   dark: boolean;
   onToggleTheme: () => void;
   playbooksDirty?: boolean;
@@ -37,6 +41,8 @@ export function Sidebar({
   onSelect,
   snapshot,
   onOpenPalette,
+  onOpenShortcuts,
+  onToggleSidebar,
   dark,
   onToggleTheme,
   playbooksDirty = false,
@@ -134,6 +140,7 @@ export function Sidebar({
 
         <button
           onClick={onOpenPalette}
+          title="Quick Open & Command Palette (⌘K / ⌘P / ⌘⇧P)"
           className="mt-3 w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-xs btn-subtle cursor-pointer"
           style={{ color: "var(--ink-2)" }}
         >
@@ -195,23 +202,39 @@ export function Sidebar({
       </nav>
 
       <div
-        className="px-3.5 py-3 border-t flex items-center justify-between"
+        className="px-3.5 py-3 border-t flex items-center justify-between gap-1"
         style={{ borderColor: "var(--hairline)" }}
       >
         <span
-          className="text-[11px] font-mono truncate max-w-[140px]"
+          className="text-[11px] font-mono truncate max-w-[112px]"
           style={{ color: "var(--ink-3)" }}
           title={snapshot?.config.vault_path ?? "~/agent_vault"}
         >
           {vaultDisplay}
         </span>
-        <button
-          onClick={onToggleTheme}
-          title={dark ? "Switch to light mode" : "Switch to dark mode"}
-          className="p-1.5 rounded-md btn-ghost cursor-pointer"
-        >
-          {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            onClick={onOpenShortcuts}
+            title="Keyboard shortcuts (⌘/)"
+            className="p-1.5 rounded-md btn-ghost cursor-pointer"
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={onToggleSidebar}
+            title="Hide sidebar (⌘B)"
+            className="p-1.5 rounded-md btn-ghost cursor-pointer"
+          >
+            <PanelLeftClose className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={onToggleTheme}
+            title={dark ? "Switch to light mode" : "Switch to dark mode"}
+            className="p-1.5 rounded-md btn-ghost cursor-pointer"
+          >
+            {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+        </div>
       </div>
     </aside>
   );

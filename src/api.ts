@@ -43,6 +43,7 @@ export const api = {
   readVaultFile: (relPath: string) => invoke<string>("read_vault_file_cmd", { relPath }),
   writeVaultFile: (relPath: string, content: string) =>
     invoke<BudgetMetrics>("write_vault_file_cmd", { relPath, content }),
+  deleteVaultFile: (relPath: string) => invoke<string>("delete_vault_file_cmd", { relPath }),
   writeMemoryNote: (params: {
     noteType: string;
     slug: string;

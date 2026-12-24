@@ -787,6 +787,79 @@ pub fn write_vault_file(vault_path: &Path, rel_path: &str, content: &str) -> Res
     fs::write(&full, content).with_context(|| format!("Failed to write {}", full.display()))
 }
 
+/// Strictly validate and delete a user-authored Markdown note (`02_memory/`, `06_sources/`, `05_journals/`)
+/// after taking a timestamped backup under `backup_root` so every deletion is reversible.
+pub fn delete_vault_note_with_backup_root(
+    vault_path: &Path,
+    rel_path: &str,
+    backup_root: &Path,
+) -> Result<String> {
+    let clean = rel_path.trim().trim_start_matches("./");
+    if clean.is_empty() || clean.contains('\0') || clean.contains('\\') {
+        anyhow::bail!("Invalid vault path");
+    }
+    if !clean.ends_with(".md") {
+        anyhow::bail!("Only Markdown (.md) notes can be deleted");
+    }
+    for c in Path::new(clean).components() {
+        match c {
+            Component::Normal(seg) => {
+                if seg.to_string_lossy().starts_with('.') {
+                    anyhow::bail!("Hidden files cannot be deleted");
+                }
+            }
+            _ => anyhow::bail!("Illegal vault relative path: {clean}"),
+        }
+    }
+
+    let allowed = (clean.starts_with("02_memory/") && !clean.starts_with("02_memory/templates/"))
+        || clean.starts_with("06_sources/")
+        || clean.starts_with("05_journals/");
+    if !allowed {
+        anyhow::bail!(
+            "Protected file '{clean}' cannot be deleted (only 02_memory/, 06_sources/, and 05_journals/ notes are deletable)"
+        );
+    }
+
+    let full = vault_path.join(clean);
+    let meta = fs::symlink_metadata(&full)
+        .with_context(|| format!("Note not found: {clean}"))?;
+    if meta.file_type().is_symlink() {
+        anyhow::bail!("Refusing to delete symlink '{clean}'");
+    }
+    if !meta.is_file() {
+        anyhow::bail!("Target '{clean}' is not a regular file");
+    }
+
+    let canon_vault = fs::canonicalize(vault_path).context("Failed to canonicalize vault root")?;
+    let canon_target = fs::canonicalize(&full).context("Failed to canonicalize target note")?;
+    if !canon_target.starts_with(&canon_vault) {
+        anyhow::bail!("Target escapes vault root");
+    }
+
+    let stem = full
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("note");
+    let mut session = crate::backup::BackupSession::with_root(
+        backup_root.to_path_buf(),
+        &format!("delete_{stem}"),
+    );
+    let backed_up = session
+        .backup_target(&full)
+        .with_context(|| format!("Failed to back up {clean} before deletion"))?;
+    if !backed_up {
+        anyhow::bail!("Refused to delete {clean}: backup snapshot was not created");
+    }
+
+    fs::remove_file(&full).with_context(|| format!("Failed to delete {}", full.display()))?;
+    Ok(session.id)
+}
+
+pub fn delete_vault_note(vault_path: &Path, rel_path: &str) -> Result<String> {
+    delete_vault_note_with_backup_root(vault_path, rel_path, &crate::config::backups_root())
+}
+
 /// First-run zero-config open-source vault initializer.
 /// Creates a clean, generic Obsidian-compatible vault when `~/agent_vault` does not exist yet.
 pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> {
@@ -1117,5 +1190,36 @@ mod tests {
         let skills2 = scan_skills(&vault, &manifest).unwrap();
         let created = skills2.iter().find(|s| s.rel_path == rel).unwrap();
         assert!(created.validation.valid, "{:?}", created.validation.errors);
+    }
+
+    #[test]
+    fn test_delete_vault_note_creates_backup_and_blocks_protected_files() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let backups = dir.path().join("backups");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+
+        // Protected core files and templates must be rejected
+        assert!(delete_vault_note_with_backup_root(&vault, "MEMORY.md", &backups).is_err());
+        assert!(delete_vault_note_with_backup_root(&vault, "AGENTS.md", &backups).is_err());
+        assert!(delete_vault_note_with_backup_root(&vault, "registry/agents.manifest.yaml", &backups).is_err());
+        assert!(delete_vault_note_with_backup_root(&vault, "02_memory/templates/memory_note.md", &backups).is_err());
+        assert!(delete_vault_note_with_backup_root(&vault, "03_skills/memorydeck-vault-hygiene/SKILL.md", &backups).is_err());
+        assert!(delete_vault_note_with_backup_root(&vault, "../outside.md", &backups).is_err());
+
+        // Allowed memory note deletes cleanly after creating a restorable backup
+        let note_rel = "02_memory/decisions/ADR-001-unified-memory-vault.md";
+        let orig = fs::read_to_string(vault.join(note_rel)).unwrap();
+        let backup_id = delete_vault_note_with_backup_root(&vault, note_rel, &backups).unwrap();
+        assert!(!vault.join(note_rel).exists());
+
+        let list = crate::backup::list_backups_in(&backups).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, backup_id);
+
+        // Restoring the backup brings back the exact original file
+        let restored = crate::backup::restore_backup_from(&backups, &backup_id).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(fs::read_to_string(vault.join(note_rel)).unwrap(), orig);
     }
 }

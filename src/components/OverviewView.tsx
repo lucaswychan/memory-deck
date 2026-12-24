@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ChevronDown, ChevronRight, Download, RefreshCw, Search, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, Download, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, McpSearchResponse } from "../types";
 import { AgentIcon, StatusDot } from "./AgentIcon";
@@ -32,6 +32,8 @@ export function OverviewView({
   const [readingPath, setReadingPath] = useState<string | null>(null);
   const [readingContent, setReadingContent] = useState<string>("");
   const [loadingNote, setLoadingNote] = useState(false);
+  const [confirmDeleteDrawer, setConfirmDeleteDrawer] = useState(false);
+  const [deletingDrawer, setDeletingDrawer] = useState(false);
   const [showFootprint, setShowFootprint] = useState(false);
   const [pullingModel, setPullingModel] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -72,22 +74,29 @@ export function OverviewView({
   // Cmd+F focuses Spotlight search; Escape closes Quick-Read Drawer
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+      if (document.querySelector('[data-modal="true"]')) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
-      } else if (e.key === "Escape" && readingPath) {
-        e.preventDefault();
-        setReadingPath(null);
+      } else if (e.key === "Escape") {
+        if (confirmDeleteDrawer && !deletingDrawer) {
+          e.preventDefault();
+          setConfirmDeleteDrawer(false);
+        } else if (readingPath) {
+          e.preventDefault();
+          setReadingPath(null);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [readingPath]);
+  }, [readingPath, confirmDeleteDrawer, deletingDrawer]);
 
   const openNote = async (relPath: string) => {
     const reqId = ++noteReqRef.current;
     setReadingPath(relPath);
+    setConfirmDeleteDrawer(false);
     setReadingContent("");
     setLoadingNote(true);
     try {
@@ -112,6 +121,39 @@ export function OverviewView({
       openNote(resolved);
     } else {
       onNotify(`Linked note not found: ${target}`);
+    }
+  };
+
+  const canDeleteReadingPath = Boolean(
+    readingPath &&
+      readingPath.endsWith(".md") &&
+      ((readingPath.startsWith("02_memory/") && !readingPath.startsWith("02_memory/templates/")) ||
+        readingPath.startsWith("06_sources/") ||
+        readingPath.startsWith("05_journals/"))
+  );
+
+  const handleDeleteFromDrawer = async () => {
+    if (!readingPath || !canDeleteReadingPath || deletingDrawer) return;
+    const target = readingPath;
+    setDeletingDrawer(true);
+    try {
+      await api.deleteVaultFile(target);
+      setConfirmDeleteDrawer(false);
+      setReadingPath(null);
+      await onRefresh();
+      if (query.trim().length >= 2) {
+        try {
+          const fresh = await api.searchMcp(query.trim());
+          setSearchRes(fresh);
+        } catch {
+          // ignore
+        }
+      }
+      onNotify(`Deleted ${target} (backup saved)`);
+    } catch (e) {
+      onNotify(`Could not delete note: ${String(e)}`);
+    } finally {
+      setDeletingDrawer(false);
     }
   };
 
@@ -539,6 +581,17 @@ export function OverviewView({
                 {readingPath}
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
+                {canDeleteReadingPath && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteDrawer((v) => !v)}
+                    title="Delete note"
+                    className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+                    style={{ color: "var(--err)" }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     const p = readingPath;
@@ -558,6 +611,36 @@ export function OverviewView({
                 </button>
               </div>
             </div>
+
+            {confirmDeleteDrawer && canDeleteReadingPath && (
+              <div
+                className="px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+                style={{ backgroundColor: "var(--err-soft)", borderColor: "var(--hairline)" }}
+              >
+                <span style={{ color: "var(--err)" }}>
+                  Delete this note? Backup saved under Agents → Backups.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={deletingDrawer}
+                    onClick={() => setConfirmDeleteDrawer(false)}
+                    className="h-7 px-2.5 rounded-md btn-subtle cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingDrawer}
+                    onClick={handleDeleteFromDrawer}
+                    className="h-7 px-3 rounded-md font-medium text-white cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: "var(--err)" }}
+                  >
+                    {deletingDrawer ? "Deleting…" : "Delete"}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="flex-1 px-8 py-6 overflow-y-auto space-y-4">
               {loadingNote ? (

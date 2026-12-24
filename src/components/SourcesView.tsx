@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookMarked, Copy, Pencil, Plus, Save, Search, X } from "lucide-react";
+import { BookMarked, Copy, Eye, Pencil, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot } from "../types";
 import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
@@ -38,6 +38,8 @@ export function SourcesView({
   const [editingNote, setEditingNote] = useState(false);
   const [editDraft, setEditDraft] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
 
   const [showCreate, setShowCreate] = useState(false);
@@ -50,7 +52,8 @@ export function SourcesView({
   const filterInputRef = useRef<HTMLInputElement>(null);
   const reqIdRef = useRef(0);
 
-  const isEditDirty = editingNote && editDraft !== rawContent;
+  const isEditDirty = Boolean(selectedPath) && editDraft !== rawContent;
+  const canDeleteSelected = Boolean(selectedPath) && selectedPath.startsWith("06_sources/") && selectedPath.endsWith(".md");
   useEffect(() => {
     onDirtyChange?.(isEditDirty);
     return () => onDirtyChange?.(false);
@@ -97,6 +100,7 @@ export function SourcesView({
     const id = ++reqIdRef.current;
     setSelectedPath(relPath);
     setEditingNote(false);
+    setConfirmDelete(false);
     setPendingSwitch(null);
     setLoadingNote(true);
     try {
@@ -163,35 +167,94 @@ export function SourcesView({
     }
   }, [selectedPath, editDraft, savingEdit, onRefresh, onNotify]);
 
+  const handleConfirmDelete = useCallback(async () => {
+    if (!selectedPath || !canDeleteSelected || deleting) return;
+    const deletedPath = selectedPath;
+    const curIdx = filteredSources.findIndex((s) => s.rel_path === deletedPath);
+    const nextPath =
+      curIdx >= 0
+        ? filteredSources[curIdx + 1]?.rel_path ?? filteredSources[curIdx - 1]?.rel_path ?? ""
+        : filteredSources.find((s) => s.rel_path !== deletedPath)?.rel_path ?? "";
+    setDeleting(true);
+    try {
+      await api.deleteVaultFile(deletedPath);
+      setConfirmDelete(false);
+      setEditingNote(false);
+      setPendingSwitch(null);
+      setRawContent("");
+      setEditDraft("");
+      await onRefresh();
+      if (nextPath) {
+        await loadPathDirect(nextPath);
+      } else {
+        setSelectedPath("");
+      }
+      onNotify(`Deleted ${deletedPath} (backup saved)`);
+    } catch (e) {
+      onNotify(`Could not delete source: ${String(e)}`);
+    } finally {
+      setDeleting(false);
+    }
+  }, [selectedPath, canDeleteSelected, deleting, filteredSources, onRefresh, loadPathDirect, onNotify]);
+
   useEffect(() => {
     if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && !showCreate) {
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && !e.shiftKey && !e.altKey && key === "f" && !showCreate) {
         e.preventDefault();
         filterInputRef.current?.focus();
         filterInputRef.current?.select();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && editingNote && !showCreate) {
+      if (mod && !e.shiftKey && !e.altKey && key === "s" && (editingNote || isEditDirty) && !showCreate) {
         e.preventDefault();
         void handleSaveInlineEdit();
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === "v" && selectedPath && !showCreate) {
+        e.preventDefault();
+        setConfirmDelete(false);
+        setEditingNote((prev) => !prev);
+        return;
+      }
+      if (
+        mod &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key === "Backspace" &&
+        !showCreate &&
+        !editingNote &&
+        !isEditDirty &&
+        canDeleteSelected
+      ) {
+        const el = document.activeElement as HTMLElement | null;
+        const activeTagEl = (el?.tagName ?? "").toLowerCase();
+        if (activeTagEl === "input" || activeTagEl === "textarea" || activeTagEl === "select" || el?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+        setConfirmDelete(true);
         return;
       }
       if (e.key === "Escape") {
         if (showCreate && !creating) {
           e.preventDefault();
           setShowCreate(false);
+        } else if (confirmDelete && !deleting) {
+          e.preventDefault();
+          setConfirmDelete(false);
         } else if (pendingSwitch) {
           e.preventDefault();
           setPendingSwitch(null);
         } else if (editingNote) {
           e.preventDefault();
           setEditingNote(false);
-          setEditDraft(rawContent);
         }
         return;
       }
-      if (!showCreate && !editingNote && (e.key === "ArrowDown" || e.key === "ArrowUp") && filteredSources.length > 0) {
+      if (!showCreate && !editingNote && !confirmDelete && (e.key === "ArrowDown" || e.key === "ArrowUp") && filteredSources.length > 0) {
         const activeTagEl = (document.activeElement?.tagName ?? "").toLowerCase();
         if (activeTagEl === "input" || activeTagEl === "textarea" || activeTagEl === "select") return;
         e.preventDefault();
@@ -212,11 +275,25 @@ export function SourcesView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, showCreate, creating, pendingSwitch, editingNote, rawContent, filteredSources, selectedPath, loadPath, handleSaveInlineEdit]);
+  }, [
+    paletteOpen,
+    showCreate,
+    creating,
+    confirmDelete,
+    deleting,
+    pendingSwitch,
+    editingNote,
+    isEditDirty,
+    canDeleteSelected,
+    filteredSources,
+    selectedPath,
+    loadPath,
+    handleSaveInlineEdit,
+  ]);
 
   const { meta, tags: noteTags, body: cleanBody } = useMemo(
-    () => splitFrontmatter(rawContent),
-    [rawContent]
+    () => splitFrontmatter(isEditDirty ? editDraft : rawContent),
+    [isEditDirty, editDraft, rawContent]
   );
 
   const connectedEdges = useMemo(
@@ -496,7 +573,7 @@ export function SourcesView({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {!editingNote && (
+                    {!editingNote && !isEditDirty && (
                       <button
                         type="button"
                         onClick={handleCopyCitation}
@@ -507,8 +584,17 @@ export function SourcesView({
                         <span>Cite</span>
                       </button>
                     )}
-                    {editingNote ? (
+                    {editingNote || isEditDirty ? (
                       <>
+                        <button
+                          type="button"
+                          onClick={() => setEditingNote((v) => !v)}
+                          title="Toggle Edit / Preview (⌘⇧V)"
+                          className="h-7 px-2.5 rounded-md btn-subtle text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {editingNote ? <Eye className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
+                          <span>{editingNote ? "Preview" : "Edit"}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -517,33 +603,81 @@ export function SourcesView({
                           }}
                           className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
                         >
-                          Cancel
+                          {isEditDirty ? "Discard" : "Cancel"}
                         </button>
                         <button
                           type="button"
-                          disabled={savingEdit}
+                          disabled={savingEdit || !isEditDirty}
                           onClick={handleSaveInlineEdit}
-                          className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          title="Save source (⌘S)"
+                          className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
                         >
                           <Save className="w-3 h-3" />
                           <span>{savingEdit ? "Saving…" : "Save"}</span>
                         </button>
                       </>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditDraft(rawContent);
-                          setEditingNote(true);
-                        }}
-                        className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Pencil className="w-3 h-3" />
-                        <span>Edit</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDelete(false);
+                            setEditDraft(rawContent);
+                            setEditingNote(true);
+                          }}
+                          title="Edit source (⌘⇧V)"
+                          className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                        {canDeleteSelected && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(true)}
+                            title="Delete source (⌘⌫)"
+                            className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+                            style={{ color: "var(--err)" }}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
+
+                {confirmDelete && canDeleteSelected && (
+                  <div
+                    className="px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs"
+                    style={{ backgroundColor: "var(--err-soft)", borderColor: "var(--hairline)" }}
+                  >
+                    <div className="min-w-0" style={{ color: "var(--err)" }}>
+                      Delete <span className="font-mono font-medium">{selectedPath.split("/").pop()}</span>? A backup is saved automatically under Agents → Backups.
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={() => setConfirmDelete(false)}
+                        className="h-7 px-2.5 rounded-md btn-subtle cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        autoFocus
+                        disabled={deleting}
+                        onClick={handleConfirmDelete}
+                        className="h-7 px-3 rounded-md font-medium text-white cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: "var(--err)" }}
+                      >
+                        {deleting ? "Deleting…" : "Delete source"}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {loadingNote ? (
                   <div className="text-xs" style={{ color: "var(--ink-3)" }}>

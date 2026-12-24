@@ -1,5 +1,5 @@
-import React, { useMemo } from "react";
-import { ChevronLeft, Copy, Pencil } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, Copy, Pencil, Trash2 } from "lucide-react";
 import { MarkdownView, splitFrontmatter } from "../components/MarkdownView";
 import type { MobileNotePayload } from "./mobileTypes";
 
@@ -10,6 +10,7 @@ interface NoteReaderSheetProps {
   onBack: () => void;
   onOpenWikilink: (target: string) => void;
   onEdit: (note: MobileNotePayload) => void;
+  onDelete: (relPath: string) => Promise<void>;
   onCopyCitation: (relPath: string) => void;
 }
 
@@ -36,8 +37,23 @@ export function NoteReaderSheet({
   onBack,
   onOpenWikilink,
   onEdit,
+  onDelete,
   onCopyCitation,
 }: NoteReaderSheetProps) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+    setDeleting(false);
+  }, [note?.rel_path]);
+
+  const canDelete = Boolean(
+    note?.writable &&
+      ((note.rel_path.startsWith("02_memory/") && !note.rel_path.startsWith("02_memory/templates/")) ||
+        note.rel_path.startsWith("06_sources/"))
+  );
+
   const parsed = useMemo(() => splitFrontmatter(note?.content ?? ""), [note?.content]);
 
   const title = useMemo(() => {
@@ -94,7 +110,7 @@ export function NoteReaderSheet({
           <span className="truncate">{backLabel}</span>
         </button>
 
-        <div className="flex items-center gap-1 pr-1">
+        <div className="flex items-center gap-0.5 pr-1">
           {note && (
             <button
               type="button"
@@ -104,6 +120,17 @@ export function NoteReaderSheet({
               style={{ color: "var(--ink-2)" }}
             >
               <Copy className="w-[18px] h-[18px]" strokeWidth={1.85} />
+            </button>
+          )}
+          {canDelete && (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete((v) => !v)}
+              aria-label="Delete note"
+              className="mobile-press w-11 h-11 rounded-full inline-flex items-center justify-center cursor-pointer"
+              style={{ color: "var(--err)" }}
+            >
+              <Trash2 className="w-[18px] h-[18px]" strokeWidth={1.85} />
             </button>
           )}
           {note?.writable && (
@@ -120,6 +147,43 @@ export function NoteReaderSheet({
           )}
         </div>
       </header>
+
+      {confirmDelete && note && canDelete && (
+        <div
+          className="shrink-0 px-4 py-2.5 border-b flex items-center justify-between gap-3 text-[13px]"
+          style={{ backgroundColor: "var(--err-soft)", borderColor: "var(--hairline)" }}
+        >
+          <span className="font-medium" style={{ color: "var(--err)" }}>
+            Delete this note? Backup saved automatically.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmDelete(false)}
+              className="mobile-press h-8 px-3 rounded-lg btn-subtle text-[13px] font-medium cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={async () => {
+                setDeleting(true);
+                try {
+                  await onDelete(note.rel_path);
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+              className="mobile-press h-8 px-3 rounded-lg text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: "var(--err)" }}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Editorial Scrollable Reader Body */}
       <div

@@ -145,6 +145,7 @@ pub fn expand_path(raw: &str, vault_path: Option<&Path>) -> PathBuf {
 pub fn load_config() -> AppConfig {
     let path = config_file_path();
     if let Ok(content) = fs::read_to_string(&path) {
+        #[allow(unused_mut)]
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
             // On iOS/Android, the sandbox container <UUID> rotates across app updates.
             // Always re-resolve vault_path against the active container at runtime.

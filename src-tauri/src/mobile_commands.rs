@@ -6,12 +6,12 @@ use std::path::PathBuf;
 
 use crate::config::{default_index_dir, load_config};
 use crate::mobile_vault::{
-    build_mobile_snapshot, canonical_content_hash, ios_apply_remote_bundle, ios_dirty_paths,
-    ios_find_missing_manifest_paths, ios_list_dirty_notes, ios_mark_local_dirty, ios_mark_pushed,
-    load_ios_sync_config, read_mobile_note, save_ios_sync_config, save_mobile_note,
-    search_mobile_vault, BundleManifestEntry, IosApplyBundleReport, IosDirtyNote, IosSyncConfig,
-    MobileBundle, MobileNotePayload, MobileSaveOutcome, MobileSaveRequest, MobileSearchResponse,
-    MobileSnapshot,
+    build_mobile_snapshot, canonical_content_hash, delete_mobile_note, ios_apply_remote_bundle,
+    ios_dirty_paths, ios_find_missing_manifest_paths, ios_list_dirty_notes, ios_mark_local_dirty,
+    ios_mark_pushed, load_ios_sync_config, read_mobile_note, save_ios_sync_config,
+    save_mobile_note, search_mobile_vault, BundleManifestEntry, IosApplyBundleReport,
+    IosDirtyNote, IosSyncConfig, MobileBundle, MobileDeleteOutcome, MobileNotePayload,
+    MobileSaveOutcome, MobileSaveRequest, MobileSearchResponse, MobileSnapshot,
 };
 
 fn vault_and_index() -> (PathBuf, PathBuf) {
@@ -71,6 +71,12 @@ pub fn mobile_save_note_cmd(req: MobileSaveRequest) -> Result<MobileSaveOutcome,
         ios_mark_local_dirty(&idx, dirty_rel, &dirty_hash).map_err(|e| e.to_string())?;
     }
     Ok(outcome)
+}
+
+#[tauri::command]
+pub fn mobile_delete_note_cmd(rel_path: String) -> Result<MobileDeleteOutcome, String> {
+    let (vault, idx) = vault_and_index();
+    delete_mobile_note(&vault, &idx, None, None, &rel_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
