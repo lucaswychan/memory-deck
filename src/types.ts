@@ -260,6 +260,7 @@ export interface DashboardSnapshot {
   skills: SkillEntry[];
   journals: JournalEntry[];
   memory_notes: MemoryNote[];
+  sources: MemoryNote[];
   claims: TaskClaim[];
   backups: BackupSummary[];
   conflicts: SyncConflict[];

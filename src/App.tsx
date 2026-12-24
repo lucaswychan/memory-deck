@@ -17,6 +17,9 @@ const SkillsRulesView = lazy(() =>
 const KnowledgeGraphView = lazy(() =>
   import("./components/KnowledgeGraphView").then((m) => ({ default: m.KnowledgeGraphView }))
 );
+const SourcesView = lazy(() =>
+  import("./components/SourcesView").then((m) => ({ default: m.SourcesView }))
+);
 const DevicesView = lazy(() =>
   import("./components/DevicesView").then((m) => ({ default: m.DevicesView }))
 );
@@ -30,7 +33,7 @@ const CommandPalette = lazy(() =>
   import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
 );
 
-const TAB_ORDER: NavTab[] = ["home", "agents", "playbooks", "memory", "devices", "sync"];
+const TAB_ORDER: NavTab[] = ["home", "agents", "playbooks", "memory", "sources", "devices", "sync"];
 
 function isPlaybookPath(relPath: string): boolean {
   return (
@@ -77,11 +80,14 @@ function DashboardApp() {
   const [loadErr, setLoadErr] = useState<string | null>(null);
 
   const [requestedMemoryPath, setRequestedMemoryPath] = useState<string | null>(null);
+  const [requestedSourcePath, setRequestedSourcePath] = useState<string | null>(null);
   const [requestedPlaybookPath, setRequestedPlaybookPath] = useState<string | null>(null);
   const [createNoteSignal, setCreateNoteSignal] = useState(0);
+  const [createSourceSignal, setCreateSourceSignal] = useState(0);
   const [createSkillSignal, setCreateSkillSignal] = useState(0);
   const [playbooksDirty, setPlaybooksDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
+  const [sourcesDirty, setSourcesDirty] = useState(false);
   const [pendingNav, setPendingNav] = useState<{ tab: NavTab; path?: string } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -105,6 +111,7 @@ function DashboardApp() {
       void import("./components/RegistryView");
       void import("./components/SkillsRulesView");
       void import("./components/KnowledgeGraphView");
+      void import("./components/SourcesView");
       void import("./components/DevicesView");
       void import("./components/SyncGitView");
       void import("./components/CommandPalette");
@@ -157,10 +164,13 @@ function DashboardApp() {
   const commitNavigation = useCallback((targetTab: NavTab, path?: string) => {
     setPlaybooksDirty(false);
     setMemoryDirty(false);
+    setSourcesDirty(false);
     setPendingNav(null);
     if (path) {
       if (targetTab === "playbooks") {
         setRequestedPlaybookPath(path);
+      } else if (targetTab === "sources") {
+        setRequestedSourcePath(path);
       } else if (targetTab === "memory") {
         setRequestedMemoryPath(path);
       }
@@ -169,7 +179,9 @@ function DashboardApp() {
   }, []);
 
   const hasUnsavedInCurrentTab =
-    (tab === "playbooks" && playbooksDirty) || (tab === "memory" && memoryDirty);
+    (tab === "playbooks" && playbooksDirty) ||
+    (tab === "memory" && memoryDirty) ||
+    (tab === "sources" && sourcesDirty);
 
   const handleSelectTab = useCallback(
     (nextTab: NavTab) => {
@@ -185,7 +197,11 @@ function DashboardApp() {
 
   const handleOpenVaultPath = useCallback(
     (relPath: string) => {
-      const dest: NavTab = isPlaybookPath(relPath) ? "playbooks" : "memory";
+      const dest: NavTab = isPlaybookPath(relPath)
+        ? "playbooks"
+        : relPath.startsWith("06_sources/")
+        ? "sources"
+        : "memory";
       if (hasUnsavedInCurrentTab && dest !== tab) {
         setPendingNav({ tab: dest, path: relPath });
         return;
@@ -206,6 +222,19 @@ function DashboardApp() {
     }
     commitNavigation("memory");
     setCreateNoteSignal((n) => n + 1);
+  }, [tab, hasUnsavedInCurrentTab, commitNavigation]);
+
+  const handleNewSource = useCallback(() => {
+    if (tab === "sources") {
+      setCreateSourceSignal((n) => n + 1);
+      return;
+    }
+    if (hasUnsavedInCurrentTab) {
+      setPendingNav({ tab: "sources" });
+      return;
+    }
+    commitNavigation("sources");
+    setCreateSourceSignal((n) => n + 1);
   }, [tab, hasUnsavedInCurrentTab, commitNavigation]);
 
   const handleNewSkill = useCallback(() => {
@@ -370,7 +399,7 @@ function DashboardApp() {
       if (key === "r") {
         e.preventDefault();
         void refresh();
-      } else if (key >= "1" && key <= "6") {
+      } else if (key >= "1" && key <= "7") {
         const idx = Number(key) - 1;
         const target = TAB_ORDER[idx];
         if (target) {
@@ -381,6 +410,9 @@ function DashboardApp() {
         if (tab === "memory") {
           e.preventDefault();
           setCreateNoteSignal((n) => n + 1);
+        } else if (tab === "sources") {
+          e.preventDefault();
+          setCreateSourceSignal((n) => n + 1);
         } else if (tab === "playbooks") {
           e.preventDefault();
           setCreateSkillSignal((n) => n + 1);
@@ -404,7 +436,11 @@ function DashboardApp() {
   }
 
   const isSplitPane =
-    tab === "agents" || tab === "playbooks" || tab === "memory" || tab === "devices";
+    tab === "agents" ||
+    tab === "playbooks" ||
+    tab === "memory" ||
+    tab === "sources" ||
+    tab === "devices";
 
   const viewFallback = (
     <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--ink-3)" }}>
@@ -425,6 +461,8 @@ function DashboardApp() {
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
         playbooksDirty={playbooksDirty}
+        memoryDirty={memoryDirty}
+        sourcesDirty={sourcesDirty}
       />
 
       <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden relative">
@@ -441,7 +479,7 @@ function DashboardApp() {
             style={{ backgroundColor: "var(--warn-soft)", borderColor: "var(--hairline)" }}
           >
             <span className="font-medium" style={{ color: "var(--warn)" }}>
-              You have unsaved edits in {tab === "memory" ? "Memory" : "Playbooks"}. Discard changes and leave?
+              You have unsaved edits in {tab === "memory" ? "Memory" : tab === "sources" ? "Sources" : "Playbooks"}. Discard changes and leave?
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -503,6 +541,19 @@ function DashboardApp() {
                   createNoteSignal={createNoteSignal}
                   paletteOpen={showPalette}
                   onDirtyChange={setMemoryDirty}
+                  onOpenVaultPath={handleOpenVaultPath}
+                  onRefresh={refresh}
+                  onNotify={notify}
+                />
+              )}
+              {tab === "sources" && (
+                <SourcesView
+                  snapshot={snapshot}
+                  requestedPath={requestedSourcePath}
+                  onConsumeRequestedPath={() => setRequestedSourcePath(null)}
+                  createSourceSignal={createSourceSignal}
+                  paletteOpen={showPalette}
+                  onDirtyChange={setSourcesDirty}
                   onOpenVaultPath={handleOpenVaultPath}
                   onRefresh={refresh}
                   onNotify={notify}
@@ -575,6 +626,7 @@ function DashboardApp() {
             onNavigate={handleSelectTab}
             onOpenVaultPath={handleOpenVaultPath}
             onNewMemoryNote={handleNewMemoryNote}
+            onNewSource={handleNewSource}
             onNewSkill={handleNewSkill}
             onToggleTheme={() => setDark((d) => !d)}
             onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}

@@ -1110,7 +1110,7 @@ pub fn ensure_mcp_index_ready(
     Ok(resolved)
 }
 
-/// Structured writer for `02_memory/{decisions,facts,lessons,sources}/` with atomic supersession support.
+/// Structured writer for `02_memory/{decisions,facts,lessons}/` and dedicated reference sources in `06_sources/`.
 pub fn write_structured_memory_note(
     vault_path: &Path,
     note_type: &str, // "decision" | "fact" | "lesson" | "source"
@@ -1121,11 +1121,11 @@ pub fn write_structured_memory_note(
     tags: &[String],
     supersedes_id: Option<&str>,
 ) -> Result<String> {
-    let (subdir, prefix) = match note_type {
-        "decision" => ("decisions", "ADR"),
-        "fact" => ("facts", "FACT"),
-        "source" => ("sources", "SRC"),
-        _ => ("lessons", "LESSON"),
+    let (rel_dir, prefix) = match note_type {
+        "decision" => ("02_memory/decisions", "ADR"),
+        "fact" => ("02_memory/facts", "FACT"),
+        "source" => ("06_sources", "SRC"),
+        _ => ("02_memory/lessons", "LESSON"),
     };
     let clean_slug: String = slug
         .trim()
@@ -1143,7 +1143,7 @@ pub fn write_structured_memory_note(
         anyhow::bail!("slug cannot be empty");
     }
 
-    let dir = vault_path.join("02_memory").join(subdir);
+    let dir = vault_path.join(rel_dir);
     fs::create_dir_all(&dir)?;
 
     let prefix_lower = format!("{}-", prefix.to_lowercase());
@@ -1152,7 +1152,7 @@ pub fn write_structured_memory_note(
         .unwrap_or(&clean_slug);
     let id = format!("{prefix}-{slug_without_dup}");
     let filename = format!("{clean_slug}.md");
-    let rel_path = format!("02_memory/{subdir}/{filename}");
+    let rel_path = format!("{rel_dir}/{filename}");
     let full_path = dir.join(&filename);
     let now = Local::now().to_rfc3339();
     let host = detect_hostname();
@@ -1162,8 +1162,9 @@ pub fn write_structured_memory_note(
         .map(|t| t.trim().trim_start_matches('#').trim().to_string())
         .filter(|t| !t.is_empty())
         .collect();
+    let default_tag = if note_type == "source" { "source" } else { "memory" };
     let tags_yaml = if clean_tags.is_empty() {
-        "  - \"memory\"".to_string()
+        format!("  - \"{default_tag}\"")
     } else {
         clean_tags
             .iter()
@@ -1179,48 +1180,50 @@ pub fn write_structured_memory_note(
     );
     fs::write(&full_path, content)?;
 
-    // If superseding an existing note, atomically mark it superseded (supports exact ID, prefix like ADR-001, or stem)
+    // If superseding an existing note, atomically mark it superseded across both 02_memory/ and 06_sources/
     if let Some(old_ref) = supersedes_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let old_ref_lower = old_ref.to_lowercase();
-        for entry in WalkDir::new(vault_path.join("02_memory"))
-            .into_iter()
-            .flatten()
-        {
-            if !entry.file_type().is_file() {
+        'outer: for root in [vault_path.join("02_memory"), vault_path.join("06_sources")] {
+            if !root.is_dir() {
                 continue;
             }
-            let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) != Some("md") || p == full_path {
-                continue;
-            }
-            if let Ok(raw) = fs::read_to_string(p) {
-                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                let note_id = raw
-                    .lines()
-                    .find_map(|l| l.strip_prefix("id:"))
-                    .map(|v| v.trim().trim_matches('"').trim_matches('\''))
-                    .unwrap_or("");
-                let matches_id = note_id.eq_ignore_ascii_case(old_ref)
-                    || note_id.to_lowercase().starts_with(&format!("{old_ref_lower}-"))
-                    || stem.eq_ignore_ascii_case(old_ref)
-                    || stem.to_lowercase().starts_with(&format!("{old_ref_lower}-"));
-                if matches_id {
-                    let updated = raw
-                        .replacen("status: \"active\"", "status: \"superseded\"", 1)
-                        .replacen("status: 'active'", "status: \"superseded\"", 1)
-                        .replacen("status: active", "status: \"superseded\"", 1)
-                        .replacen(
-                            "superseded_by: \"\"",
-                            &format!("superseded_by: \"{id}\""),
-                            1,
-                        )
-                        .replacen(
-                            "superseded_by: ''",
-                            &format!("superseded_by: \"{id}\""),
-                            1,
-                        );
-                    let _ = fs::write(p, updated);
-                    break;
+            for entry in WalkDir::new(root).into_iter().flatten() {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("md") || p == full_path {
+                    continue;
+                }
+                if let Ok(raw) = fs::read_to_string(p) {
+                    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                    let note_id = raw
+                        .lines()
+                        .find_map(|l| l.strip_prefix("id:"))
+                        .map(|v| v.trim().trim_matches('"').trim_matches('\''))
+                        .unwrap_or("");
+                    let matches_id = note_id.eq_ignore_ascii_case(old_ref)
+                        || note_id.to_lowercase().starts_with(&format!("{old_ref_lower}-"))
+                        || stem.eq_ignore_ascii_case(old_ref)
+                        || stem.to_lowercase().starts_with(&format!("{old_ref_lower}-"));
+                    if matches_id {
+                        let updated = raw
+                            .replacen("status: \"active\"", "status: \"superseded\"", 1)
+                            .replacen("status: 'active'", "status: \"superseded\"", 1)
+                            .replacen("status: active", "status: \"superseded\"", 1)
+                            .replacen(
+                                "superseded_by: \"\"",
+                                &format!("superseded_by: \"{id}\""),
+                                1,
+                            )
+                            .replacen(
+                                "superseded_by: ''",
+                                &format!("superseded_by: \"{id}\""),
+                                1,
+                            );
+                        let _ = fs::write(p, updated);
+                        break 'outer;
+                    }
                 }
             }
         }
@@ -1276,7 +1279,7 @@ pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
             "fact"
         } else if rel.starts_with("02_memory/lessons/") {
             "lesson"
-        } else if rel.starts_with("02_memory/sources/") {
+        } else if rel.starts_with("06_sources/") || rel.starts_with("02_memory/sources/") {
             "source"
         } else if rel.starts_with("03_skills/") {
             "skill"
@@ -1750,8 +1753,42 @@ fn clean_snippet_preview(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vault::bootstrap_fresh_vault;
+    use crate::vault::{bootstrap_fresh_vault, scan_memory_notes, scan_sources};
     use tempfile::tempdir;
+
+    #[test]
+    fn test_organized_sources_separate_from_memory() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+
+        let rel = write_structured_memory_note(
+            &vault,
+            "source",
+            "attention-is-all-you-need",
+            "Attention Is All You Need",
+            "## TL;DR\nIntroduces the Transformer architecture.",
+            "codex",
+            &["#paper".to_string(), "transformers".to_string()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(rel, "06_sources/attention-is-all-you-need.md");
+        assert!(vault.join(&rel).is_file());
+
+        let sources = scan_sources(&vault).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].id, "SRC-attention-is-all-you-need");
+        assert_eq!(sources[0].tags, vec!["paper", "transformers"]);
+
+        // Sources must NOT bleed into 02_memory/ scan
+        let memory = scan_memory_notes(&vault).unwrap();
+        assert!(memory.iter().all(|m| !m.rel_path.starts_with("06_sources/")));
+
+        let graph = build_knowledge_graph(&vault);
+        let node = graph.nodes.iter().find(|n| n.rel_path == rel).unwrap();
+        assert_eq!(node.category, "source");
+    }
 
     #[test]
     fn test_fresh_vault_bootstrap_memory_supersede_graph_and_fts5_search() {

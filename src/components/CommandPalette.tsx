@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Blocks,
+  BookMarked,
   BookOpen,
   FileText,
   GitBranch,
@@ -27,6 +28,7 @@ interface CommandPaletteProps {
   onNavigate: (tab: NavTab) => void;
   onOpenVaultPath: (relPath: string) => void;
   onNewMemoryNote: () => void;
+  onNewSource: () => void;
   onNewSkill: () => void;
   onToggleTheme: () => void;
   onAutoDiscoverSyncAll: () => void;
@@ -53,6 +55,7 @@ export function CommandPalette({
   onNavigate,
   onOpenVaultPath,
   onNewMemoryNote,
+  onNewSource,
   onNewSkill,
   onToggleTheme,
   onAutoDiscoverSyncAll,
@@ -107,6 +110,16 @@ export function CommandPalette({
         icon: <Plus className="w-3.5 h-3.5" />,
         run: () => {
           onNewMemoryNote();
+          onClose();
+        },
+      },
+      {
+        id: "new-source",
+        group: "command",
+        label: "New reference source",
+        icon: <BookMarked className="w-3.5 h-3.5" />,
+        run: () => {
+          onNewSource();
           onClose();
         },
       },
@@ -188,8 +201,9 @@ export function CommandPalette({
       { id: "go-agents", group: "command", label: "Go to Agents", shortcut: "⌘2", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
       { id: "go-playbooks", group: "command", label: "Go to Playbooks", shortcut: "⌘3", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
       { id: "go-memory", group: "command", label: "Go to Memory", shortcut: "⌘4", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
-      { id: "go-devices", group: "command", label: "Go to Devices", shortcut: "⌘5", icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
-      { id: "go-sync", group: "command", label: "Go to Sync", shortcut: "⌘6", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
+      { id: "go-sources", group: "command", label: "Go to Sources", shortcut: "⌘5", icon: <BookMarked className="w-3.5 h-3.5" />, run: () => { onNavigate("sources"); onClose(); } },
+      { id: "go-devices", group: "command", label: "Go to Devices", shortcut: "⌘6", icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
+      { id: "go-sync", group: "command", label: "Go to Sync", shortcut: "⌘7", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
     ];
 
     const qLower = query.trim().toLowerCase();
@@ -217,6 +231,7 @@ export function CommandPalette({
     query,
     hits,
     onNewMemoryNote,
+    onNewSource,
     onNewSkill,
     onToggleTheme,
     onAutoDiscoverSyncAll,

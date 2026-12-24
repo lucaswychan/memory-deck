@@ -38,7 +38,7 @@ export function KnowledgeGraphView({
   onNotify,
 }: KnowledgeGraphViewProps) {
   const [viewMode, setViewMode] = useState<"notes" | "graph">("notes");
-  const [filterType, setFilterType] = useState<"all" | "decision" | "fact" | "lesson" | "source">("all");
+  const [filterType, setFilterType] = useState<"all" | "decision" | "fact" | "lesson">("all");
   const [filterQuery, setFilterQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState<string>(
     requestedPath ?? snapshot.memory_notes[0]?.rel_path ?? snapshot.knowledge_graph.nodes[0]?.rel_path ?? ""
@@ -55,11 +55,11 @@ export function KnowledgeGraphView({
 
   // New note modal state
   const [showCreate, setShowCreate] = useState(false);
-  const [noteType, setNoteType] = useState<"decision" | "fact" | "lesson" | "source">("source");
+  const [noteType, setNoteType] = useState<"decision" | "fact" | "lesson">("decision");
   const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [tags, setTags] = useState("source");
+  const [tags, setTags] = useState("decision");
   const [tagsTouched, setTagsTouched] = useState(false);
   const [supersedesId, setSupersedesId] = useState("");
   const [creating, setCreating] = useState(false);
@@ -332,11 +332,13 @@ export function KnowledgeGraphView({
       if (resolved) {
         if (
           onOpenVaultPath &&
-          (resolved === "AGENTS.md" || resolved.startsWith("03_skills/"))
+          (resolved === "AGENTS.md" ||
+            resolved.startsWith("03_skills/") ||
+            resolved.startsWith("06_sources/"))
         ) {
           onOpenVaultPath(resolved);
         } else {
-          loadPath(resolved);
+          void loadPath(resolved);
         }
       } else {
         onNotify(`Linked note not found: ${target}`);
@@ -668,7 +670,7 @@ export function KnowledgeGraphView({
               </div>
 
               <div className="flex flex-wrap gap-0.5 text-[11px]">
-                {(["all", "decision", "fact", "lesson", "source"] as const).map((t) => (
+                {(["all", "decision", "fact", "lesson"] as const).map((t) => (
                   <button
                     key={t}
                     onClick={() => setFilterType(t)}
@@ -919,14 +921,13 @@ export function KnowledgeGraphView({
                   <select
                     value={noteType}
                     onChange={(e) => {
-                      const next = e.target.value as "decision" | "fact" | "lesson" | "source";
+                      const next = e.target.value as "decision" | "fact" | "lesson";
                       setNoteType(next);
                       if (!tagsTouched) setTags(next);
                     }}
                     className="w-full h-8 px-2 rounded-md border"
                     style={inputStyle}
                   >
-                    <option value="source">Source</option>
                     <option value="decision">Decision</option>
                     <option value="fact">Fact</option>
                     <option value="lesson">Lesson</option>

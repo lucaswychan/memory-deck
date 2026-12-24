@@ -457,13 +457,67 @@ pub fn scan_journals(vault_path: &Path) -> Result<(Vec<JournalEntry>, BTreeMap<S
     Ok((entries, last_by_agent))
 }
 
+fn parse_memory_note_file(
+    vault_path: &Path,
+    path: &Path,
+    default_type: &str,
+) -> MemoryNote {
+    let raw = fs::read_to_string(path).unwrap_or_default();
+    let (fm_opt, body) = parse_frontmatter(&raw);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("note")
+        .to_string();
+
+    let str_field = |key: &str, fallback: &str| -> String {
+        fm_opt
+            .as_ref()
+            .and_then(|fm| fm.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or(fallback)
+            .to_string()
+    };
+
+    let tags = fm_opt
+        .as_ref()
+        .and_then(|fm| fm.get("tags"))
+        .and_then(|v| v.as_sequence())
+        .map(|seq| {
+            seq.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let rel_path = path
+        .strip_prefix(vault_path)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .to_string();
+
+    MemoryNote {
+        id: str_field("id", &stem),
+        title: str_field("title", &first_heading_or_fallback(&body, &stem)),
+        note_type: str_field("type", default_type),
+        status: str_field("status", "active"),
+        superseded_by: str_field("superseded_by", ""),
+        updated_at: str_field("updated_at", ""),
+        updated_by: str_field("updated_by", "unknown"),
+        machine: str_field("machine", "unknown"),
+        tags,
+        rel_path,
+        snippet: make_snippet(&body, 220),
+    }
+}
+
 pub fn scan_memory_notes(vault_path: &Path) -> Result<Vec<MemoryNote>> {
     let root = vault_path.join("02_memory");
     if !root.is_dir() {
         return Ok(Vec::new());
     }
     let mut notes = Vec::new();
-    for category in ["decisions", "facts", "lessons", "sources"] {
+    for category in ["decisions", "facts", "lessons"] {
         let dir = root.join(category);
         if !dir.is_dir() {
             continue;
@@ -471,7 +525,6 @@ pub fn scan_memory_notes(vault_path: &Path) -> Result<Vec<MemoryNote>> {
         let default_type = match category {
             "decisions" => "decision",
             "facts" => "fact",
-            "sources" => "source",
             _ => "lesson",
         };
         for w in WalkDir::new(&dir).min_depth(1).into_iter().flatten() {
@@ -482,56 +535,35 @@ pub fn scan_memory_notes(vault_path: &Path) -> Result<Vec<MemoryNote>> {
             if path.extension().and_then(|e| e.to_str()) != Some("md") {
                 continue;
             }
-            let raw = fs::read_to_string(path).unwrap_or_default();
-            let (fm_opt, body) = parse_frontmatter(&raw);
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("note")
-                .to_string();
-
-            let str_field = |key: &str, fallback: &str| -> String {
-                fm_opt
-                    .as_ref()
-                    .and_then(|fm| fm.get(key))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(fallback)
-                    .to_string()
-            };
-
-            let tags = fm_opt
-                .as_ref()
-                .and_then(|fm| fm.get("tags"))
-                .and_then(|v| v.as_sequence())
-                .map(|seq| {
-                    seq.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let rel_path = path
-                .strip_prefix(vault_path)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .to_string();
-
-            notes.push(MemoryNote {
-                id: str_field("id", &stem),
-                title: str_field("title", &first_heading_or_fallback(&body, &stem)),
-                note_type: str_field("type", default_type),
-                status: str_field("status", "active"),
-                superseded_by: str_field("superseded_by", ""),
-                updated_at: str_field("updated_at", ""),
-                updated_by: str_field("updated_by", "unknown"),
-                machine: str_field("machine", "unknown"),
-                tags,
-                rel_path,
-                snippet: make_snippet(&body, 220),
-            });
+            notes.push(parse_memory_note_file(vault_path, path, default_type));
         }
     }
 
+    notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+    Ok(notes)
+}
+
+/// Scan the dedicated external research & reference library in `06_sources/` (strictly separate from `02_memory/`).
+pub fn scan_sources(vault_path: &Path) -> Result<Vec<MemoryNote>> {
+    let dir = vault_path.join("06_sources");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut notes = Vec::new();
+    for w in WalkDir::new(&dir).min_depth(1).into_iter().flatten() {
+        if !w.file_type().is_file() {
+            continue;
+        }
+        let path = w.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let fname = w.file_name().to_string_lossy();
+        if fname.eq_ignore_ascii_case("README.md") || fname.contains(".sync-conflict-") {
+            continue;
+        }
+        notes.push(parse_memory_note_file(vault_path, path, "source"));
+    }
     notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
     Ok(notes)
 }
@@ -768,12 +800,12 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
         "02_memory/decisions",
         "02_memory/facts",
         "02_memory/lessons",
-        "02_memory/sources",
         "02_memory/templates",
         "03_skills/vault-hygiene",
         "03_skills/source-to-memory",
         "04_progress/claims",
         &format!("05_journals/{hostname}/memorydeck"),
+        "06_sources",
         "registry",
         "scripts",
         ".obsidian",
@@ -858,7 +890,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
 
     write_if_missing(
         "03_skills/source-to-memory/SKILL.md",
-        "---\nname: source-to-memory\ndescription: \"Organize any raw source (academic paper, PDF, blog post, essay, technical doc, journal entry, transcript, book notes, or pasted text) into a clean, graph-linked Obsidian Markdown note inside MemoryDeck (~/agent_vault) with structured takeaways, [[wikilinks]], and zero fabrication.\"\n---\n\n# Source to Memory (`source-to-memory`)\n\n1. **Zero fabrication:** Never invent citations, metrics, dates, or claims not in the source. Mark missing fields as `Not stated in source`.\n2. **Search first:** Call `vault_find(q=\"<topic>\", k=6)` to locate existing related notes for `[[wikilinks]]` and avoid duplicates.\n3. **Route & save:** Use `vault_write(kind=\"source\"|\"fact\"|\"lesson\"|\"decision\"|\"journal\", slug, title, body, tags, supersedes?)` (`source` saves to `02_memory/sources/`) with clear sections (`TL;DR`, `Core Ideas & Evidence`, `Actionable Takeaways`, `Open Questions & Gaps`, `Related Notes`).\n4. **Archive inbox sources:** If read from `~/agent_vault/00_inbox/`, move the original file to `00_inbox/processed/`.\n",
+        "---\nname: source-to-memory\ndescription: \"Organize any raw source (academic paper, PDF, blog post, essay, technical doc, journal entry, transcript, book notes, or pasted text) into a clean, graph-linked Obsidian Markdown reference note in ~/agent_vault/06_sources/ separated from agent memory, with structured takeaways, [[wikilinks]], and zero fabrication.\"\n---\n\n# Source to Memory (`source-to-memory`)\n\n1. **Zero fabrication:** Never invent citations, metrics, dates, or claims not in the source. Mark missing fields as `Not stated in source`.\n2. **Search first:** Call `vault_find(q=\"<topic>\", k=6)` to locate existing related notes for `[[wikilinks]]` and avoid duplicates.\n3. **Route & save:** Save organized external sources via `vault_write(kind=\"source\", slug, title, body, tags, supersedes?)` directly into the dedicated `06_sources/` reference library (separated from distilled memory in `02_memory/{decisions,facts,lessons}/`), with clear sections (`TL;DR`, `Core Ideas & Evidence`, `Actionable Takeaways`, `Open Questions & Gaps`, `Related Notes`).\n4. **Archive inbox sources:** If read from `~/agent_vault/00_inbox/`, move the original file to `00_inbox/processed/`.\n",
     )?;
 
     write_if_missing(

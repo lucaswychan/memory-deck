@@ -15,7 +15,7 @@ use memorydeck_lib::{
     oauth::{base64_decode, parse_form_urlencoded, OAuthStore},
     vault::{
         compute_budget_metrics, create_claim, read_vault_section_or_lines, release_claim,
-        scan_claims, scan_memory_notes, write_vault_file,
+        scan_claims, scan_memory_notes, scan_sources, write_vault_file,
     },
 };
 use serde_json::{json, Value};
@@ -125,7 +125,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "vault_write",
-            "description": "Save a structured memory note (decision|fact|lesson|source) or scoped journal.",
+            "description": "Save a memory note (decision|fact|lesson -> 02_memory/), reference source (source -> 06_sources/), or scoped journal.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -260,35 +260,36 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         "list" => {
                             let st_f = args.get("status").and_then(|v| v.as_str());
                             let folder_f = args.get("folder").and_then(|v| v.as_str());
-                            scan_memory_notes(vault_path)
-                                .map(|notes| {
-                                    let lines: Vec<String> = notes
-                                        .into_iter()
-                                        .filter(|n| st_f.map(|s| n.status == s).unwrap_or(true))
-                                        .filter(|n| {
-                                            folder_f
-                                                .map(|f| n.rel_path.starts_with(f))
-                                                .unwrap_or(true)
-                                        })
-                                        .map(|n| {
-                                            let sup = if n.superseded_by.is_empty() {
-                                                String::new()
-                                            } else {
-                                                format!(" -> {}", n.superseded_by)
-                                            };
-                                            format!(
-                                                "{} [{}|{}] {}{}",
-                                                n.rel_path, n.note_type, n.status, n.title, sup
-                                            )
-                                        })
-                                        .collect();
-                                    if lines.is_empty() {
-                                        "0 notes".to_string()
-                                    } else {
-                                        lines.join("\n")
-                                    }
+                            let mut combined = scan_memory_notes(vault_path).unwrap_or_default();
+                            combined.extend(scan_sources(vault_path).unwrap_or_default());
+                            combined.sort_by(|a, b| {
+                                b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id))
+                            });
+                            let lines: Vec<String> = combined
+                                .into_iter()
+                                .filter(|n| st_f.map(|s| n.status == s).unwrap_or(true))
+                                .filter(|n| {
+                                    folder_f
+                                        .map(|f| n.rel_path.starts_with(f))
+                                        .unwrap_or(true)
                                 })
-                                .map_err(|e| e.to_string())
+                                .map(|n| {
+                                    let sup = if n.superseded_by.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" -> {}", n.superseded_by)
+                                    };
+                                    format!(
+                                        "{} [{}|{}] {}{}",
+                                        n.rel_path, n.note_type, n.status, n.title, sup
+                                    )
+                                })
+                                .collect();
+                            if lines.is_empty() {
+                                Ok("0 notes".to_string())
+                            } else {
+                                Ok(lines.join("\n"))
+                            }
                         }
                         "backlinks" => {
                             let rel = args

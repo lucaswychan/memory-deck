@@ -1,6 +1,7 @@
 import React from "react";
 import {
   Blocks,
+  BookMarked,
   BookOpen,
   GitBranch,
   Home,
@@ -12,7 +13,7 @@ import {
 } from "lucide-react";
 import type { DashboardSnapshot } from "../types";
 
-export type NavTab = "home" | "agents" | "playbooks" | "memory" | "devices" | "sync";
+export type NavTab = "home" | "agents" | "playbooks" | "memory" | "sources" | "devices" | "sync";
 
 interface SidebarProps {
   active: NavTab;
@@ -22,6 +23,8 @@ interface SidebarProps {
   dark: boolean;
   onToggleTheme: () => void;
   playbooksDirty?: boolean;
+  memoryDirty?: boolean;
+  sourcesDirty?: boolean;
 }
 
 function formatShortPath(p?: string): string {
@@ -37,6 +40,8 @@ export function Sidebar({
   dark,
   onToggleTheme,
   playbooksDirty = false,
+  memoryDirty = false,
+  sourcesDirty = false,
 }: SidebarProps) {
   const newDetected = snapshot?.unconnected_detected.length ?? 0;
   const enabledCount = snapshot?.agents.filter((a) => a.enabled).length ?? 0;
@@ -79,19 +84,28 @@ export function Sidebar({
       label: "Memory",
       shortcut: "⌘4",
       icon: <Network className="w-[15px] h-[15px]" strokeWidth={1.75} />,
-      badge: snapshot ? String(snapshot.knowledge_graph.nodes.length) : undefined,
+      badge: snapshot ? String(snapshot.memory_notes.length) : undefined,
+      dot: memoryDirty,
+    },
+    {
+      id: "sources",
+      label: "Sources",
+      shortcut: "⌘5",
+      icon: <BookMarked className="w-[15px] h-[15px]" strokeWidth={1.75} />,
+      badge: snapshot ? String(snapshot.sources.length) : undefined,
+      dot: sourcesDirty,
     },
     {
       id: "devices",
       label: "Devices",
-      shortcut: "⌘5",
+      shortcut: "⌘6",
       icon: <Laptop className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.devices_count) : undefined,
     },
     {
       id: "sync",
       label: "Sync",
-      shortcut: "⌘6",
+      shortcut: "⌘7",
       icon: <GitBranch className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: conflicts > 0 ? `${conflicts}!` : dirtyGit > 0 ? String(dirtyGit) : undefined,
       alert: conflicts > 0,

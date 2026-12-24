@@ -145,7 +145,7 @@ export function OverviewView({
   const estLowUsd = ((b.tokens_saved_per_100_turns / 1_000_000) * 3).toFixed(2);
   const estHighUsd = ((b.tokens_saved_per_100_turns / 1_000_000) * 15).toFixed(2);
 
-  // Recent notes + journals combined and sorted chronologically descending
+  // Recent memory notes, organized sources, and journals sorted chronologically descending
   const recentItems = useMemo(() => {
     const combined = [
       ...snapshot.memory_notes.map((n) => ({
@@ -154,6 +154,13 @@ export function OverviewView({
         meta: `${n.note_type}${n.status === "superseded" ? " (superseded)" : ""}`,
         sortKey: n.updated_at || "",
         date: n.updated_at ? n.updated_at.slice(0, 10) : "",
+      })),
+      ...snapshot.sources.map((s) => ({
+        rel_path: s.rel_path,
+        title: s.title,
+        meta: "Source",
+        sortKey: s.updated_at || "",
+        date: s.updated_at ? s.updated_at.slice(0, 10) : "",
       })),
       ...snapshot.journals.map((j) => ({
         rel_path: j.rel_path,
@@ -165,7 +172,7 @@ export function OverviewView({
     ];
     combined.sort((x, y) => y.sortKey.localeCompare(x.sortKey));
     return combined.slice(0, 6);
-  }, [snapshot.memory_notes, snapshot.journals]);
+  }, [snapshot.memory_notes, snapshot.sources, snapshot.journals]);
 
   const parsedNote = useMemo(() => splitFrontmatter(readingContent), [readingContent]);
 

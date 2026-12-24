@@ -32,7 +32,7 @@ use crate::sync_git::{
 use crate::vault::{
     bootstrap_fresh_vault, compute_budget_metrics, create_claim, create_vault_skill,
     read_vault_file, release_claim, scan_claims, scan_journals, scan_memory_notes, scan_skills,
-    write_vault_file, BudgetMetrics, JournalEntry, MemoryNote, SkillEntry, TaskClaim,
+    scan_sources, write_vault_file, BudgetMetrics, JournalEntry, MemoryNote, SkillEntry, TaskClaim,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +49,7 @@ pub struct DashboardSnapshot {
     pub skills: Vec<SkillEntry>,
     pub journals: Vec<JournalEntry>,
     pub memory_notes: Vec<MemoryNote>,
+    pub sources: Vec<MemoryNote>,
     pub claims: Vec<TaskClaim>,
     pub backups: Vec<BackupSummary>,
     pub conflicts: Vec<SyncConflict>,
@@ -120,6 +121,11 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
         } else {
             vec![]
         };
+        let sources = if vault_initialized {
+            scan_sources(&vault).unwrap_or_default()
+        } else {
+            vec![]
+        };
         let claims = if vault_initialized {
             scan_claims(&vault).unwrap_or_default()
         } else {
@@ -159,6 +165,7 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             skills,
             journals,
             memory_notes,
+            sources,
             claims,
             backups,
             conflicts,
