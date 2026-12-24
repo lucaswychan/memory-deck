@@ -699,6 +699,7 @@ fn run_streamable_http(opts: CliOpts) {
             let origin = format!("{scheme}://{effective_host}");
 
             let write_resp = |status: &str, content_type: &str, extra_headers: &str, body: &str| {
+                eprintln!("[HTTP] {method} {norm_path} -> {status}");
                 let mut w = &stream;
                 let resp = format!(
                     "HTTP/1.1 {status}\r\n\
@@ -715,7 +716,7 @@ fn run_streamable_http(opts: CliOpts) {
                 let _ = w.flush();
             };
 
-            if method == "OPTIONS" {
+            if method == "OPTIONS" || (method == "GET" && norm_path == "/favicon.ico") {
                 write_resp("204 No Content", "text/plain", "", "");
                 return;
             }
@@ -811,6 +812,7 @@ fn run_streamable_http(opts: CliOpts) {
                             write_resp("302 Found", "text/plain", &extra, "Redirecting...");
                         }
                         Err(err_msg) => {
+                            eprintln!("[OAUTH] /oauth/authorize rejected: {err_msg}");
                             let html = OAuthStore::render_authorize_html(&params, Some(err_msg));
                             write_resp("401 Unauthorized", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", &html);
                         }
@@ -855,9 +857,11 @@ fn run_streamable_http(opts: CliOpts) {
                     .or_else(|| auth_header.strip_prefix("basic "))
                     .and_then(base64_decode)
                     .and_then(|decoded| {
-                        decoded
-                            .split_once(':')
-                            .map(|(u, p)| (u.to_string(), p.to_string()))
+                        decoded.split_once(':').map(|(u, p)| {
+                            let du = urlencoding::decode(u).map(|c| c.into_owned()).unwrap_or_else(|_| u.to_string());
+                            let dp = urlencoding::decode(p).map(|c| c.into_owned()).unwrap_or_else(|_| p.to_string());
+                            (du, dp)
+                        })
                     });
 
                 match oauth_ref.exchange_token(&params, basic_auth) {
@@ -870,6 +874,7 @@ fn run_streamable_http(opts: CliOpts) {
                         );
                     }
                     Err((err, desc)) => {
+                        eprintln!("[OAUTH] /oauth/token error: {err} ({desc})");
                         let body = json!({ "error": err, "error_description": desc }).to_string();
                         write_resp(
                             "400 Bad Request",
