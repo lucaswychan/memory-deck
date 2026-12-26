@@ -303,7 +303,7 @@ export function TrayPopover() {
       {snapshot && !snapshot.vault_initialized ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3">
           <p className="text-xs leading-relaxed" style={{ color: "var(--ink-2)" }}>
-            Initialize your local Markdown vault and wire detected AI agents in one click.
+            Set up your local Markdown memory folder and connect your AI agents in one click.
           </p>
           <button
             onClick={() => api.openMainDashboard()}
@@ -429,7 +429,7 @@ export function TrayPopover() {
                   disabled={savingCap || !capTitle.trim() || !capBody.trim()}
                   className="h-7 px-3 rounded-md btn-primary text-xs font-medium cursor-pointer disabled:opacity-45"
                 >
-                  {savingCap ? "Saving…" : "Save to vault"}
+                  {savingCap ? "Saving…" : "Save note"}
                 </button>
               </div>
             </form>
@@ -552,9 +552,13 @@ export function TrayPopover() {
         </button>
 
         <div className="flex items-center gap-2">
-          <span className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
+          <span
+            className="text-[11px] tabular"
+            style={{ color: "var(--ink-3)" }}
+            title="Estimated tokens added per AI turn for your shared rules and tools"
+          >
             {snapshot?.vault_initialized
-              ? `${snapshot.notes_count} notes · ${snapshot.total_per_turn_tokens_est} tok`
+              ? `${snapshot.notes_count} notes · ${snapshot.total_per_turn_tokens_est} tok/turn`
               : ""}
           </span>
           <button

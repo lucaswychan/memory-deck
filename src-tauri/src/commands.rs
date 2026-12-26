@@ -7,6 +7,10 @@ use crate::adapter::{
     sync_agents, AgentHealthCard, SyncReport,
 };
 use crate::backup::{list_backups, restore_backup, BackupSummary};
+use crate::chat_apps::{
+    build_chat_app_cards, import_chat_memories, mark_chat_app_synced, save_chat_app_tone_override,
+    ChatAppCard, ImportChatMemoriesReport,
+};
 use crate::config::{expand_path, load_config, save_config, AppConfig, MachineRole};
 use crate::devices::{
     count_linked_devices_fast, enable_peer_sync, get_devices_overview, pair_syncthing_device,
@@ -60,6 +64,7 @@ pub struct DashboardSnapshot {
     pub devices_count: usize,
     pub vault_health: VaultHealthReport,
     pub mcp_telemetry: McpTelemetrySummary,
+    pub chat_apps: Vec<ChatAppCard>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,6 +245,8 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             total_issues,
         };
 
+        let chat_apps = build_chat_app_cards(&vault, &cfg, &agents);
+
         Ok(DashboardSnapshot {
             vault_initialized,
             config: cfg,
@@ -261,6 +268,7 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             devices_count,
             vault_health,
             mcp_telemetry,
+            chat_apps,
         })
     })
     .await
@@ -316,15 +324,79 @@ pub async fn get_tray_snapshot_cmd() -> Result<TraySnapshot, String> {
 }
 
 #[tauri::command]
-pub async fn bootstrap_fresh_vault_cmd() -> Result<SyncReport, String> {
-    run_blocking(|| {
+pub async fn bootstrap_fresh_vault_cmd(
+    selected_agent_ids: Option<Vec<String>>,
+) -> Result<SyncReport, String> {
+    run_blocking(move || {
         let cfg = load_config();
         let vault = PathBuf::from(&cfg.vault_path);
-        let repo = PathBuf::from(&cfg.repo_path);
+        let repo_opt = if cfg.repo_path.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(&cfg.repo_path))
+        };
         bootstrap_fresh_vault(&vault, &cfg.hostname).map_err(err_str)?;
-        let report = auto_discover_and_sync_all(&vault, Some(&repo)).map_err(err_str)?;
-        let _ = run_git_snapshot(&cfg, "memorydeck", Some("initial MemoryDeck vault setup"));
+        let report = match selected_agent_ids {
+            Some(ids) => {
+                let mut manifest = load_manifest(&vault).map_err(err_str)?;
+                let chosen: std::collections::HashSet<&str> =
+                    ids.iter().map(|s| s.as_str()).collect();
+                for a in &mut manifest.agents {
+                    a.enabled = chosen.contains(a.id.as_str());
+                }
+                save_manifest(&vault, &manifest).map_err(err_str)?;
+                sync_agents(&vault, repo_opt.as_deref(), &manifest, None).map_err(err_str)?
+            }
+            None => auto_discover_and_sync_all(&vault, repo_opt.as_deref()).map_err(err_str)?,
+        };
+        let _ = run_git_snapshot(&cfg, "memorydeck", Some("initial MemoryDeck setup"));
         Ok(report)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_chat_app_tone_cmd(app_id: String, tone_override: String) -> Result<(), String> {
+    run_blocking(move || {
+        let mut cfg = load_config();
+        save_chat_app_tone_override(&mut cfg, &app_id, &tone_override).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mark_chat_app_synced_cmd(
+    app_id: String,
+    compiled_hash: String,
+) -> Result<(), String> {
+    run_blocking(move || {
+        let mut cfg = load_config();
+        mark_chat_app_synced(&mut cfg, &app_id, &compiled_hash).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_chat_memories_cmd(
+    app_id: String,
+    raw_text: String,
+) -> Result<ImportChatMemoriesReport, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let rep = import_chat_memories(&vault, &app_id, &raw_text).map_err(err_str)?;
+        if rep.imported_count > 0 {
+            if let Ok(manifest) = load_manifest(&vault) {
+                let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+                let _ = index_vault_hybrid_if_changed(
+                    &vault,
+                    &index_dir,
+                    Some(&manifest.mcp_server.ollama_url),
+                    Some(&manifest.mcp_server.embedding_model),
+                );
+            }
+        }
+        Ok(rep)
     })
     .await
 }

@@ -6,7 +6,7 @@ import { AgentIcon } from "./AgentIcon";
 
 interface OnboardingViewProps {
   snapshot: DashboardSnapshot;
-  onBootstrap: () => Promise<void>;
+  onBootstrap: (selectedAgentIds?: string[]) => Promise<void>;
   onRefresh: () => Promise<void>;
 }
 
@@ -23,9 +23,21 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const detected = snapshot.agents.filter((a) => a.detected);
-  const vaultDisplay = snapshot.config.vault_path.replace(/^\/Users\/[^/]+/, "~");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(
+    () => new Set(detected.map((a) => a.id))
+  );
 
-  // While waiting for the Primary Mac's vault to arrive over Syncthing, watch for manifest arrival
+  // Sync default selection once when detected list loads
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size > 0) return prev;
+      return new Set(detected.map((a) => a.id));
+    });
+  }, [detected.length]);
+
+  const folderDisplay = snapshot.config.vault_path.replace(/^\/Users\/[^/]+/, "~");
+
+  // While waiting for the Primary Mac's shared memory to arrive over Direct Mac Sync
   useEffect(() => {
     if (!waitingForSync) return;
     let active = true;
@@ -41,7 +53,7 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
           await onRefresh();
         }
       } catch {
-        // Keep waiting until Syncthing finishes pulling registry/agents.manifest.yaml
+        // Keep waiting until sync finishes pulling registry/agents.manifest.yaml
       }
     };
 
@@ -59,11 +71,20 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
     };
   }, [waitingForSync, onRefresh]);
 
+  const toggleAgentSelection = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const handleGo = async () => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      await onBootstrap();
+      await onBootstrap([...selectedIds]);
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -126,29 +147,50 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
                 Welcome to MemoryDeck
               </h1>
               <p className="text-[14px] leading-relaxed" style={{ color: "var(--ink-2)" }}>
-                One local memory bank and knowledge base for all your AI agents. Decisions, skills, and organized research sources live as plain Markdown in{" "}
-                <span className="font-mono text-xs">{vaultDisplay}</span>.
+                One local memory bank and knowledge base for all your AI agents and chat apps. Notes, rules, skills, and research sources stay as plain Markdown in{" "}
+                <span className="font-mono text-xs">{folderDisplay}</span>.
               </p>
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-medium" style={{ color: "var(--ink-3)" }}>
-                Ready to connect on {snapshot.config.hostname}
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium" style={{ color: "var(--ink-3)" }}>
+                  Choose AI tools to connect on {snapshot.config.hostname}
+                </span>
+                {detected.length > 0 && (
+                  <span className="tabular text-[11px]" style={{ color: "var(--ink-3)" }}>
+                    {selectedIds.size} of {detected.length} selected
+                  </span>
+                )}
               </div>
               <div className="divide-y border-y" style={{ borderColor: "var(--hairline)" }}>
                 {detected.length > 0 ? (
-                  detected.map((a) => (
-                    <div key={a.id} className="h-10 flex items-center justify-between text-[13px]">
-                      <span className="flex items-center gap-2.5 font-medium">
-                        <AgentIcon icon={a.icon} className="w-4 h-4" />
-                        <span>{a.display_name}</span>
-                      </span>
-                      <span className="text-xs" style={{ color: "var(--ok)" }}>Found</span>
-                    </div>
-                  ))
+                  detected.map((a) => {
+                    const checked = selectedIds.has(a.id);
+                    return (
+                      <label
+                        key={a.id}
+                        className="h-10 flex items-center justify-between text-[13px] cursor-pointer row-interactive px-2 -mx-2 rounded-md"
+                      >
+                        <span className="flex items-center gap-2.5 font-medium">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleAgentSelection(a.id)}
+                            style={{ accentColor: "var(--accent)" }}
+                          />
+                          <AgentIcon icon={a.icon} className="w-4 h-4" />
+                          <span>{a.display_name}</span>
+                        </span>
+                        <span className="text-xs" style={{ color: checked ? "var(--ok)" : "var(--ink-3)" }}>
+                          {checked ? "Connect" : "Skip"}
+                        </span>
+                      </label>
+                    );
+                  })
                 ) : (
                   <div className="py-3 text-xs" style={{ color: "var(--ink-3)" }}>
-                    Your vault will be ready immediately; agents are detected as you install them.
+                    Your shared memory folder will be ready immediately; AI tools are detected automatically as you install them.
                   </div>
                 )}
               </div>
@@ -170,7 +212,13 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
                 className="w-full h-10 rounded-lg text-[13.5px] font-medium btn-primary inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {busy && <RefreshCw className="w-4 h-4 animate-spin" />}
-                <span>{busy ? "Setting up…" : "Set up MemoryDeck"}</span>
+                <span>
+                  {busy
+                    ? "Setting up…"
+                    : selectedIds.size > 0
+                    ? `Set up MemoryDeck (${selectedIds.size} selected)`
+                    : "Create memory folder"}
+                </span>
               </button>
               <button
                 type="button"
@@ -182,7 +230,7 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
                 <span>Link to an existing Mac instead</span>
               </button>
               <p className="text-[11.5px] text-center pt-1" style={{ color: "var(--ink-3)" }}>
-                Existing agent configs are automatically backed up to ~/.memorydeck/backups before any change.
+                Existing configs are always backed up to ~/.memorydeck/backups before any change. Chat apps (Claude Desktop, Gemini, ChatGPT) can be configured right after setup.
               </p>
             </div>
           </div>
@@ -206,7 +254,7 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
                 Link to an existing Mac
               </h1>
               <p className="text-xs leading-relaxed" style={{ color: "var(--ink-2)" }}>
-                This Mac will join as a <strong>Companion Mac</strong> and pull your vault cleanly over Peer Sync with zero file conflicts.
+                This Mac will join as a <strong>Companion Mac</strong> and pull your shared memory cleanly over Direct Mac Sync with zero file conflicts.
               </p>
             </div>
 
@@ -216,7 +264,7 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
                 style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
               >
                 <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-                <span>Preparing Peer Sync on this Mac (installing or starting Syncthing)…</span>
+                <span>Preparing Direct Mac Sync on this Mac…</span>
               </div>
             ) : (
               <>
@@ -280,7 +328,7 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
                     className="w-full h-9 rounded-lg btn-primary font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     {pairing && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                    <span>{pairing ? "Pairing…" : "Pair & Wait for Vault Sync"}</span>
+                    <span>{pairing ? "Pairing…" : "Pair & Wait for Notes Sync"}</span>
                   </button>
                 </form>
 
@@ -291,7 +339,7 @@ export function OnboardingView({ snapshot, onBootstrap, onRefresh }: OnboardingV
                   >
                     <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
                     <span>
-                      Waiting for your Primary Mac to sync ~/agent_vault… Local agents will connect automatically once files arrive.
+                      Waiting for your Primary Mac to sync {folderDisplay}… Local tools will connect automatically once notes arrive.
                     </span>
                   </div>
                 )}

@@ -1,8 +1,19 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChatAppProfileConfig {
+    #[serde(default)]
+    pub tone_override: String,
+    #[serde(default)]
+    pub last_synced_hash: String,
+    #[serde(default)]
+    pub last_synced_at: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -31,6 +42,8 @@ pub struct AppConfig {
     pub syncthing_url: String,
     #[serde(default)]
     pub pinned_paths: Vec<String>,
+    #[serde(default)]
+    pub chat_app_profiles: BTreeMap<String, ChatAppProfileConfig>,
 }
 
 fn default_snapshot_interval() -> u32 {
@@ -49,9 +62,16 @@ impl Default for AppConfig {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let vault_path = home.join("agent_vault").to_string_lossy().to_string();
 
+        let candidate_repo = home.join("code/memorydeck");
+        let repo_path = if candidate_repo.join("src-tauri/Cargo.toml").is_file() {
+            candidate_repo.to_string_lossy().to_string()
+        } else {
+            String::new()
+        };
+
         Self {
             vault_path,
-            repo_path: home.join("code/memorydeck").to_string_lossy().to_string(),
+            repo_path,
             machine_role: if cfg!(any(target_os = "ios", target_os = "android")) {
                 MachineRole::SecondaryNode
             } else {
@@ -62,6 +82,7 @@ impl Default for AppConfig {
             auto_snapshot_interval_minutes: 30,
             syncthing_url: default_syncthing_url(),
             pinned_paths: Vec::new(),
+            chat_app_profiles: BTreeMap::new(),
         }
     }
 }
@@ -145,13 +166,11 @@ pub fn expand_path(raw: &str, vault_path: Option<&Path>) -> PathBuf {
     PathBuf::from(s)
 }
 
-pub fn load_config() -> AppConfig {
+pub fn load_config_readonly() -> AppConfig {
     let path = config_file_path();
     if let Ok(content) = fs::read_to_string(&path) {
         #[allow(unused_mut)]
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
-            // On iOS/Android, the sandbox container <UUID> rotates across app updates.
-            // Always re-resolve vault_path against the active container at runtime.
             #[cfg(any(target_os = "ios", target_os = "android"))]
             {
                 cfg.vault_path = home_dir()
@@ -162,6 +181,14 @@ pub fn load_config() -> AppConfig {
             }
             return cfg;
         }
+    }
+    AppConfig::default()
+}
+
+pub fn load_config() -> AppConfig {
+    let path = config_file_path();
+    if path.is_file() {
+        return load_config_readonly();
     }
     let cfg = AppConfig::default();
     let _ = save_config(&cfg);

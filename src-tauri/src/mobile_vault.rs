@@ -207,7 +207,7 @@ pub struct MobileNotePayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MobileSaveRequest {
     pub mode: String, // "create" | "put"
-    #[serde(default)]
+    #[serde(default, alias = "note_type")]
     pub kind: String, // "fact" | "decision" | "lesson" | "source"
     #[serde(default)]
     pub title: String,
@@ -572,7 +572,7 @@ pub fn build_mobile_snapshot(
     let conflict_count = notes.iter().filter(|n| n.is_conflict).count();
     let dirty_count = dirty_paths.len();
 
-    let engine = match (ollama_url, embed_model) {
+    let mut engine = match (ollama_url, embed_model) {
         (Some(u), Some(m)) => detect_ollama_status(index_dir, u, m),
         _ => OllamaEmbeddingStatus {
             ollama_running: false,
@@ -584,6 +584,8 @@ pub fn build_mobile_snapshot(
             indexed_vectors: 0,
         },
     };
+    // Privacy: never expose full host Ollama model inventory to remote mobile clients
+    engine.installed_models.clear();
     let budgets = manifest_opt
         .as_ref()
         .map(|m| compute_budget_metrics(vault, m));

@@ -230,7 +230,7 @@ class NativeIosTransport implements MobileTransport {
   }
 
   async login(): Promise<{ hostname: string }> {
-    return { hostname: "Local iPhone Vault" };
+    return { hostname: "Local iPhone Memory" };
   }
 
   async logout(): Promise<void> {

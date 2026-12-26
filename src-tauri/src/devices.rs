@@ -670,7 +670,7 @@ fn read_tail_string(path: &Path, max_bytes: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).to_string())
 }
 
-fn probe_remote_tunnel() -> RemoteTunnelInfo {
+pub fn probe_remote_tunnel() -> RemoteTunnelInfo {
     let mut http_mcp_running = false;
     let mut oauth_enabled = false;
     if let Ok(resp) = local_http::get_json(
@@ -1136,7 +1136,7 @@ fn sync_vault_git_remote(vault: &Path) -> Result<String> {
         .trim()
         .to_string();
     if branch.is_empty() {
-        anyhow::bail!("Vault is in a detached HEAD state or has no commits yet. Commit on a named branch first.");
+        anyhow::bail!("Memory folder is in a detached HEAD state or has no commits yet. Commit on a named branch first.");
     }
 
     let make_git_cmd = |args: &[&str]| {
@@ -1209,7 +1209,7 @@ fn ensure_syncthing_vault_folder(
     }
     let body = json!({
         "id": VAULT_SYNCTHING_FOLDER_ID,
-        "label": "MemoryDeck Vault",
+        "label": "MemoryDeck Notes",
         "path": vault_path.to_string_lossy().to_string(),
         "type": "sendreceive",
         "devices": devices,
@@ -1224,7 +1224,7 @@ fn ensure_syncthing_vault_folder(
         HTTP_STD_TIMEOUT,
         true,
     )
-    .context("Failed to register vault folder in Syncthing")?;
+    .context("Failed to register memory folder in Syncthing")?;
     if !resp.is_success() {
         anyhow::bail!("Syncthing returned HTTP {}", resp.status);
     }
@@ -1638,6 +1638,7 @@ mod tests {
             auto_snapshot_interval_minutes: 30,
             syncthing_url: "http://127.0.0.1:1".to_string(),
             pinned_paths: Vec::new(),
+            chat_app_profiles: BTreeMap::new(),
         };
         let manifest = default_open_source_manifest();
 

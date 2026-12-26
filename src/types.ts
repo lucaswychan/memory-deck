@@ -298,6 +298,41 @@ export interface UrlMetadata {
   suggested_slug: string;
 }
 
+export interface CompiledPromptField {
+  id: string;
+  label: string;
+  text: string;
+  char_count: number;
+  char_limit?: number | null;
+  over_limit: boolean;
+}
+
+export interface ChatAppCard {
+  id: string;
+  display_name: string;
+  subtitle: string;
+  installed_locally: boolean;
+  live_memory_mode: "local_mcp" | "remote_mcp" | string;
+  live_memory_connected: boolean;
+  live_memory_detail: string;
+  remote_mcp_url?: string | null;
+  settings_url: string;
+  tone_override: string;
+  fields: CompiledPromptField[];
+  memory_handoff_prompt: string;
+  compiled_hash: string;
+  last_synced_hash: string;
+  last_synced_at: string;
+  needs_sync: boolean;
+  setup_steps: string[];
+}
+
+export interface ImportChatMemoriesReport {
+  rel_path: string;
+  imported_count: number;
+  skipped_duplicates: number;
+}
+
 export interface DashboardSnapshot {
   vault_initialized: boolean;
   config: AppConfig;
@@ -319,6 +354,7 @@ export interface DashboardSnapshot {
   devices_count: number;
   vault_health: VaultHealthReport;
   mcp_telemetry: McpTelemetrySummary;
+  chat_apps: ChatAppCard[];
 }
 
 export interface SyncActionLog {

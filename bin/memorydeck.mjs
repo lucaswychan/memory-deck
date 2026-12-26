@@ -41,19 +41,19 @@ function runInstall(extraArgs = []) {
 }
 
 function printHelp() {
-  console.log(`MemoryDeck — One local Markdown memory bank for every AI coding agent
+  console.log(`MemoryDeck — One local Markdown memory bank for every AI coding agent and chat app
 
 Usage:
   memorydeck install                   Install or upgrade MemoryDeck.app on macOS
   memorydeck open                      Launch MemoryDeck.app
-  memorydeck init [--auto-sync]        Initialize ~/agent_vault (and wire detected agents)
+  memorydeck init [--auto-sync]        Initialize shared memory folder (and connect detected agents)
   memorydeck auto-sync                 Detect and connect every installed AI agent
   memorydeck status                    Show connected agents and context budget
-  memorydeck sync [agent_id]           Repair symlinks and MCP configs
-  memorydeck search "<query>"          Run hybrid FTS5 + local Ollama RRF search
-  memorydeck reindex                   Rebuild local SQLite FTS5 & vector index
-  memorydeck health-check              Probe local stdio MCP JSON-RPC handshake
-  memorydeck snapshot [message]        Create a Git snapshot on primary_historian
+  memorydeck sync [agent_id]           Repair symlinks and live memory configs
+  memorydeck search "<query>"          Search shared memory (keyword + optional Ollama vectors)
+  memorydeck reindex                   Rebuild local search index
+  memorydeck health-check              Probe local live memory server handshake
+  memorydeck snapshot [message]        Create a Git snapshot on Primary Mac
   memorydeck mcp [--http --port 7842]  Start memorydeck-mcp (stdio or Streamable HTTP)
 `);
 }

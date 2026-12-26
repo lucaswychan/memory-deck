@@ -441,7 +441,7 @@ export function SourcesView({
 
   const handleCopyIngestPrompt = async () => {
     const prompt =
-      "Organize the attached/pasted source into my MemoryDeck library (~/agent_vault/06_sources/) using the memorydeck-source-ingest skill. Save it via memorydeck_write(kind=\"source\"), link related vault notes via [[wikilinks]], and never fabricate missing details.";
+      "Organize the attached or pasted source into my MemoryDeck knowledge library (06_sources/) using the memorydeck-source-ingest skill. Save it via memorydeck_write(kind=\"source\"), connect related notes with [[note-links]], and never fabricate missing details.";
     try {
       await navigator.clipboard.writeText(prompt);
       onNotify("Copied agent ingest prompt to clipboard");
@@ -459,7 +459,7 @@ export function SourcesView({
       if (!slugTouched) setSlug(info.suggested_slug);
       const urlLine = `> Source: [${info.title}](${info.url})\n\n`;
       const descBlock = info.description ? `## TL;DR\n${info.description}\n\n` : "## TL;DR\n\n";
-      const template = `${urlLine}${descBlock}## Key Takeaways\n- \n\n## Related Vault Notes\n- \n`;
+      const template = `${urlLine}${descBlock}## Key Takeaways\n- \n\n## Related Notes\n- \n`;
       if (!body.trim()) {
         setBody(template);
       }

@@ -476,33 +476,38 @@ export function SkillsRulesView({
             Core files
           </div>
           {[
-            "AGENTS.md",
-            "MEMORY.md",
-            "USER.md",
-            "04_progress/active_context.md",
-            "01_context/system_patterns.md",
-            "registry/agents.manifest.yaml",
-          ].map((f) => {
+            { path: "AGENTS.md", tag: "Rules" },
+            { path: "USER.md", tag: "Profile" },
+            { path: "MEMORY.md", tag: "Facts" },
+            { path: "04_progress/active_context.md", tag: "Focus" },
+            { path: "01_context/system_patterns.md", tag: "Patterns" },
+            { path: "registry/agents.manifest.yaml", tag: "Registry" },
+          ].map(({ path: f, tag }) => {
             const sel = selectedFile === f;
             return (
               <button
                 key={f}
                 onClick={() => requestFileSwitch(f)}
                 data-selected={sel}
-                className="row-interactive w-full h-8 px-2.5 rounded-lg flex items-center justify-between gap-2 text-left text-[12.5px] font-mono cursor-pointer"
+                className="row-interactive w-full h-8 px-2.5 rounded-lg flex items-center justify-between gap-2 text-left text-[12.5px] cursor-pointer"
                 style={{
                   color: sel ? "var(--accent)" : "var(--ink)",
                   fontWeight: sel ? 560 : 420,
                 }}
               >
-                <span className="truncate">{f.split("/").pop()}</span>
-                {sel && dirty && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: "var(--accent)" }}
-                    title="Unsaved changes"
-                  />
-                )}
+                <span className="truncate font-mono">{f.split("/").pop()}</span>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[10.5px] font-sans" style={{ color: "var(--ink-3)" }}>
+                    {tag}
+                  </span>
+                  {sel && dirty && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: "var(--accent)" }}
+                      title="Unsaved changes"
+                    />
+                  )}
+                </span>
               </button>
             );
           })}
@@ -970,7 +975,7 @@ export function SkillsRulesView({
                   value={newBody}
                   onChange={(e) => setNewBody(e.target.value)}
                   rows={5}
-                  placeholder="Leave blank to seed a clean starter playbook…"
+                  placeholder="Leave blank to seed a clean starter skill…"
                   className="w-full p-2.5 rounded-md border font-mono"
                   style={{
                     backgroundColor: "var(--surface-subtle)",

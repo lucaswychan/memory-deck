@@ -72,14 +72,14 @@ export function Sidebar({
     },
     {
       id: "agents",
-      label: "Agents",
+      label: "Apps & Agents",
       shortcut: "⌘2",
       icon: <Blocks className="w-[15px] h-[15px]" strokeWidth={1.75} />,
-      badge: snapshot ? String(enabledCount) : undefined,
+      badge: snapshot ? String(enabledCount + snapshot.chat_apps.filter((c) => c.live_memory_connected).length) : undefined,
     },
     {
       id: "playbooks",
-      label: "Playbooks",
+      label: "Rules & Skills",
       shortcut: "⌘3",
       icon: <BookOpen className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.skills.length) : undefined,

@@ -381,7 +381,7 @@ export function OverviewView({
             <span className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--warn)" }} />
               <span className="font-medium truncate" style={{ color: "var(--ink)" }}>
-                Vault hygiene:{" "}
+                Knowledge hygiene:{" "}
                 <span style={{ color: "var(--ink-2)", fontWeight: 400 }}>
                   {[
                     vh.broken_links.length > 0 ? `${vh.broken_links.length} broken link${vh.broken_links.length === 1 ? "" : "s"}` : null,
@@ -407,7 +407,7 @@ export function OverviewView({
               {vh.broken_links.length > 0 && (
                 <div className="space-y-1">
                   <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
-                    Broken wikilinks
+                    Broken note links
                   </div>
                   {vh.broken_links.slice(0, 6).map((bl, idx) => (
                     <button
@@ -686,9 +686,9 @@ export function OverviewView({
                   MCP tools: <strong style={{ color: "var(--ink)" }}>{b.mcp_schema_tokens_est} tok</strong>
                 </span>
                 <span>
-                  Index:{" "}
+                  Search:{" "}
                   <strong style={{ color: "var(--ink)" }}>
-                    {ol.model_ready ? `Hybrid (${ol.indexed_vectors} vectors)` : "FTS5"}
+                    {ol.model_ready ? `Smart Search (${ol.indexed_vectors} vectors)` : "Keyword Search"}
                   </strong>{" "}
                   {ol.ollama_running && !ol.model_ready ? (
                     <button

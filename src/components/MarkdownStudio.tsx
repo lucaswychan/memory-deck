@@ -40,7 +40,7 @@ export function MarkdownStudio({
   onToggleCheckbox,
   autoFocus = false,
   fullBleed = false,
-  placeholder = "Write in Markdown… type [[ to link any vault note",
+  placeholder = "Write in Markdown… type [[ to link any note",
   editorRef: externalRef,
 }: MarkdownStudioProps) {
   const internalRef = useRef<HTMLTextAreaElement>(null);
@@ -273,7 +273,7 @@ export function MarkdownStudio({
             className="px-3 py-1.5 border-b flex items-center justify-between text-[11px]"
             style={{ borderColor: "var(--hairline)", color: "var(--ink-3)" }}
           >
-            <span>Link vault note</span>
+            <span>Link note</span>
             <span className="font-mono">↵ insert · esc</span>
           </div>
           {wikiMatches.length === 0 ? (

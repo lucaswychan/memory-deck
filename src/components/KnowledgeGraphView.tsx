@@ -1235,7 +1235,7 @@ export function KnowledgeGraphView({
               {isNonMemorySelected && (
                 <div className="mb-1 pb-1.5 border-b" style={{ borderColor: "var(--hairline)" }}>
                   <div className="px-3 py-1 text-[10.5px]" style={{ color: "var(--ink-3)" }}>
-                    Opened vault note
+                    Opened note
                   </div>
                   <button
                     data-selected={true}
@@ -1657,7 +1657,7 @@ export function KnowledgeGraphView({
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   rows={5}
-                  placeholder="Context, key facts, and [[wikilinks]] to related notes…"
+                  placeholder="Context, key facts, and [[note-links]] to related notes…"
                   className="w-full p-2.5 rounded-md border font-mono"
                   style={inputStyle}
                 />

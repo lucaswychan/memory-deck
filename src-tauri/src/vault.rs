@@ -921,7 +921,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
          ## Hermes Compact Summary\n\n\
          Shared Memory Bank (MemoryDeck): Canonical rules, skills, memory, and claims live in `~/agent_vault`.\n\
          Query `memorydeck-memory` MCP (`memorydeck_find`) first. Store durable notes in `02_memory/`, reference sources in `06_sources/`, and scoped logs in `05_journals/<hostname>/<agent>/`.\n\n\
-         ## Deeper Vault Pointers\n\n\
+         ## Deeper Knowledge Pointers\n\n\
          - [[01_context/system_patterns]]\n\
          - [[02_memory/decisions/ADR-001-unified-memory-vault]]\n\
          - [[04_progress/active_context]]\n",
@@ -933,7 +933,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
          > Canonical profile synced across all agents. Keep `## Hermes Compact Summary` under 1,375 characters.\n\n\
          ## Hermes Compact Summary\n\n\
          Preferences: Local-first, privacy-preserving tools and crisp, verifiable engineering output.\n\
-         Update this file in MemoryDeck -> Playbooks with your name, timezone, stack, and active projects.\n",
+         Update this file in MemoryDeck -> Rules & Skills with your name, timezone, stack, and active projects.\n",
     )?;
 
     write_if_missing(
@@ -952,7 +952,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
     write_if_missing(
         "02_memory/decisions/ADR-001-unified-memory-vault.md",
         &format!(
-            "---\nid: \"ADR-001-unified-memory-vault\"\ntitle: \"Adopt MemoryDeck Unified Local Memory Vault\"\ntype: \"decision\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"memorydeck\"\nmachine: \"{hostname}\"\ntags:\n  - architecture\n  - memorydeck\n---\n\n# ADR-001: Adopt MemoryDeck Unified Local Memory Vault\n\nUnified rules, skills, memory notes, atomic claims, and native Rust Hybrid MCP search across all local AI coding agents via [[01_context/system_patterns]].\n"
+            "---\nid: \"ADR-001-unified-memory-vault\"\ntitle: \"Adopt MemoryDeck Unified Local Memory\"\ntype: \"decision\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"memorydeck\"\nmachine: \"{hostname}\"\ntags:\n  - architecture\n  - memorydeck\n---\n\n# ADR-001: Adopt MemoryDeck Unified Local Memory\n\nUnified rules, skills, memory notes, atomic claims, and native Rust Hybrid MCP search across all local AI coding agents and chat apps via [[01_context/system_patterns]].\n"
         ),
     )?;
 
@@ -1137,7 +1137,7 @@ pub fn create_vault_skill(
 
     let quoted_desc = serde_json::to_string(clean_desc)?;
     let clean_body = if body.trim().is_empty() {
-        format!("# {title}\n\n## When to Use\n- {clean_desc}\n\n## Steps\n1. Search existing vault notes with `memorydeck_find` first.\n2. Carry out the task cleanly and verify outputs.\n3. Save durable findings via `memorydeck_write`.\n")
+        format!("# {title}\n\n## When to Use\n- {clean_desc}\n\n## Steps\n1. Search existing memory notes with `memorydeck_find` first.\n2. Carry out the task cleanly and verify outputs.\n3. Save durable findings via `memorydeck_write`.\n")
     } else {
         body.trim().to_string() + "\n"
     };

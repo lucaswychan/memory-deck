@@ -239,8 +239,8 @@ export function CommandPalette({
           ]
         : []),
       { id: "go-home", group: "command", label: "Go to Home", shortcut: "⌘1", icon: <Home className="w-3.5 h-3.5" />, run: () => { onNavigate("home"); onClose(); } },
-      { id: "go-agents", group: "command", label: "Go to Agents", shortcut: "⌘2", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
-      { id: "go-playbooks", group: "command", label: "Go to Playbooks", shortcut: "⌘3", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
+      { id: "go-agents", group: "command", label: "Go to Apps & Agents", shortcut: "⌘2", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
+      { id: "go-playbooks", group: "command", label: "Go to Rules & Skills", shortcut: "⌘3", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
       { id: "go-memory", group: "command", label: "Go to Memory", shortcut: "⌘4", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
       { id: "go-sources", group: "command", label: "Go to Sources", shortcut: "⌘5", icon: <BookMarked className="w-3.5 h-3.5" />, run: () => { onNavigate("sources"); onClose(); } },
       { id: "go-devices", group: "command", label: "Go to Devices", shortcut: "⌘6", icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },

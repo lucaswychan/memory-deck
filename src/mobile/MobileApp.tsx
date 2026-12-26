@@ -372,7 +372,7 @@ export function MobileApp() {
         if (outcome.conflict && outcome.conflict_rel_path) {
           notify(`Saved conflict copy: ${outcome.conflict_rel_path.split("/").pop()}`);
         } else {
-          notify(req.mode === "create" ? "Saved to vault" : "Note updated");
+          notify(req.mode === "create" ? "Saved note" : "Note updated");
         }
         if (readerStack.length > 0 && openTarget) {
           void openNoteAtPath(openTarget, Boolean(outcome.conflict_rel_path));
@@ -637,7 +637,7 @@ export function MobileApp() {
             disabled={authLoading || lockoutSecs > 0 || !passcodeInput.trim()}
             className="mobile-press w-full h-12 rounded-[12px] text-[15px] font-semibold btn-primary cursor-pointer disabled:opacity-45"
           >
-            {authLoading ? "Unlocking…" : "Unlock Vault"}
+            {authLoading ? "Unlocking…" : "Unlock MemoryDeck"}
           </button>
 
           <p className="text-center text-[12px]" style={{ color: "var(--ink-3)" }}>
@@ -866,11 +866,11 @@ export function MobileApp() {
                   </section>
                 )}
 
-                {/* Recent Vault Activity */}
+                {/* Recent Notes Activity */}
                 <section className="space-y-2">
                   <div className="px-1 flex items-center justify-between text-[12px]">
                     <span className="font-semibold uppercase tracking-wide" style={{ color: "var(--ink-3)" }}>
-                      Recent Vault Activity
+                      Recent Notes
                     </span>
                     <span className="tabular" style={{ color: "var(--ink-3)" }}>
                       {notes.length} notes
@@ -879,7 +879,7 @@ export function MobileApp() {
 
                   {loadingSnap && !snapshot ? (
                     <div className="py-10 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
-                      Loading vault…
+                      Loading notes…
                     </div>
                   ) : recentNotes.length === 0 ? (
                     <div
@@ -1234,7 +1234,7 @@ export function MobileApp() {
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="text-[15.5px] font-semibold">
-                        {syncConfig?.linked_mac_name || "Offline iPhone Vault"}
+                        {syncConfig?.linked_mac_name || "Offline iPhone Memory"}
                       </div>
                       <div className="text-[12.5px] tabular" style={{ color: "var(--ink-2)" }}>
                         {notes.length} notes indexed locally · {snapshot?.dirty_count ?? 0} pending edits
@@ -1294,7 +1294,7 @@ export function MobileApp() {
                     {syncConfig?.server_url ? "Reconnect Mac mini" : "Link Your Mac mini"}
                   </div>
                   <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--ink-2)" }}>
-                    Enter your MemoryDeck HTTPS tunnel URL and passcode to pull your vault for offline SQLite FTS5 search and push mobile captures back.
+                    Enter your MemoryDeck HTTPS link and passcode to sync notes locally for instant offline search and push mobile edits back.
                   </p>
                   <input
                     type="url"
@@ -1386,8 +1386,8 @@ export function MobileApp() {
                       </div>
                       <div className="text-[12.5px] tabular" style={{ color: "var(--ink-2)" }}>
                         {snapshot?.engine.model_ready
-                          ? `Hybrid FTS5 + Ollama (${snapshot.engine.active_model ?? "vectors"})`
-                          : "Local SQLite FTS5"}
+                          ? `Smart Search (${snapshot.engine.active_model ?? "vectors"})`
+                          : "Local Keyword Search"}
                       </div>
                     </div>
                     <span
@@ -1413,7 +1413,7 @@ export function MobileApp() {
                       style={{ backgroundColor: "var(--canvas)" }}
                     >
                       <div className="text-[11.5px]" style={{ color: "var(--ink-3)" }}>
-                        Ollama Vectors
+                        Semantic Vectors
                       </div>
                       <div className="text-[17px] font-semibold">{snapshot?.engine.indexed_vectors ?? 0}</div>
                     </div>
@@ -1423,7 +1423,7 @@ export function MobileApp() {
                     <div className="pt-2 border-t space-y-2.5 text-[12px] tabular" style={{ borderColor: "var(--hairline)" }}>
                       <div>
                         <div className="flex justify-between mb-1">
-                          <span style={{ color: "var(--ink-2)" }}>Hermes MEMORY.md</span>
+                          <span style={{ color: "var(--ink-2)" }}>Compact MEMORY.md</span>
                           <span style={{ color: snapshot.budgets.hermes_memory_over_budget ? "var(--err)" : "var(--ink)" }}>
                             {snapshot.budgets.hermes_memory_chars} / {snapshot.budgets.hermes_memory_limit}
                           </span>
@@ -1440,7 +1440,7 @@ export function MobileApp() {
                       </div>
                       <div>
                         <div className="flex justify-between mb-1">
-                          <span style={{ color: "var(--ink-2)" }}>Hermes USER.md</span>
+                          <span style={{ color: "var(--ink-2)" }}>Compact USER.md</span>
                           <span style={{ color: snapshot.budgets.hermes_user_over_budget ? "var(--err)" : "var(--ink)" }}>
                             {snapshot.budgets.hermes_user_chars} / {snapshot.budgets.hermes_user_limit}
                           </span>

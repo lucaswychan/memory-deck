@@ -226,8 +226,8 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
           </h1>
           <p className="text-[13px] mt-1" style={{ color: "var(--ink-2)" }}>
             {isPrimary
-              ? "This Mac is your Git Backup Host."
-              : "This Mac is a Synced Companion Mac."}
+              ? "This Mac is your Primary Mac (owns Git history snapshots)."
+              : "This Mac is a Companion Mac (syncs notes directly from your Primary Mac)."}
           </p>
         </div>
         <button
@@ -330,8 +330,8 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
           </div>
           <p className="text-xs leading-relaxed" style={{ color: "var(--ink-2)" }}>
             {syncthing?.running
-              ? `Syncthing ${syncthing.version ?? ""} is running. Markdown syncs directly across your Macs while .git and local indexes stay isolated.`
-              : "Enable one-click Peer Sync from the Devices tab to keep ~/agent_vault synced across your Macs with zero terminal commands."}
+              ? `Direct Mac Sync (${syncthing.version ?? ""}) is running. Notes sync across your Macs while .git and local search indexes stay isolated.`
+              : "Enable one-click Direct Mac Sync from the Devices tab to keep your notes synced across Macs with zero terminal commands."}
           </p>
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {onOpenDevices && (
@@ -598,18 +598,18 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
         </div>
       </section>
 
-      {/* Remote HTTPS / Gemini Web App Streamable HTTP + Built-In OAuth 2.1 Helper */}
+      {/* Remote HTTPS / Gemini & ChatGPT Live Web Memory Helper */}
       <details className="pt-4 border-t text-xs" style={{ borderColor: "var(--hairline)" }}>
         <summary className="cursor-pointer font-medium" style={{ color: "var(--ink-2)" }}>
-          Connect Gemini Web &amp; Mobile App (OAuth 2.1 + Streamable HTTP MCP)
+          Connect Gemini &amp; ChatGPT Web Apps (Secure Web Login + Live Memory)
         </summary>
         <div className="mt-3 space-y-2.5" style={{ color: "var(--ink-2)" }}>
           <p className="leading-relaxed">
             <span className="font-mono">memorydeck-mcp --http</span> includes built-in{" "}
-            <strong style={{ color: "var(--ink)" }}>OAuth 2.1 (PKCE + Dynamic Client Registration)</strong>{" "}
+            <strong style={{ color: "var(--ink)" }}>Secure Web Login (OAuth 2.1)</strong>{" "}
             locked by your private passcode. Expose port <span className="font-mono">7842</span> via Cloudflare Tunnel
             or Tailscale Funnel, add <span className="font-mono">https://&lt;host&gt;/mcp</span> under Gemini
-            Connected Apps, and approve with your passcode:
+            Connected Apps or ChatGPT Connectors, and approve with your passcode:
           </p>
           <div className="flex items-center gap-2">
             <pre

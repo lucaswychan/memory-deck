@@ -1,5 +1,6 @@
 pub mod adapter;
 pub mod backup;
+pub mod chat_apps;
 #[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
 pub mod commands;
 pub mod config;
@@ -239,6 +240,9 @@ pub fn run() {
             commands::get_dashboard_snapshot,
             commands::get_tray_snapshot_cmd,
             commands::bootstrap_fresh_vault_cmd,
+            commands::save_chat_app_tone_cmd,
+            commands::mark_chat_app_synced_cmd,
+            commands::import_chat_memories_cmd,
             commands::sync_all_cmd,
             commands::auto_discover_sync_all_cmd,
             commands::connect_agent_one_click_cmd,

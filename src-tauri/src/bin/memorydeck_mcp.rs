@@ -311,7 +311,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "memorydeck_find",
-            "description": "Search or inspect MemoryDeck (~/agent_vault). mode: search(default)|list|backlinks|status.",
+            "description": "Search or inspect MemoryDeck shared memory and notes. mode: search(default)|list|backlinks|status.",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -457,7 +457,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                     "protocolVersion": negotiated,
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "memorydeck-mcp", "version": "1.0.0" },
-                    "instructions": "MemoryDeck (~/agent_vault): call memorydeck_find before raw reads; memorydeck_read(section|lines) for excerpts; memorydeck_write/memorydeck_claim to persist."
+                    "instructions": "MemoryDeck shared memory: call memorydeck_find before raw file reads; memorydeck_read(section|lines) for excerpts; memorydeck_write/memorydeck_claim to persist notes and locks."
                 }
             })
         }
@@ -947,7 +947,7 @@ fn run_streamable_http(opts: CliOpts) {
     let shared_opts = std::sync::Arc::new(opts);
     let shared_oauth_path = std::sync::Arc::new(oauth_path);
     eprintln!(
-        "MemoryDeck Streamable HTTP MCP + OAuth 2.1 + Mobile /app listening on http://{addr} (vault: {})",
+        "MemoryDeck Streamable HTTP MCP + OAuth 2.1 + Mobile /app listening on http://{addr} (folder: {})",
         shared_opts.vault.display()
     );
     if shared_opts.auth_token.is_some() {
@@ -1797,7 +1797,21 @@ fn run_streamable_http(opts: CliOpts) {
                             return;
                         }
                     };
-                    let rel = val.get("rel_path").and_then(|v| v.as_str()).unwrap_or("");
+                    let rel = val
+                        .get("rel_path")
+                        .or_else(|| val.get("path"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if rel.is_empty() {
+                        write_mobile_resp(
+                            "400 Bad Request",
+                            "application/json",
+                            "",
+                            r#"{"error":"Missing rel_path"}"#,
+                        );
+                        return;
+                    }
                     match delete_mobile_note(
                         &opts_ref.vault,
                         &opts_ref.index_dir,

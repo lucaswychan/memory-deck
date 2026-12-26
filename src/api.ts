@@ -9,6 +9,7 @@ import type {
   DevicesOverview,
   GitHistorianStatus,
   HybridIndexStats,
+  ImportChatMemoriesReport,
   McpHealthReport,
   McpSearchResponse,
   SyncAllDevicesReport,
@@ -23,7 +24,16 @@ import type {
 export const api = {
   getSnapshot: () => invoke<DashboardSnapshot>("get_dashboard_snapshot"),
   getTraySnapshot: () => invoke<TraySnapshot>("get_tray_snapshot_cmd"),
-  bootstrapFreshVault: () => invoke<SyncReport>("bootstrap_fresh_vault_cmd"),
+  bootstrapFreshVault: (selectedAgentIds?: string[] | null) =>
+    invoke<SyncReport>("bootstrap_fresh_vault_cmd", {
+      selectedAgentIds: selectedAgentIds ?? null,
+    }),
+  saveChatAppTone: (appId: string, toneOverride: string) =>
+    invoke<void>("save_chat_app_tone_cmd", { appId, toneOverride }),
+  markChatAppSynced: (appId: string, compiledHash: string) =>
+    invoke<void>("mark_chat_app_synced_cmd", { appId, compiledHash }),
+  importChatMemories: (appId: string, rawText: string) =>
+    invoke<ImportChatMemoriesReport>("import_chat_memories_cmd", { appId, rawText }),
   syncAll: (onlyAgentId?: string | null) =>
     invoke<SyncReport>("sync_all_cmd", { onlyAgentId: onlyAgentId ?? null }),
   autoDiscoverSyncAll: () => invoke<SyncReport>("auto_discover_sync_all_cmd"),

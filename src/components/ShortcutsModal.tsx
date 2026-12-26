@@ -15,21 +15,21 @@ const SECTIONS: { title: string; items: ShortcutRow[] }[] = [
     title: "Navigation & Workspace",
     items: [
       { label: "Command Palette (commands)", keys: ["⌘", "⇧", "P"] },
-      { label: "Quick Open & Search vault", keys: ["⌘", "P"] },
+      { label: "Quick Open & Search memory", keys: ["⌘", "P"] },
       { label: "Search & Commands", keys: ["⌘", "K"] },
       { label: "Toggle primary sidebar", keys: ["⌘", "B"] },
       { label: "Switch workspace tabs", keys: ["⌘", "1–7"] },
       { label: "Open Sync & Settings", keys: ["⌘", ","] },
-      { label: "Refresh vault", keys: ["⌘", "R"] },
+      { label: "Refresh notes", keys: ["⌘", "R"] },
       { label: "Keyboard shortcuts", keys: ["⌘", "/"] },
     ],
   },
   {
     title: "Editing & Preview",
     items: [
-      { label: "Toggle Edit / Preview (Playbooks, Memory, Sources)", keys: ["⌘", "⇧", "V"] },
+      { label: "Toggle Edit / Preview (Rules & Skills, Memory, Sources)", keys: ["⌘", "⇧", "V"] },
       { label: "Side by side Live Split Preview", keys: ["⌘", "⌥", "V"] },
-      { label: "Insert wikilink autocomplete inside editor", keys: ["[["] },
+      { label: "Insert note link autocomplete inside editor", keys: ["[["] },
       { label: "Save current file or note", keys: ["⌘", "S"] },
       { label: "New note, source, or skill", keys: ["⌘", "N"] },
       { label: "Dismiss modal or prompt", keys: ["Esc"] },
@@ -135,7 +135,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
           className="px-5 py-2.5 border-t flex items-center justify-between text-[11px]"
           style={{ borderColor: "var(--hairline)", color: "var(--ink-3)" }}
         >
-          <span>Deleted notes are backed up under Agents → Backups</span>
+          <span>Deleted notes are backed up under Apps &amp; Agents → Backups</span>
           <span>esc close</span>
         </div>
       </div>

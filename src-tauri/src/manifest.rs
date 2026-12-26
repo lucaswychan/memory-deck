@@ -548,7 +548,14 @@ pub fn default_open_source_manifest() -> AgentsManifest {
             embedding_model: default_embedding_model(),
             extra_env,
         },
-        agents: builtin_agent_catalog(),
+        // Start with all adapters disabled until the user explicitly connects them (zero false red errors on fresh init)
+        agents: builtin_agent_catalog()
+            .into_iter()
+            .map(|mut a| {
+                a.enabled = false;
+                a
+            })
+            .collect(),
     }
 }
 

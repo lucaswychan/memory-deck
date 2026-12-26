@@ -503,7 +503,7 @@ impl OAuthStore {
                 {
                     "type": "mcp",
                     "url": format!("{origin}/mcp"),
-                    "description": "Local-first Markdown memory vault (memorydeck_find, memorydeck_read, memorydeck_write, memorydeck_claim)"
+                    "description": "Local-first Markdown memory bank (memorydeck_find, memorydeck_read, memorydeck_write, memorydeck_claim)"
                 }
             ]
         })
@@ -842,7 +842,7 @@ impl OAuthStore {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Authorize MemoryDeck Vault</title>
+<title>Authorize MemoryDeck</title>
 <style>
   body {{
     margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;

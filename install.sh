@@ -30,7 +30,10 @@ RAW_ARCH="$(uname -m)"
 if [[ "$RAW_ARCH" == "arm64" ]]; then
   ARCH="aarch64"
 else
-  ARCH="$RAW_ARCH"
+  err "Prebuilt MemoryDeck releases target Apple Silicon (arm64) Macs."
+  warn "On Intel macOS (${RAW_ARCH}), build locally from source in ~1 minute:"
+  echo "    git clone https://github.com/${REPO}.git && cd memory-deck && npm install && npm run build:dmg" >&2
+  exit 1
 fi
 
 log "Checking latest MemoryDeck release..."
@@ -96,7 +99,7 @@ if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
 fi
 
 if [[ "${NO_SYNC}" != "1" ]]; then
-  log "Initializing ~/agent_vault and connecting detected agents..."
+  log "Initializing local shared memory folder and connecting detected agents..."
   "${APP_DST}/Contents/MacOS/memorydeck-cli" init --auto-sync
 fi
 

@@ -412,16 +412,23 @@ function DashboardApp() {
     }
   }, [notify, refresh]);
 
-  const handleBootstrap = useCallback(async () => {
-    try {
-      const rep = await api.bootstrapFreshVault();
-      setLastSyncReport(rep);
-      await refresh();
-      notify(`Ready — synced ${rep.synced_agents} agent(s)`);
-    } catch (e) {
-      notify(`Setup failed: ${String(e)}`);
-    }
-  }, [notify, refresh]);
+  const handleBootstrap = useCallback(
+    async (selectedAgentIds?: string[]) => {
+      try {
+        const rep = await api.bootstrapFreshVault(selectedAgentIds ?? null);
+        setLastSyncReport(rep);
+        await refresh();
+        notify(
+          rep.synced_agents > 0
+            ? `Ready — connected ${rep.synced_agents} tool(s)`
+            : "Shared memory folder is ready"
+        );
+      } catch (e) {
+        notify(`Setup failed: ${String(e)}`);
+      }
+    },
+    [notify, refresh]
+  );
 
   useEffect(() => {
     refresh();
@@ -631,7 +638,7 @@ function DashboardApp() {
             style={{ backgroundColor: "var(--warn-soft)", borderColor: "var(--hairline)" }}
           >
             <span className="font-medium" style={{ color: "var(--warn)" }}>
-              You have unsaved edits in {tab === "memory" ? "Memory" : tab === "sources" ? "Sources" : "Playbooks"}. Discard changes and leave?
+              You have unsaved edits in {tab === "memory" ? "Memory" : tab === "sources" ? "Sources" : "Rules & Skills"}. Discard changes and leave?
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -671,6 +678,8 @@ function DashboardApp() {
                   lastSyncReport={lastSyncReport}
                   syncing={syncing}
                   onSyncAll={handleSyncAll}
+                  onConnectAgent={handleConnectAgent}
+                  onOpenVaultPath={handleOpenVaultPath}
                   onRefresh={refresh}
                   onNotify={notify}
                 />

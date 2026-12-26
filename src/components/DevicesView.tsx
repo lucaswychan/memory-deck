@@ -230,7 +230,7 @@ export function DevicesView({
       await loadOverview();
       onNotify(
         nextRole === "primary_historian"
-          ? "Switched this Mac to Primary Host"
+          ? "Switched this Mac to Primary Mac"
           : "Switched this Mac to Companion Mac"
       );
     } catch (err) {
@@ -552,7 +552,7 @@ export function DevicesView({
                 <input
                   value={gitRemoteInput}
                   onChange={(e) => setGitRemoteInput(e.target.value)}
-                  placeholder="https://github.com/you/private-agent-vault.git"
+                  placeholder="https://github.com/you/private-agent-memory.git"
                   className="flex-1 h-8 px-2.5 rounded-lg border font-mono"
                   style={{
                     backgroundColor: "var(--surface)",
@@ -575,7 +575,7 @@ export function DevicesView({
           <section className="pt-6 border-t space-y-3" style={{ borderColor: "var(--hairline)" }}>
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-medium" style={{ color: "var(--ink-3)" }}>
-                Connected cloud apps (Remote MCP)
+                Connected web &amp; chat apps
               </h2>
               <span className="text-[11px] flex items-center gap-1.5" style={{ color: "var(--ink-3)" }}>
                 <StatusDot status={overview?.remote_tunnel.http_mcp_running ? "green" : "disabled"} />
@@ -591,7 +591,7 @@ export function DevicesView({
 
             {cloudClients.length === 0 ? (
               <p className="text-xs" style={{ color: "var(--ink-3)" }}>
-                No cloud apps linked yet. Connect Gemini Web or Mobile via OAuth 2.1 to share this Mac&apos;s vault remotely.
+                No web or chat apps linked yet. Connect Gemini, ChatGPT, or iPhone via Secure Web Login to share this Mac&apos;s memory remotely.
               </p>
             ) : (
               <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
@@ -612,7 +612,7 @@ export function DevicesView({
                           </div>
                           <div className="text-[11px] truncate tabular" style={{ color: "var(--ink-3)" }}>
                             {client.status === "connected"
-                              ? `OAuth 2.1 active · ${client.active_tokens} token${client.active_tokens === 1 ? "" : "s"}${
+                              ? `Secure login active · ${client.active_tokens} session${client.active_tokens === 1 ? "" : "s"}${
                                   client.expires_at ? ` · valid until ${formatExpiry(client.expires_at)}` : ""
                                 }`
                               : "Registered, waiting for sign in"}
@@ -944,7 +944,7 @@ export function DevicesView({
                   disabled={pairing}
                   className="h-8 px-4 rounded-md btn-primary font-medium cursor-pointer disabled:opacity-50"
                 >
-                  {pairing ? "Pairing…" : "Pair & Share Vault"}
+                  {pairing ? "Pairing…" : "Pair & Share Memory"}
                 </button>
               </div>
             </form>
