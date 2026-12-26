@@ -15,11 +15,14 @@ import type {
   SyncReport,
   SyncthingStatus,
   TaskClaim,
+  TraySnapshot,
+  UrlMetadata,
   VaultChangeEvent,
 } from "./types";
 
 export const api = {
   getSnapshot: () => invoke<DashboardSnapshot>("get_dashboard_snapshot"),
+  getTraySnapshot: () => invoke<TraySnapshot>("get_tray_snapshot_cmd"),
   bootstrapFreshVault: () => invoke<SyncReport>("bootstrap_fresh_vault_cmd"),
   syncAll: (onlyAgentId?: string | null) =>
     invoke<SyncReport>("sync_all_cmd", { onlyAgentId: onlyAgentId ?? null }),
@@ -101,11 +104,18 @@ export const api = {
   getBootstrapScript: () => invoke<string>("get_bootstrap_script_cmd"),
   exportBootstrapScript: () => invoke<string>("export_bootstrap_script_cmd"),
   updateAppConfig: (config: AppConfig) => invoke<AppConfig>("update_app_config_cmd", { config }),
+  togglePinNote: (relPath: string) => invoke<string[]>("toggle_pin_note_cmd", { relPath }),
+  openVaultPathInDashboard: (relPath: string) =>
+    invoke<void>("open_vault_path_in_dashboard_cmd", { relPath }),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url_cmd", { url }),
+  fetchUrlMetadata: (url: string) => invoke<UrlMetadata>("fetch_url_metadata_cmd", { url }),
   openMainDashboard: () => invoke<void>("open_main_dashboard_cmd"),
   hideTrayPopover: () => invoke<void>("hide_tray_popover_cmd"),
   quitApp: () => invoke<void>("quit_app_cmd"),
   onVaultChanged: (cb: (ev: VaultChangeEvent) => void): Promise<UnlistenFn> =>
     listen<VaultChangeEvent>("vault-changed", (e) => cb(e.payload)),
+  onOpenVaultPath: (cb: (relPath: string) => void): Promise<UnlistenFn> =>
+    listen<string>("open-vault-path", (e) => cb(e.payload)),
   onTrayOpened: (cb: () => void): Promise<UnlistenFn> =>
     listen("tray-popover-opened", () => cb()),
   onTraySyncComplete: (cb: () => void): Promise<UnlistenFn> =>

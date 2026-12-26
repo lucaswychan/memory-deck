@@ -29,6 +29,8 @@ pub struct AppConfig {
     pub auto_snapshot_interval_minutes: u32,
     #[serde(default = "default_syncthing_url")]
     pub syncthing_url: String,
+    #[serde(default)]
+    pub pinned_paths: Vec<String>,
 }
 
 fn default_snapshot_interval() -> u32 {
@@ -59,6 +61,7 @@ impl Default for AppConfig {
             auto_snapshot_enabled: false,
             auto_snapshot_interval_minutes: 30,
             syncthing_url: default_syncthing_url(),
+            pinned_paths: Vec::new(),
         }
     }
 }

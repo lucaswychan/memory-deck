@@ -12,6 +12,7 @@ import {
   Moon,
   Network,
   PanelLeft,
+  Pin,
   PlugZap,
   Plus,
   RefreshCw,
@@ -247,15 +248,16 @@ export function CommandPalette({
     ];
 
     const qLower = normalizedQuery.toLowerCase();
-    const maxActions = isCommandOnlyMode ? 14 : 7;
+    const maxActions = isCommandOnlyMode ? 14 : qLower ? 7 : 5;
     const filteredActions = (qLower
       ? actions.filter((a) => a.label.toLowerCase().includes(qLower))
       : actions
     ).slice(0, maxActions);
 
-    const hitItems: PaletteItem[] = isCommandOnlyMode
-      ? []
-      : hits.map((h) => ({
+    let hitItems: PaletteItem[] = [];
+    if (!isCommandOnlyMode) {
+      if (hits.length > 0) {
+        hitItems = hits.map((h) => ({
           id: `hit-${h.rel_path}`,
           group: "memory",
           label: h.title,
@@ -266,6 +268,46 @@ export function CommandPalette({
             onClose();
           },
         }));
+      } else if (!qLower) {
+        // Show pinned & recent notes immediately on empty ⌘P / ⌘K Quick Open
+        const pinnedSet = new Set(snapshot.config.pinned_paths ?? []);
+        const nodeByPath = new Map(snapshot.knowledge_graph.nodes.map((n) => [n.rel_path, n]));
+        const quickList: PaletteItem[] = [];
+        for (const p of snapshot.config.pinned_paths ?? []) {
+          const node = nodeByPath.get(p);
+          if (!node) continue;
+          quickList.push({
+            id: `pin-${p}`,
+            group: "memory",
+            label: node.label,
+            subtitle: p,
+            icon: <Pin className="w-3.5 h-3.5" />,
+            run: () => {
+              onOpenVaultPath(p);
+              onClose();
+            },
+          });
+        }
+        const recent = [...snapshot.memory_notes, ...snapshot.sources]
+          .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))
+          .filter((n) => !pinnedSet.has(n.rel_path))
+          .slice(0, Math.max(0, 6 - quickList.length));
+        for (const r of recent) {
+          quickList.push({
+            id: `recent-${r.rel_path}`,
+            group: "memory",
+            label: r.title,
+            subtitle: r.rel_path,
+            icon: <FileText className="w-3.5 h-3.5" />,
+            run: () => {
+              onOpenVaultPath(r.rel_path);
+              onClose();
+            },
+          });
+        }
+        hitItems = quickList;
+      }
+    }
 
     return [...filteredActions, ...hitItems];
   }, [
@@ -384,7 +426,7 @@ export function CommandPalette({
           {(searching || memoryItems.length > 0) && (
             <div className="pt-1.5 mt-1 border-t" style={{ borderColor: "var(--hairline)" }}>
               <div className="px-3 py-1 text-[11px]" style={{ color: "var(--ink-3)" }}>
-                {searching ? "Searching…" : "Memory matches"}
+                {searching ? "Searching…" : normalizedQuery ? "Memory matches" : "Pinned & recent"}
               </div>
               {memoryItems.map((m, mIdx) => {
                 const flatIdx = commandItems.length + mIdx;

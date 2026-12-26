@@ -9,7 +9,8 @@ use memorydeck_lib::{
     config::{default_index_dir, detect_hostname, home_dir},
     manifest::load_manifest,
     mcp::{
-        detect_ollama_status, find_backlinks, index_vault_hybrid_if_changed, search_vault_hybrid,
+        append_to_vault_note, build_knowledge_graph_with_health, detect_ollama_status,
+        find_backlinks, index_vault_hybrid_if_changed, record_mcp_event, search_vault_hybrid,
         write_structured_memory_note,
     },
     mobile_vault::{
@@ -350,7 +351,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "memorydeck_write",
-            "description": "Save a MemoryDeck note (decision|fact|lesson -> 02_memory/), reference source (source -> 06_sources/), or scoped journal.",
+            "description": "Save a MemoryDeck note (decision|fact|lesson -> 02_memory/, source -> 06_sources/, journal) or append to an existing note (mode=\"append\", path).",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -361,6 +362,8 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "kind": { "type": "string", "enum": ["decision", "fact", "lesson", "source", "journal"] },
+                    "mode": { "type": "string", "enum": ["create", "append"] },
+                    "path": { "type": "string", "description": "Existing note path when mode=append" },
                     "slug": { "type": "string" },
                     "title": { "type": "string" },
                     "body": { "type": "string" },
@@ -368,7 +371,7 @@ fn tool_definitions() -> Value {
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "supersedes": { "type": "string" }
                 },
-                "required": ["kind", "slug", "body"]
+                "required": ["body"]
             }
         },
         {
@@ -465,9 +468,13 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
             "result": { "tools": tool_definitions() }
         }),
         "tools/call" => {
+            let call_t0 = std::time::Instant::now();
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let mut tel_mode = String::new();
+            let mut tel_target = String::new();
+            let mut tel_hits = 0usize;
 
             let text_result: Result<String, String> = match name {
                 "memorydeck_find"
@@ -543,6 +550,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                             Ok(lines.join("\n"))
                         }
                         "status" => {
+                            tel_mode = "status".to_string();
                             let stats = index_vault_hybrid_if_changed(
                                 vault_path,
                                 index_dir,
@@ -553,6 +561,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                             let b = load_manifest(vault_path)
                                 .ok()
                                 .map(|m| compute_budget_metrics(vault_path, &m));
+                            let (_, broken, orphans) = build_knowledge_graph_with_health(vault_path);
                             stats
                                 .map(|s| {
                                     let budget_str = b
@@ -569,11 +578,13 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                                         })
                                         .unwrap_or_default();
                                     format!(
-                                        "notes:{} vec:{}/{} model:{} | {}",
+                                        "notes:{} vec:{}/{} model:{} broken:{} orphans:{} | {}",
                                         s.total_notes,
                                         s.total_vectors,
                                         ol.indexed_notes,
                                         ol.active_model.as_deref().unwrap_or("fts5-only"),
+                                        broken.len(),
+                                        orphans.len(),
                                         budget_str
                                     )
                                 })
@@ -585,6 +596,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                                 .or_else(|| args.get("query"))
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
+                            tel_target = q.to_string();
                             let k = args
                                 .get("k")
                                 .or_else(|| args.get("limit"))
@@ -608,7 +620,15 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                                 folder,
                                 status,
                             )
-                            .map(|(m, hits)| format_compact_hits(&m, &hits))
+                            .map(|(m, hits)| {
+                                tel_mode = if m.contains("Hybrid") {
+                                    "hybrid".to_string()
+                                } else {
+                                    "fts5".to_string()
+                                };
+                                tel_hits = hits.len();
+                                format_compact_hits(&m, &hits)
+                            })
                             .map_err(|e| e.to_string())
                         }
                     }
@@ -619,6 +639,8 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         .or_else(|| args.get("rel_path"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
+                    tel_mode = "read".to_string();
+                    tel_target = rel.to_string();
                     let section = args.get("section").and_then(|v| v.as_str());
                     let lines = args.get("lines").and_then(|v| v.as_str());
                     let max_chars = args
@@ -629,80 +651,104 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         .map_err(|e| e.to_string())
                 }
                 "memorydeck_write" | "vault_write" | "vault_write_memory" | "vault_write_journal" => {
-                    let kind = args
-                        .get("kind")
-                        .or_else(|| args.get("type"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(if name == "vault_write_journal" {
-                            "journal"
-                        } else {
-                            "fact"
-                        });
-                    let slug = args
-                        .get("slug")
-                        .or_else(|| args.get("topic"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("note");
+                    let write_mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("create");
                     let body = args
                         .get("body")
                         .or_else(|| args.get("content"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    let agent = args
-                        .get("agent")
-                        .or_else(|| args.get("agent_id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("agent");
-
-                    if kind == "journal" {
-                        let clean_slug: String = slug
-                            .chars()
-                            .map(|c| {
-                                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                                    c
-                                } else {
-                                    '_'
-                                }
+                    if write_mode == "append" {
+                        let rel_target = args
+                            .get("path")
+                            .or_else(|| args.get("rel_path"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        tel_mode = "append".to_string();
+                        tel_target = rel_target.to_string();
+                        append_to_vault_note(vault_path, rel_target, body)
+                            .map(|rel| {
+                                let _ = index_vault_hybrid_if_changed(
+                                    vault_path,
+                                    index_dir,
+                                    Some(ollama_url),
+                                    Some(embed_model),
+                                );
+                                format!("ok appended {rel}")
                             })
-                            .collect();
-                        let host = detect_hostname();
-                        let date = Local::now().format("%Y_%m_%d").to_string();
-                        let rel = format!("05_journals/{host}/{agent}/{date}_{clean_slug}.md");
-                        write_vault_file(vault_path, &rel, body)
-                            .map(|_| format!("ok {rel}"))
                             .map_err(|e| e.to_string())
                     } else {
-                        let title = args
-                            .get("title")
+                        let kind = args
+                            .get("kind")
+                            .or_else(|| args.get("type"))
                             .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(slug);
-                        let tags: Vec<String> = args
-                            .get("tags")
-                            .and_then(|v| v.as_array())
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                                    .collect()
+                            .unwrap_or(if name == "vault_write_journal" {
+                                "journal"
+                            } else {
+                                "fact"
+                            });
+                        let slug = args
+                            .get("slug")
+                            .or_else(|| args.get("topic"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("note");
+                        let agent = args
+                            .get("agent")
+                            .or_else(|| args.get("agent_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("agent");
+                        tel_mode = kind.to_string();
+                        tel_target = slug.to_string();
+
+                        if kind == "journal" {
+                            let clean_slug: String = slug
+                                .chars()
+                                .map(|c| {
+                                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                        c
+                                    } else {
+                                        '_'
+                                    }
+                                })
+                                .collect();
+                            let host = detect_hostname();
+                            let date = Local::now().format("%Y_%m_%d").to_string();
+                            let rel = format!("05_journals/{host}/{agent}/{date}_{clean_slug}.md");
+                            write_vault_file(vault_path, &rel, body)
+                                .map(|_| format!("ok {rel}"))
+                                .map_err(|e| e.to_string())
+                        } else {
+                            let title = args
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(slug);
+                            let tags: Vec<String> = args
+                                .get("tags")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let supersedes = args.get("supersedes").and_then(|v| v.as_str());
+                            write_structured_memory_note(
+                                vault_path, kind, slug, title, body, agent, &tags, supersedes,
+                            )
+                            .map(|rel| {
+                                let _ = index_vault_hybrid_if_changed(
+                                    vault_path,
+                                    index_dir,
+                                    Some(ollama_url),
+                                    Some(embed_model),
+                                );
+                                match supersedes {
+                                    Some(s) if !s.is_empty() => format!("ok {rel} (superseded {s})"),
+                                    _ => format!("ok {rel}"),
+                                }
                             })
-                            .unwrap_or_default();
-                        let supersedes = args.get("supersedes").and_then(|v| v.as_str());
-                        write_structured_memory_note(
-                            vault_path, kind, slug, title, body, agent, &tags, supersedes,
-                        )
-                        .map(|rel| {
-                            let _ = index_vault_hybrid_if_changed(
-                                vault_path,
-                                index_dir,
-                                Some(ollama_url),
-                                Some(embed_model),
-                            );
-                            match supersedes {
-                                Some(s) if !s.is_empty() => format!("ok {rel} (superseded {s})"),
-                                _ => format!("ok {rel}"),
-                            }
-                        })
-                        .map_err(|e| e.to_string())
+                            .map_err(|e| e.to_string())
+                        }
                     }
                 }
                 "memorydeck_claim"
@@ -723,6 +769,8 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         .or_else(|| args.get("task_id"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
+                    tel_mode = op.to_string();
+                    tel_target = tid.to_string();
                     match op {
                         "list" => scan_claims(vault_path)
                             .map(|claims| {
@@ -788,6 +836,21 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                 }
                 other => Err(format!("unknown tool '{other}'")),
             };
+
+            let elapsed_ms = call_t0.elapsed().as_millis() as u64;
+            let chars_ret = match &text_result {
+                Ok(t) => t.chars().count(),
+                Err(e) => e.chars().count(),
+            };
+            record_mcp_event(
+                index_dir,
+                name,
+                if tel_mode.is_empty() { "call" } else { &tel_mode },
+                &tel_target,
+                tel_hits,
+                elapsed_ms,
+                chars_ret,
+            );
 
             match text_result {
                 Ok(txt) => json!({

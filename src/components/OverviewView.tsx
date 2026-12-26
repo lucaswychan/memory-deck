@@ -1,18 +1,34 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ChevronDown, ChevronRight, Download, RefreshCw, Search, Trash2, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Pin,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import { api } from "../api";
-import type { DashboardSnapshot, McpSearchResponse } from "../types";
+import type { DashboardSnapshot, McpSearchResponse, ToastAction } from "../types";
 import { AgentIcon, StatusDot } from "./AgentIcon";
 import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
+import { extractNoteTitle } from "../utils/slugify";
 
 interface OverviewViewProps {
   snapshot: DashboardSnapshot;
   onRefresh: () => Promise<void>;
   onOpenVaultPath: (relPath: string) => void;
+  onNewMemoryNote: () => void;
+  onTogglePin: (relPath: string) => void;
+  onFilterMemoryTag: (tag: string) => void;
   onAutoDiscoverSyncAll: () => void;
   onConnectAgent: (agentId: string) => void;
   onReindex: () => void;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, action?: ToastAction) => void;
   syncing: boolean;
 }
 
@@ -20,6 +36,9 @@ export function OverviewView({
   snapshot,
   onRefresh,
   onOpenVaultPath,
+  onNewMemoryNote,
+  onTogglePin,
+  onFilterMemoryTag,
   onAutoDiscoverSyncAll,
   onConnectAgent,
   onReindex,
@@ -35,6 +54,7 @@ export function OverviewView({
   const [confirmDeleteDrawer, setConfirmDeleteDrawer] = useState(false);
   const [deletingDrawer, setDeletingDrawer] = useState(false);
   const [showFootprint, setShowFootprint] = useState(false);
+  const [showHygiene, setShowHygiene] = useState(false);
   const [pullingModel, setPullingModel] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -71,15 +91,17 @@ export function OverviewView({
     };
   }, [query]);
 
-  // Cmd+F focuses Spotlight search; Escape closes Quick-Read Drawer
+  // Cmd+F focuses Spotlight search; Escape closes Quick-Read Drawer (yielding to any upper modal)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[data-modal="true"]')) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+        if (document.querySelector('[data-modal="true"]')) return;
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
       } else if (e.key === "Escape") {
+        const modals = document.querySelectorAll('[data-modal="true"]');
+        if (modals.length > 1) return;
         if (confirmDeleteDrawer && !deletingDrawer) {
           e.preventDefault();
           setConfirmDeleteDrawer(false);
@@ -137,7 +159,7 @@ export function OverviewView({
     const target = readingPath;
     setDeletingDrawer(true);
     try {
-      await api.deleteVaultFile(target);
+      const backupId = await api.deleteVaultFile(target);
       setConfirmDeleteDrawer(false);
       setReadingPath(null);
       await onRefresh();
@@ -149,7 +171,19 @@ export function OverviewView({
           // ignore
         }
       }
-      onNotify(`Deleted ${target} (backup saved)`);
+      onNotify(`Deleted ${target.split("/").pop()}`, {
+        label: "Undo",
+        onClick: async () => {
+          try {
+            await api.restoreBackup(backupId);
+            await onRefresh();
+            onNotify(`Restored ${target.split("/").pop()}`);
+            onOpenVaultPath(target);
+          } catch (err) {
+            onNotify(`Restore failed: ${String(err)}`);
+          }
+        },
+      });
     } catch (e) {
       onNotify(`Could not delete note: ${String(e)}`);
     } finally {
@@ -217,6 +251,37 @@ export function OverviewView({
   }, [snapshot.memory_notes, snapshot.sources, snapshot.journals]);
 
   const parsedNote = useMemo(() => splitFrontmatter(readingContent), [readingContent]);
+  const drawerTitleInfo = useMemo(
+    () => extractNoteTitle(readingContent, readingPath ?? ""),
+    [readingContent, readingPath]
+  );
+
+  const pinnedPaths = snapshot.config.pinned_paths ?? [];
+  const quickContextItems = useMemo(() => {
+    const nodeByPath = new Map(snapshot.knowledge_graph.nodes.map((n) => [n.rel_path, n]));
+    const items: { rel_path: string; label: string; pinned: boolean }[] = [];
+    const seen = new Set<string>();
+    for (const p of pinnedPaths) {
+      const n = nodeByPath.get(p);
+      if (n && !seen.has(p)) {
+        seen.add(p);
+        items.push({ rel_path: p, label: n.label, pinned: true });
+      }
+    }
+    for (const [p, label] of [
+      ["MEMORY.md", "MEMORY.md"],
+      ["USER.md", "USER.md"],
+      ["04_progress/active_context.md", "active_context.md"],
+    ] as const) {
+      if (!seen.has(p) && nodeByPath.has(p)) {
+        seen.add(p);
+        items.push({ rel_path: p, label, pinned: false });
+      }
+    }
+    return items.slice(0, 8);
+  }, [pinnedPaths, snapshot.knowledge_graph.nodes]);
+
+  const vh = snapshot.vault_health;
 
   const activeListPaths = useMemo(() => {
     if (query.trim().length >= 2) {
@@ -282,15 +347,128 @@ export function OverviewView({
           </div>
         </div>
 
-        <button
-          onClick={onAutoDiscoverSyncAll}
-          disabled={syncing}
-          className="h-8 px-3.5 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 shrink-0"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
-          <span>{syncing ? "Syncing…" : "Sync"}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={onNewMemoryNote}
+            title="New memory note (⌘N)"
+            className="h-8 px-2.5 rounded-lg text-xs font-medium btn-subtle inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New</span>
+          </button>
+          <button
+            onClick={onAutoDiscoverSyncAll}
+            disabled={syncing}
+            className="h-8 px-3.5 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+            <span>{syncing ? "Syncing…" : "Sync"}</span>
+          </button>
+        </div>
       </header>
+
+      {/* Quiet Vault Hygiene Bar — ONLY renders when broken links, orphans, invalid skills, or stale claims exist */}
+      {vh && vh.total_issues > 0 && (
+        <section
+          className="rounded-xl border overflow-hidden"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+        >
+          <button
+            type="button"
+            onClick={() => setShowHygiene((v) => !v)}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-xs cursor-pointer row-interactive"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--warn)" }} />
+              <span className="font-medium truncate" style={{ color: "var(--ink)" }}>
+                Vault hygiene:{" "}
+                <span style={{ color: "var(--ink-2)", fontWeight: 400 }}>
+                  {[
+                    vh.broken_links.length > 0 ? `${vh.broken_links.length} broken link${vh.broken_links.length === 1 ? "" : "s"}` : null,
+                    vh.orphan_notes.length > 0 ? `${vh.orphan_notes.length} unlinked note${vh.orphan_notes.length === 1 ? "" : "s"}` : null,
+                    vh.invalid_skills.length > 0 ? `${vh.invalid_skills.length} skill error${vh.invalid_skills.length === 1 ? "" : "s"}` : null,
+                    vh.stale_claims.length > 0 ? `${vh.stale_claims.length} stale lock${vh.stale_claims.length === 1 ? "" : "s"}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                </span>
+              </span>
+            </span>
+            <span className="text-[11px] shrink-0" style={{ color: "var(--accent)" }}>
+              {showHygiene ? "Hide" : "Inspect"}
+            </span>
+          </button>
+
+          {showHygiene && (
+            <div
+              className="px-4 py-3 border-t space-y-2.5 text-xs"
+              style={{ borderColor: "var(--hairline)", backgroundColor: "var(--canvas)" }}
+            >
+              {vh.broken_links.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
+                    Broken wikilinks
+                  </div>
+                  {vh.broken_links.slice(0, 6).map((bl, idx) => (
+                    <button
+                      key={`${bl.source_rel}-${bl.target_raw}-${idx}`}
+                      type="button"
+                      onClick={() => onOpenVaultPath(bl.source_rel)}
+                      className="row-interactive w-full text-left px-2 py-1 rounded-md flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="font-mono text-[11px] truncate" style={{ color: "var(--ink)" }}>
+                        {bl.source_rel}
+                      </span>
+                      <span className="font-mono text-[11px] shrink-0" style={{ color: "var(--warn)" }}>
+                        [[{bl.target_raw}]]
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {vh.invalid_skills.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
+                    Skills needing frontmatter fix
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {vh.invalid_skills.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => onOpenVaultPath(p)}
+                        className="h-6 px-2 rounded-md text-[11px] font-mono cursor-pointer"
+                        style={{ backgroundColor: "var(--err-soft)", color: "var(--err)" }}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {vh.orphan_notes.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
+                    Unlinked active notes (no incoming or outgoing links)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {vh.orphan_notes.slice(0, 8).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => onOpenVaultPath(p)}
+                        className="h-6 px-2 rounded-md btn-subtle text-[11px] font-mono cursor-pointer"
+                      >
+                        {p.split("/").pop()?.replace(/\.md$/i, "")}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Conditional quiet invitation ONLY when newly installed agents are detected */}
       {snapshot.unconnected_detected.length > 0 && (
@@ -352,6 +530,25 @@ export function OverviewView({
             </button>
           )}
         </div>
+
+        {/* Quiet Root Context & Pinned Strip */}
+        {!query && quickContextItems.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {quickContextItems.map((it) => (
+              <button
+                key={it.rel_path}
+                type="button"
+                onClick={() => onOpenVaultPath(it.rel_path)}
+                title={it.rel_path}
+                className="h-7 px-2.5 rounded-lg text-[11.5px] btn-subtle inline-flex items-center gap-1.5 cursor-pointer max-w-[200px]"
+                style={{ color: it.pinned ? "var(--accent)" : "var(--ink-2)" }}
+              >
+                {it.pinned && <Pin className="w-3 h-3 shrink-0" />}
+                <span className="truncate">{it.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Live Search Hits OR Recent Memory */}
         {query.trim().length >= 2 ? (
@@ -561,6 +758,7 @@ export function OverviewView({
       {/* Editorial Quick-Read Drawer (rendered Markdown, clickable wikilinks, Escape & titlebar safe) */}
       {readingPath && (
         <div
+          data-modal="true"
           onClick={() => setReadingPath(null)}
           className="fixed inset-0 z-40 bg-black/25 flex justify-end"
         >
@@ -574,13 +772,27 @@ export function OverviewView({
             }}
           >
             <div
-              className="px-6 pt-8 pb-3.5 border-b flex items-center justify-between gap-3"
+              className="px-6 pt-8 pb-3.5 border-b flex items-start justify-between gap-3"
               style={{ borderColor: "var(--hairline)" }}
             >
-              <span className="text-xs font-mono truncate select-text" style={{ color: "var(--ink-2)" }}>
-                {readingPath}
-              </span>
+              <div className="min-w-0">
+                <div className="text-[15px] font-semibold truncate" style={{ color: "var(--ink)" }}>
+                  {loadingNote ? readingPath.split("/").pop() : drawerTitleInfo.title}
+                </div>
+                <div className="text-[11px] font-mono truncate select-text mt-0.5" style={{ color: "var(--ink-3)" }}>
+                  {readingPath}
+                </div>
+              </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onTogglePin(readingPath)}
+                  title={pinnedPaths.includes(readingPath) ? "Unpin note" : "Pin note"}
+                  className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center cursor-pointer"
+                  style={{ color: pinnedPaths.includes(readingPath) ? "var(--accent)" : "var(--ink-2)" }}
+                >
+                  <Pin className="w-3.5 h-3.5" />
+                </button>
                 {canDeleteReadingPath && (
                   <button
                     type="button"
@@ -600,7 +812,7 @@ export function OverviewView({
                   }}
                   className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <span>Open full view</span>
+                  <span>Open</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
                 <button
@@ -668,19 +880,25 @@ export function OverviewView({
                   {parsedNote.tags.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {parsedNote.tags.map((t) => (
-                        <span
+                        <button
                           key={t}
-                          className="px-2 py-0.5 rounded-full text-[11px] font-mono"
-                          style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+                          type="button"
+                          onClick={() => {
+                            setReadingPath(null);
+                            onFilterMemoryTag(t);
+                          }}
+                          className="px-2 py-0.5 rounded-full text-[11px] font-mono btn-subtle cursor-pointer"
+                          style={{ color: "var(--ink-2)" }}
                         >
                           #{t}
-                        </span>
+                        </button>
                       ))}
                     </div>
                   )}
 
                   <MarkdownView
-                    content={parsedNote.body}
+                    content={drawerTitleInfo.bodyWithoutDupH1}
+                    knownPaths={knownPaths}
                     onOpenWikilink={handleWikilink}
                   />
                 </>

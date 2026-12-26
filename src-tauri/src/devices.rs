@@ -1637,6 +1637,7 @@ mod tests {
             auto_snapshot_enabled: false,
             auto_snapshot_interval_minutes: 30,
             syncthing_url: "http://127.0.0.1:1".to_string(),
+            pinned_paths: Vec::new(),
         };
         let manifest = default_open_source_manifest();
 

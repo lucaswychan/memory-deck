@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 use crate::adapter::sync_agents;
 use crate::config::{expand_path, load_config};
 use crate::manifest::load_manifest;
-use crate::mcp::index_vault_hybrid_if_changed;
+use crate::mcp::{index_vault_hybrid_if_changed, mark_index_dirty};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VaultChangeEvent {
@@ -51,6 +51,7 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
 
             // Silent background maintenance: keep local index fresh & heal skill/memory drift
             if !only_device_presence {
+                mark_index_dirty();
                 if let Ok(manifest) = load_manifest(vault) {
                     let idx = expand_path(&manifest.mcp_server.index_dir, Some(vault));
                     let _ = index_vault_hybrid_if_changed(

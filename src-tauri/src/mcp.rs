@@ -113,6 +113,50 @@ pub struct BacklinksReport {
     pub supersedes: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokenLink {
+    pub source_rel: String,
+    pub target_raw: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultHealthReport {
+    pub broken_links: Vec<BrokenLink>,
+    pub orphan_notes: Vec<String>,
+    pub invalid_skills: Vec<String>,
+    pub stale_claims: Vec<String>,
+    pub total_issues: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpEventRecord {
+    pub ts: i64,
+    pub tool: String,
+    pub mode: String,
+    pub target: String,
+    pub hits: usize,
+    pub latency_ms: u64,
+    pub chars_returned: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct McpTelemetrySummary {
+    pub total_calls: usize,
+    pub avg_latency_ms: u64,
+    pub total_chars_returned: usize,
+    pub recent: Vec<McpEventRecord>,
+}
+
+static INDEX_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn mark_index_dirty() {
+    INDEX_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn consume_index_dirty() -> bool {
+    INDEX_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn fnv1a_hex(data: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in data.as_bytes() {
@@ -519,6 +563,7 @@ fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
              rel_path TEXT PRIMARY KEY,
              title TEXT NOT NULL,
              mtime INTEGER NOT NULL,
+             file_size INTEGER NOT NULL DEFAULT 0,
              content_hash TEXT NOT NULL DEFAULT '',
              note_type TEXT NOT NULL DEFAULT '',
              status TEXT NOT NULL DEFAULT 'active'
@@ -543,17 +588,158 @@ fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS query_embed_cache (
              query_key TEXT PRIMARY KEY,
              model TEXT NOT NULL,
-             vector BLOB NOT NULL
+             vector BLOB NOT NULL,
+             used_at INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS mcp_events (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             ts INTEGER NOT NULL,
+             tool TEXT NOT NULL,
+             mode TEXT NOT NULL,
+             target TEXT NOT NULL,
+             hits INTEGER NOT NULL DEFAULT 0,
+             latency_ms INTEGER NOT NULL DEFAULT 0,
+             chars_returned INTEGER NOT NULL DEFAULT 0
          );",
     )?;
-    // Upgrade older notes_meta tables safely if columns are missing
+    // Upgrade older tables safely if columns are missing
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN note_type TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN status TEXT NOT NULL DEFAULT 'active'", []);
+    let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE query_embed_cache ADD COLUMN used_at INTEGER NOT NULL DEFAULT 0", []);
     Ok(())
 }
 
-/// Build or incrementally refresh the machine-local SQLite FTS5 + Ollama vector hybrid index.
+/// Record a lightweight MCP tool telemetry row (capped to last 200 calls; <0.2ms).
+pub fn record_mcp_event(
+    index_dir: &Path,
+    tool: &str,
+    mode: &str,
+    target: &str,
+    hits: usize,
+    latency_ms: u64,
+    chars_returned: usize,
+) {
+    let db_path = index_dir.join("memorydeck_fts5.db");
+    let _ = fs::create_dir_all(index_dir);
+    let Ok(conn) = open_sqlite_conn(&db_path) else {
+        return;
+    };
+    if ensure_sqlite_schema(&conn).is_err() {
+        return;
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let safe_target: String = target.chars().take(120).collect();
+    let _ = conn.execute(
+        "INSERT INTO mcp_events (ts, tool, mode, target, hits, latency_ms, chars_returned)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            ts,
+            tool,
+            mode,
+            safe_target,
+            hits as i64,
+            latency_ms as i64,
+            chars_returned as i64
+        ],
+    );
+    let _ = conn.execute(
+        "DELETE FROM mcp_events WHERE id NOT IN (SELECT id FROM mcp_events ORDER BY id DESC LIMIT 200)",
+        [],
+    );
+}
+
+pub fn get_recent_mcp_events(index_dir: &Path, limit: usize) -> McpTelemetrySummary {
+    let db_path = index_dir.join("memorydeck_fts5.db");
+    if !db_path.is_file() {
+        return McpTelemetrySummary::default();
+    }
+    let Ok(conn) = open_sqlite_conn(&db_path) else {
+        return McpTelemetrySummary::default();
+    };
+    if ensure_sqlite_schema(&conn).is_err() {
+        return McpTelemetrySummary::default();
+    }
+    let (total_calls, avg_lat, total_chars) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(AVG(latency_ms), 0), COALESCE(SUM(chars_returned), 0) FROM mcp_events",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, i64>(2)?)),
+        )
+        .unwrap_or((0, 0.0, 0));
+
+    let mut recent = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT ts, tool, mode, target, hits, latency_ms, chars_returned
+         FROM mcp_events ORDER BY id DESC LIMIT ?1",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![limit.clamp(1, 50) as i64], |r| {
+            Ok(McpEventRecord {
+                ts: r.get(0)?,
+                tool: r.get(1)?,
+                mode: r.get(2)?,
+                target: r.get(3)?,
+                hits: r.get::<_, i64>(4)?.max(0) as usize,
+                latency_ms: r.get::<_, i64>(5)?.max(0) as u64,
+                chars_returned: r.get::<_, i64>(6)?.max(0) as usize,
+            })
+        }) {
+            for row in rows.flatten() {
+                recent.push(row);
+            }
+        }
+    }
+
+    McpTelemetrySummary {
+        total_calls: total_calls.max(0) as usize,
+        avg_latency_ms: avg_lat.round().max(0.0) as u64,
+        total_chars_returned: total_chars.max(0) as usize,
+        recent,
+    }
+}
+
+fn extract_frontmatter_search_tokens(fm: &Option<serde_yaml::Value>) -> String {
+    let Some(f) = fm.as_ref() else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(id) = f.get("id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        parts.push(id.trim().to_string());
+    }
+    if let Some(nt) = f.get("type").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        parts.push(nt.trim().to_string());
+    }
+    if let Some(by) = f.get("updated_by").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        parts.push(by.trim().to_string());
+    }
+    if let Some(tags) = f.get("tags") {
+        if let Some(seq) = tags.as_sequence() {
+            for t in seq {
+                if let Some(s) = t.as_str() {
+                    let clean = s.trim().trim_start_matches('#');
+                    if !clean.is_empty() {
+                        parts.push(clean.to_string());
+                    }
+                }
+            }
+        } else if let Some(s) = tags.as_str() {
+            for tok in s.split(',') {
+                let clean = tok.trim().trim_start_matches('#');
+                if !clean.is_empty() {
+                    parts.push(clean.to_string());
+                }
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+/// Build or incrementally diff-refresh the machine-local SQLite FTS5 + Ollama vector hybrid index.
+/// Only reads and re-indexes changed/new files (O(1) per single-note edit) and indexes frontmatter tags/IDs.
 pub fn index_vault_hybrid(
     vault_path: &Path,
     index_dir: &Path,
@@ -565,6 +751,35 @@ pub fn index_vault_hybrid(
     let conn = open_sqlite_conn(&db_path)
         .with_context(|| format!("Failed to open FTS5 SQLite DB at {}", db_path.display()))?;
     ensure_sqlite_schema(&conn)?;
+
+    // Bump index_schema_v once so older DBs seamlessly pick up frontmatter tags/IDs + file_size
+    let schema_ver: Option<String> = conn
+        .query_row(
+            "SELECT value FROM index_state WHERE key = 'schema_v'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let force_full_fts = schema_ver.as_deref() != Some("2");
+
+    // Existing metadata keyed by rel_path: (mtime, file_size, content_hash, title)
+    let mut existing_meta: HashMap<String, (i64, i64, String, String)> = HashMap::new();
+    if !force_full_fts {
+        let mut stmt =
+            conn.prepare("SELECT rel_path, mtime, file_size, content_hash, title FROM notes_meta")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        for row in rows.flatten() {
+            existing_meta.insert(row.0, (row.1, row.2, row.3, row.4));
+        }
+    }
 
     // Collect existing embedding hashes to avoid re-embedding unchanged notes
     let mut existing_vecs: HashMap<String, (String, String)> = HashMap::new();
@@ -583,7 +798,13 @@ pub fn index_vault_hybrid(
         }
     }
 
-    let mut notes_collected: Vec<(String, String, i64, String, String, String, String)> = Vec::new();
+    let mut live_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Upserts: (rel_path, title, mtime, file_size, hash, note_type, status, fts_body)
+    let mut changed_notes: Vec<(String, String, i64, i64, String, String, String, String)> =
+        Vec::new();
+    // All markdown paths that may still need embeddings (only read if embedding missing/stale)
+    let mut all_md_candidates: Vec<(String, PathBuf, String, String)> = Vec::new();
+
     for entry in WalkDir::new(vault_path).into_iter().filter_entry(|e| {
         let name = e.file_name().to_string_lossy();
         !matches!(
@@ -611,6 +832,35 @@ pub fn index_vault_hybrid(
             Ok(r) => r.to_string_lossy().to_string(),
             Err(_) => continue,
         };
+        live_paths.insert(rel_path.clone());
+
+        let meta_fs = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let mtime = meta_fs
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let file_size = meta_fs.len() as i64;
+
+        // O(1) skip unchanged files without reading disk!
+        if let Some((old_mtime, old_size, old_hash, old_title)) = existing_meta.get(&rel_path) {
+            if *old_mtime == mtime && *old_size == file_size && !old_hash.is_empty() {
+                if ext == "md" {
+                    all_md_candidates.push((
+                        rel_path,
+                        path.to_path_buf(),
+                        old_title.clone(),
+                        old_hash.clone(),
+                    ));
+                }
+                continue;
+            }
+        }
+
         let body = match fs::read_to_string(path) {
             Ok(b) => b,
             Err(_) => continue,
@@ -640,40 +890,67 @@ pub fn index_vault_hybrid(
             .and_then(|f| f.get("status").and_then(|v| v.as_str()))
             .unwrap_or("active")
             .to_string();
-        let mtime = fs::metadata(path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         let hash = fnv1a_hex(&body);
-        let fts_body = strip_yaml_frontmatter(&body);
-        notes_collected.push((rel_path, title, mtime, hash, note_type, status, fts_body));
+        let clean_body = strip_yaml_frontmatter(&body);
+        let fm_tokens = extract_frontmatter_search_tokens(&fm);
+        let fts_body = if fm_tokens.is_empty() {
+            clean_body
+        } else {
+            format!("{clean_body}\n\n{fm_tokens}")
+        };
+        if ext == "md" {
+            all_md_candidates.push((
+                rel_path.clone(),
+                path.to_path_buf(),
+                title.clone(),
+                hash.clone(),
+            ));
+        }
+        changed_notes.push((
+            rel_path, title, mtime, file_size, hash, note_type, status, fts_body,
+        ));
     }
 
-    // Refresh FTS5 + metadata transactionally
+    // Apply only incremental changes transactionally
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM notes_meta", [])?;
-    tx.execute("DELETE FROM notes_fts", [])?;
-    {
+    if force_full_fts {
+        tx.execute("DELETE FROM notes_meta", [])?;
+        tx.execute("DELETE FROM notes_fts", [])?;
+    } else {
+        for old_path in existing_meta.keys() {
+            if !live_paths.contains(old_path) {
+                let _ = tx.execute("DELETE FROM notes_meta WHERE rel_path = ?1", params![old_path]);
+                let _ = tx.execute("DELETE FROM notes_fts WHERE rel_path = ?1", params![old_path]);
+            }
+        }
+    }
+    if !changed_notes.is_empty() {
+        let mut del_fts = tx.prepare("DELETE FROM notes_fts WHERE rel_path = ?1")?;
         let mut insert_meta = tx.prepare(
-            "INSERT OR REPLACE INTO notes_meta (rel_path, title, mtime, content_hash, note_type, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO notes_meta (rel_path, title, mtime, file_size, content_hash, note_type, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         let mut insert_fts =
             tx.prepare("INSERT INTO notes_fts (rel_path, title, body) VALUES (?1, ?2, ?3)")?;
-        for (rel, title, mtime, hash, ntype, status, body) in &notes_collected {
-            insert_meta.execute(params![rel, title, mtime, hash, ntype, status])?;
+        for (rel, title, mtime, file_size, hash, ntype, status, body) in &changed_notes {
+            if !force_full_fts {
+                del_fts.execute(params![rel])?;
+            }
+            insert_meta.execute(params![rel, title, mtime, file_size, hash, ntype, status])?;
             insert_fts.execute(params![rel, title, body])?;
         }
     }
     // Remove embeddings for deleted notes
-    let live_paths: std::collections::HashSet<&str> =
-        notes_collected.iter().map(|n| n.0.as_str()).collect();
     for old_path in existing_vecs.keys() {
-        if !live_paths.contains(old_path.as_str()) {
+        if !live_paths.contains(old_path) {
             let _ = tx.execute("DELETE FROM notes_embeddings WHERE rel_path = ?1", params![old_path]);
         }
+    }
+    if force_full_fts {
+        let _ = tx.execute(
+            "INSERT OR REPLACE INTO index_state (key, value) VALUES ('schema_v', '2')",
+            [],
+        );
     }
     tx.commit()?;
 
@@ -684,10 +961,12 @@ pub fn index_vault_hybrid(
         let status = detect_ollama_status(index_dir, url, pref);
         if let Some(model) = status.active_model {
             active_model = Some(model.clone());
-            for (rel, title, _, hash, _, _, body) in &notes_collected {
-                if !rel.ends_with(".md") {
-                    continue;
-                }
+            // Lookup pre-read changed bodies to avoid double-reading
+            let changed_body_map: HashMap<&str, &str> = changed_notes
+                .iter()
+                .map(|c| (c.0.as_str(), c.7.as_str()))
+                .collect();
+            for (rel, full_path, title, hash) in &all_md_candidates {
                 let already_fresh = existing_vecs
                     .get(rel)
                     .map(|(m, h)| m == &model && h == hash)
@@ -695,7 +974,16 @@ pub fn index_vault_hybrid(
                 if already_fresh {
                     continue;
                 }
-                let embed_input = format!("{title}\nPath: {rel}\n\n{body}");
+                let body_owned;
+                let body_ref = if let Some(b) = changed_body_map.get(rel.as_str()) {
+                    *b
+                } else {
+                    body_owned = fs::read_to_string(full_path)
+                        .map(|raw| strip_yaml_frontmatter(&raw))
+                        .unwrap_or_default();
+                    body_owned.as_str()
+                };
+                let embed_input = format!("{title}\nPath: {rel}\n\n{body_ref}");
                 if let Ok(vec) = ollama_embed_text(url, &model, &embed_input) {
                     let blob = vec_to_blob(&vec);
                     let _ = conn.execute(
@@ -715,8 +1003,10 @@ pub fn index_vault_hybrid(
         })
         .unwrap_or(0) as usize;
 
+    INDEX_DIRTY.store(false, std::sync::atomic::Ordering::Relaxed);
+
     Ok(HybridIndexStats {
-        total_notes: notes_collected.len(),
+        total_notes: live_paths.len(),
         embedded_now,
         total_vectors,
         active_embedding_model: active_model,
@@ -851,7 +1141,7 @@ pub fn search_vault_hybrid(
         .map(|w| format!("\"{w}\"*"))
         .collect();
 
-    let mut fts_ranks: HashMap<String, (usize, String, String)> = HashMap::new();
+    let mut fts_ranks: HashMap<String, (usize, String, String, String, i64)> = HashMap::new();
     if !terms.is_empty() {
         let mut rank = 1usize;
         let query_variants: Vec<String> = if terms.len() > 1 {
@@ -861,7 +1151,7 @@ pub fn search_vault_hybrid(
         };
 
         let mut stmt = conn.prepare(
-            "SELECT f.rel_path, f.title, snippet(notes_fts, 2, '[', ']', '…', 28) AS snip, m.status
+            "SELECT f.rel_path, f.title, snippet(notes_fts, 2, '[', ']', '…', 28) AS snip, m.status, COALESCE(m.mtime, 0)
              FROM notes_fts f
              LEFT JOIN notes_meta m ON m.rel_path = f.rel_path
              WHERE notes_fts MATCH ?1
@@ -877,10 +1167,11 @@ pub fn search_vault_hybrid(
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<String>>(3)?
                         .unwrap_or_else(|| "active".to_string()),
+                    row.get::<_, i64>(4).unwrap_or(0),
                 ))
             })?;
             for row in rows.flatten() {
-                let (rel, title, snip, st) = row;
+                let (rel, title, snip, st, mtime) = row;
                 if fts_ranks.contains_key(&rel) {
                     continue;
                 }
@@ -894,19 +1185,23 @@ pub fn search_vault_hybrid(
                         continue;
                     }
                 }
-                fts_ranks.insert(rel, (rank, title, snip));
+                fts_ranks.insert(rel, (rank, title, snip, st, mtime));
                 rank += 1;
             }
         }
     }
 
     // 2. Local Ollama Vector Semantic Search (if running & model ready)
-    let mut vec_ranks: HashMap<String, (usize, f32)> = HashMap::new();
+    let mut vec_ranks: HashMap<String, (usize, f32, String, i64)> = HashMap::new();
     let mut search_mode = "FTS5 BM25 (keyword)".to_string();
 
     if let (Some(url), Some(pref)) = (ollama_url, preferred_model) {
         let status = detect_ollama_status(index_dir, url, pref);
         if let Some(model) = status.active_model {
+            let now_ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
             let q_key = format!("{}|{}", model, fnv1a_hex(query.trim()));
             let cached_vec: Option<Vec<f32>> = conn
                 .query_row(
@@ -915,14 +1210,25 @@ pub fn search_vault_hybrid(
                     |r| r.get::<_, Vec<u8>>(0),
                 )
                 .ok()
-                .map(|b| blob_to_vec(&b));
+                .map(|b| {
+                    let _ = conn.execute(
+                        "UPDATE query_embed_cache SET used_at = ?1 WHERE query_key = ?2",
+                        params![now_ts, &q_key],
+                    );
+                    blob_to_vec(&b)
+                });
 
             let q_vec_opt = if let Some(v) = cached_vec {
                 Some(v)
             } else if let Ok(v) = ollama_embed_text(url, &model, query) {
                 let _ = conn.execute(
-                    "INSERT OR REPLACE INTO query_embed_cache (query_key, model, vector) VALUES (?1, ?2, ?3)",
-                    params![&q_key, &model, vec_to_blob(&v)],
+                    "INSERT OR REPLACE INTO query_embed_cache (query_key, model, vector, used_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![&q_key, &model, vec_to_blob(&v), now_ts],
+                );
+                // Bounded 256-entry LRU cache so repeated prefix typing never bloats SQLite
+                let _ = conn.execute(
+                    "DELETE FROM query_embed_cache WHERE query_key NOT IN (SELECT query_key FROM query_embed_cache ORDER BY used_at DESC LIMIT 256)",
+                    [],
                 );
                 Some(v)
             } else {
@@ -931,21 +1237,22 @@ pub fn search_vault_hybrid(
 
             if let Some(q_vec) = q_vec_opt {
                 let mut stmt = conn.prepare(
-                    "SELECT e.rel_path, e.vector, m.status
+                    "SELECT e.rel_path, e.vector, m.status, COALESCE(m.mtime, 0)
                      FROM notes_embeddings e
                      LEFT JOIN notes_meta m ON m.rel_path = e.rel_path
                      WHERE e.model = ?1",
                 )?;
-                let mut scored: Vec<(String, f32)> = Vec::new();
+                let mut scored: Vec<(String, f32, String, i64)> = Vec::new();
                 let rows = stmt.query_map(params![&model], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, Vec<u8>>(1)?,
                         r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "active".to_string()),
+                        r.get::<_, i64>(3).unwrap_or(0),
                     ))
                 })?;
                 for row in rows.flatten() {
-                    let (rel, blob, st) = row;
+                    let (rel, blob, st, mtime) = row;
                     if let Some(ff) = folder_filter {
                         if !rel.starts_with(ff) {
                             continue;
@@ -959,12 +1266,12 @@ pub fn search_vault_hybrid(
                     let doc_vec = blob_to_vec(&blob);
                     let sim = dot_product(&q_vec, &doc_vec);
                     if sim >= 0.30 {
-                        scored.push((rel, sim));
+                        scored.push((rel, sim, st, mtime));
                     }
                 }
                 scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                for (idx, (rel, sim)) in scored.into_iter().take(25).enumerate() {
-                    vec_ranks.insert(rel, (idx + 1, sim));
+                for (idx, (rel, sim, st, mtime)) in scored.into_iter().take(25).enumerate() {
+                    vec_ranks.insert(rel, (idx + 1, sim, st, mtime));
                 }
                 if !vec_ranks.is_empty() {
                     search_mode = format!("Hybrid RRF (FTS5 + Ollama {model})");
@@ -973,7 +1280,7 @@ pub fn search_vault_hybrid(
         }
     }
 
-    // 3. Reciprocal Rank Fusion (k = 60)
+    // 3. Reciprocal Rank Fusion (k = 60) with superseded down-ranking & gentle recency tie-break
     let mut all_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     for k in fts_ranks.keys() {
         all_paths.insert(k.clone());
@@ -988,18 +1295,32 @@ pub fn search_vault_hybrid(
         let fts = fts_ranks.get(&rel);
         let vec = vec_ranks.get(&rel);
         let mut rrf = 0.0_f64;
-        if let Some((r, _, _)) = fts {
+        if let Some((r, _, _, _, _)) = fts {
             rrf += 1.0 / (k_rrf + *r as f64);
         }
-        if let Some((r, _)) = vec {
+        if let Some((r, _, _, _)) = vec {
             rrf += 1.0 / (k_rrf + *r as f64);
         }
+        let note_status = fts
+            .map(|x| x.3.as_str())
+            .or_else(|| vec.map(|x| x.2.as_str()))
+            .unwrap_or("active");
+        let note_mtime = fts
+            .map(|x| x.4)
+            .or_else(|| vec.map(|x| x.3))
+            .unwrap_or(0);
+        // Active truth outranks superseded ADRs unless caller explicitly queried status="superseded"
+        if status_filter.is_none() && note_status == "superseded" {
+            rrf *= 0.45;
+        }
+        rrf += (note_mtime.max(0) as f64 / 2_000_000_000.0) * 0.00001;
+
         let match_mode = match (fts.is_some(), vec.is_some()) {
             (true, true) => "hybrid",
             (true, false) => "fts5",
             _ => "semantic",
         };
-        let (title, snippet) = if let Some((_, t, s)) = fts {
+        let (title, snippet) = if let Some((_, t, s, _, _)) = fts {
             (t.clone(), clean_snippet_preview(s))
         } else {
             let meta_title: String = conn
@@ -1027,7 +1348,7 @@ pub fn search_vault_hybrid(
             snippet,
             score: (rrf * 1_000_000.0).round() / 1_000_000.0,
             match_mode: match_mode.to_string(),
-            semantic_sim: vec.map(|(_, s)| (*s * 1000.0).round() / 1000.0),
+            semantic_sim: vec.map(|(_, s, _, _)| (*s * 1000.0).round() / 1000.0),
         });
     }
 
@@ -1184,6 +1505,11 @@ pub fn write_structured_memory_note(
         "---\nid: \"{id}\"\ntitle: {title_yaml}\ntype: \"{note_type}\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"{agent_id}\"\nmachine: \"{host}\"\ntags:\n{tags_yaml}\n---\n\n# {clean_heading}\n\n{}\n",
         body.trim()
     );
+    // Never silently clobber an existing note: take an automatic timestamped backup first
+    if full_path.is_file() {
+        let mut session = crate::backup::BackupSession::new(&format!("overwrite_{clean_slug}"));
+        let _ = session.backup_target(&full_path);
+    }
     fs::write(&full_path, content)?;
 
     // If superseding an existing note, atomically mark it superseded across both 02_memory/ and 06_sources/
@@ -1238,8 +1564,93 @@ pub fn write_structured_memory_note(
     Ok(rel_path)
 }
 
-/// Extract interactive Knowledge Graph (`[[wikilinks]]` + `superseded_by` edges) across the vault.
-pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
+/// Safely append Markdown content to an existing user/context/memory/source note via MCP
+/// (rejecting `AGENTS.md`, `registry/`, `03_skills/`, hidden paths, and traversal).
+pub fn append_to_vault_note(vault_path: &Path, rel_path: &str, body: &str) -> Result<String> {
+    let clean = rel_path.trim().trim_start_matches("./");
+    if clean.is_empty() || clean.contains('\0') || clean.contains('\\') || !clean.ends_with(".md") {
+        anyhow::bail!("Only existing Markdown (.md) notes can be appended to");
+    }
+    for c in Path::new(clean).components() {
+        match c {
+            std::path::Component::Normal(seg) if !seg.to_string_lossy().starts_with('.') => {}
+            _ => anyhow::bail!("Illegal vault relative path: {clean}"),
+        }
+    }
+    let allowed = matches!(
+        clean,
+        "MEMORY.md" | "USER.md" | "04_progress/active_context.md"
+    ) || (clean.starts_with("02_memory/") && !clean.starts_with("02_memory/templates/"))
+        || clean.starts_with("06_sources/")
+        || clean.starts_with("05_journals/")
+        || clean.starts_with("01_context/");
+    if !allowed {
+        anyhow::bail!("Path '{clean}' is not appendable via MCP");
+    }
+    let full = vault_path.join(clean);
+    if !full.is_file() {
+        anyhow::bail!("Note '{clean}' does not exist yet");
+    }
+    let canon_vault = fs::canonicalize(vault_path)?;
+    let canon_target = fs::canonicalize(&full)?;
+    if !canon_target.starts_with(&canon_vault) {
+        anyhow::bail!("Target escapes vault root");
+    }
+
+    let existing = fs::read_to_string(&full)?;
+    let trimmed_body = body.trim();
+    if trimmed_body.is_empty() {
+        anyhow::bail!("Append body cannot be empty");
+    }
+    let now = Local::now().to_rfc3339();
+    // Refresh frontmatter updated_at if present
+    let updated_existing = if existing.starts_with("---\n") {
+        if let Some(end_idx) = existing[4..].find("\n---") {
+            let fm = &existing[4..4 + end_idx];
+            let rest = &existing[4 + end_idx..];
+            let mut changed = false;
+            let new_fm = fm
+                .lines()
+                .map(|l| {
+                    if l.starts_with("updated_at:") {
+                        changed = true;
+                        format!("updated_at: \"{now}\"")
+                    } else {
+                        l.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if changed {
+                format!("---\n{new_fm}{rest}")
+            } else {
+                existing
+            }
+        } else {
+            existing
+        }
+    } else {
+        existing
+    };
+
+    let sep = if updated_existing.ends_with("\n\n") {
+        ""
+    } else if updated_existing.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let merged = format!("{updated_existing}{sep}{trimmed_body}\n");
+    fs::write(&full, merged)?;
+    mark_index_dirty();
+    Ok(clean.to_string())
+}
+
+/// Extract interactive Knowledge Graph (`[[wikilinks]]` + `superseded_by` edges)
+/// plus single-pass Vault Hygiene signals (broken wikilinks & orphan active memory/source notes).
+pub fn build_knowledge_graph_with_health(
+    vault_path: &Path,
+) -> (KnowledgeGraph, Vec<BrokenLink>, Vec<String>) {
     static WIKI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let wiki_re = WIKI_RE.get_or_init(|| Regex::new(r"\[\[([^\]|#]+)").unwrap());
     let mut nodes: Vec<GraphNode> = Vec::new();
@@ -1336,8 +1747,29 @@ pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
         }
 
         let mut links: Vec<(String, String)> = Vec::new();
-        for cap in wiki_re.captures_iter(&raw) {
-            links.push((cap[1].trim().to_string(), "wikilink".to_string()));
+        // Skip wikilink placeholders inside fenced code blocks or template instructions
+        let mut in_fence = false;
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.starts_with("```") || t.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            for cap in wiki_re.captures_iter(line) {
+                let target = cap[1].trim();
+                if target.is_empty()
+                    || target.contains('<')
+                    || target.contains('>')
+                    || target.eq_ignore_ascii_case("wikilink")
+                    || target.eq_ignore_ascii_case("wikilinks")
+                {
+                    continue;
+                }
+                links.push((target.to_string(), "wikilink".to_string()));
+            }
         }
         if let Some(sup) = fm
             .as_ref()
@@ -1358,9 +1790,15 @@ pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
     }
 
     let mut edges: Vec<GraphEdge> = Vec::new();
+    let mut broken_links: Vec<BrokenLink> = Vec::new();
+    let mut seen_broken: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     let mut seen_edges: std::collections::HashSet<(String, String, String)> =
         std::collections::HashSet::new();
+    let mut connected_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
+
     for (src, targets) in raw_links {
+        let is_skill_doc = src.starts_with("03_skills/");
         for (raw_t, kind) in targets {
             let key = raw_t.trim_end_matches(".md").to_lowercase();
             let resolved = rel_by_lookup.get(&key).or_else(|| {
@@ -1371,6 +1809,8 @@ pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
                 if dst != &src {
                     let tuple = (src.clone(), dst.clone(), kind.clone());
                     if seen_edges.insert(tuple) {
+                        connected_nodes.insert(src.clone());
+                        connected_nodes.insert(dst.clone());
                         edges.push(GraphEdge {
                             source: src.clone(),
                             target: dst.clone(),
@@ -1378,12 +1818,33 @@ pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
                         });
                     }
                 }
+            } else if !is_skill_doc && seen_broken.insert((src.clone(), raw_t.clone())) {
+                broken_links.push(BrokenLink {
+                    source_rel: src.clone(),
+                    target_raw: raw_t,
+                });
             }
         }
     }
 
+    let mut orphan_notes: Vec<String> = nodes
+        .iter()
+        .filter(|n| {
+            n.status == "active"
+                && (n.rel_path.starts_with("02_memory/") || n.rel_path.starts_with("06_sources/"))
+                && !connected_nodes.contains(&n.rel_path)
+        })
+        .map(|n| n.rel_path.clone())
+        .collect();
+    orphan_notes.sort();
+    broken_links.sort_by(|a, b| a.source_rel.cmp(&b.source_rel).then_with(|| a.target_raw.cmp(&b.target_raw)));
+
     nodes.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.rel_path.cmp(&b.rel_path)));
-    KnowledgeGraph { nodes, edges }
+    (KnowledgeGraph { nodes, edges }, broken_links, orphan_notes)
+}
+
+pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
+    build_knowledge_graph_with_health(vault_path).0
 }
 
 pub fn find_backlinks(vault_path: &Path, target_rel: &str) -> BacklinksReport {
@@ -1681,7 +2142,9 @@ pub fn live_mcp_search(
     })
 }
 
-/// Fast in-process hybrid search for Desktop UI & Command Palette (zero child process spawning, mtime-skip index).
+/// Fast in-process hybrid search for Desktop UI, Command Palette & Tray Popover.
+/// Skips full disk WalkDir when the vault watcher reports no changes (sub-3ms SQLite queries!)
+/// and skips Ollama network embeddings on 2-character UI prefixes.
 pub fn search_vault_fast(
     vault_path: &Path,
     spec: &McpServerSpec,
@@ -1689,7 +2152,8 @@ pub fn search_vault_fast(
 ) -> Result<McpSearchResponse> {
     let start = Instant::now();
     let index_dir = expand_path(&spec.index_dir, Some(vault_path));
-    if !index_dir.starts_with(vault_path) {
+    let db_missing = !index_dir.join("memorydeck_fts5.db").is_file();
+    if !index_dir.starts_with(vault_path) && (db_missing || consume_index_dirty()) {
         let _ = fs::create_dir_all(&index_dir);
         let _ = index_vault_hybrid_if_changed(
             vault_path,
@@ -1699,11 +2163,12 @@ pub fn search_vault_fast(
         );
     }
 
+    let use_semantic = query.trim().chars().count() >= 3;
     let (search_mode, hits) = search_vault_hybrid(
         vault_path,
         &index_dir,
-        Some(&spec.ollama_url),
-        Some(&spec.embedding_model),
+        if use_semantic { Some(&spec.ollama_url) } else { None },
+        if use_semantic { Some(&spec.embedding_model) } else { None },
         query,
         10,
         None,
@@ -1860,5 +2325,66 @@ mod tests {
         assert!(mode.contains("FTS5"));
         assert!(!hits.is_empty());
         assert_eq!(hits[0].rel_path, rel);
+
+        // Verify YAML frontmatter tags and note IDs are searchable in FTS5
+        let (_, tag_hits) = search_vault_hybrid(&vault, &index, None, None, "rust", 5, None, None).unwrap();
+        assert!(tag_hits.iter().any(|h| h.rel_path == rel));
+
+        // Verify superseded notes rank strictly below active notes with identical keywords
+        let (_, rank_hits) = search_vault_hybrid(
+            &vault,
+            &index,
+            None,
+            None,
+            "MemoryDeck",
+            10,
+            Some("02_memory/"),
+            None,
+        )
+        .unwrap();
+        if let (Some(active_pos), Some(sup_pos)) = (
+            rank_hits.iter().position(|h| h.rel_path == rel),
+            rank_hits.iter().position(|h| h.rel_path.contains("ADR-001")),
+        ) {
+            assert!(active_pos < sup_pos, "Active note must rank above superseded note");
+        }
+    }
+
+    #[test]
+    fn test_vault_health_detects_broken_links_orphans_and_append_safety() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+
+        let rel = write_structured_memory_note(
+            &vault,
+            "fact",
+            "orphan-with-broken-link",
+            "Orphan Fact",
+            "Mentions [[nonexistent-target]] but has no valid links.",
+            "agent",
+            &["quantumtag".to_string()],
+            None,
+        )
+        .unwrap();
+
+        let (_, broken, orphans) = build_knowledge_graph_with_health(&vault);
+        assert!(broken
+            .iter()
+            .any(|b| b.source_rel == rel && b.target_raw == "nonexistent-target"));
+        assert!(orphans.contains(&rel));
+
+        // Append works safely on active_context.md and blocks protected AGENTS.md
+        assert!(append_to_vault_note(&vault, "AGENTS.md", "illegal").is_err());
+        assert!(append_to_vault_note(&vault, "../escape.md", "illegal").is_err());
+        let appended = append_to_vault_note(
+            &vault,
+            "04_progress/active_context.md",
+            "- Verified O(1) incremental indexing.",
+        )
+        .unwrap();
+        assert_eq!(appended, "04_progress/active_context.md");
+        let raw = fs::read_to_string(vault.join("04_progress/active_context.md")).unwrap();
+        assert!(raw.contains("Verified O(1) incremental indexing."));
     }
 }

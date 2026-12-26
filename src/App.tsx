@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { PanelLeftOpen } from "lucide-react";
 import { api } from "./api";
-import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport } from "./types";
+import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport, ToastAction } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { OverviewView } from "./components/OverviewView";
 
@@ -47,6 +47,8 @@ function isPlaybookPath(relPath: string): boolean {
     relPath === "AGENTS.md" ||
     relPath === "MEMORY.md" ||
     relPath === "USER.md" ||
+    relPath === "04_progress/active_context.md" ||
+    relPath.startsWith("01_context/") ||
     relPath.startsWith("registry/") ||
     relPath.startsWith("03_skills/")
   );
@@ -98,19 +100,26 @@ function DashboardApp() {
     if (typeof window === "undefined") return false;
     return localStorage.getItem("memorydeck-sidebar-collapsed") === "true";
   });
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; action?: ToastAction } | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [vaultRevision, setVaultRevision] = useState(0);
+  const [lastChangedPaths, setLastChangedPaths] = useState<string[]>([]);
 
   const [requestedMemoryPath, setRequestedMemoryPath] = useState<string | null>(null);
   const [requestedSourcePath, setRequestedSourcePath] = useState<string | null>(null);
   const [requestedPlaybookPath, setRequestedPlaybookPath] = useState<string | null>(null);
+  const [requestedMemoryTag, setRequestedMemoryTag] = useState<string | null>(null);
   const [createNoteSignal, setCreateNoteSignal] = useState(0);
   const [createSourceSignal, setCreateSourceSignal] = useState(0);
   const [createSkillSignal, setCreateSkillSignal] = useState(0);
   const [playbooksDirty, setPlaybooksDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [sourcesDirty, setSourcesDirty] = useState(false);
-  const [pendingNav, setPendingNav] = useState<{ tab: NavTab; path?: string } | null>(null);
+  const [pendingNav, setPendingNav] = useState<{
+    tab: NavTab;
+    path?: string;
+    createIntent?: "note" | "source" | "skill";
+  } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
   const refreshInFlightRef = useRef(false);
@@ -154,15 +163,18 @@ function DashboardApp() {
     return () => window.clearTimeout(t);
   }, []);
 
-  const notify = useCallback((msg: string) => {
+  const notify = useCallback((message: string, action?: ToastAction) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
-    setToast(msg);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 4200);
+    setToast({ message, action });
+    toastTimerRef.current = window.setTimeout(
+      () => {
+        setToast(null);
+        toastTimerRef.current = null;
+      },
+      action ? 6800 : 4200
+    );
   }, []);
 
   // Coalesced snapshot refresh: prevents overlapping watcher + mutation refresh stampedes
@@ -187,22 +199,28 @@ function DashboardApp() {
     }
   }, []);
 
-  const commitNavigation = useCallback((targetTab: NavTab, path?: string) => {
-    setPlaybooksDirty(false);
-    setMemoryDirty(false);
-    setSourcesDirty(false);
-    setPendingNav(null);
-    if (path) {
-      if (targetTab === "playbooks") {
-        setRequestedPlaybookPath(path);
-      } else if (targetTab === "sources") {
-        setRequestedSourcePath(path);
-      } else if (targetTab === "memory") {
-        setRequestedMemoryPath(path);
+  const commitNavigation = useCallback(
+    (targetTab: NavTab, path?: string, createIntent?: "note" | "source" | "skill") => {
+      setPlaybooksDirty(false);
+      setMemoryDirty(false);
+      setSourcesDirty(false);
+      setPendingNav(null);
+      if (path) {
+        if (targetTab === "playbooks") {
+          setRequestedPlaybookPath(path);
+        } else if (targetTab === "sources") {
+          setRequestedSourcePath(path);
+        } else if (targetTab === "memory") {
+          setRequestedMemoryPath(path);
+        }
       }
-    }
-    setTab(targetTab);
-  }, []);
+      setTab(targetTab);
+      if (createIntent === "note") setCreateNoteSignal((n) => n + 1);
+      else if (createIntent === "source") setCreateSourceSignal((n) => n + 1);
+      else if (createIntent === "skill") setCreateSkillSignal((n) => n + 1);
+    },
+    []
+  );
 
   const hasUnsavedInCurrentTab =
     (tab === "playbooks" && playbooksDirty) ||
@@ -243,11 +261,10 @@ function DashboardApp() {
       return;
     }
     if (hasUnsavedInCurrentTab) {
-      setPendingNav({ tab: "memory" });
+      setPendingNav({ tab: "memory", createIntent: "note" });
       return;
     }
-    commitNavigation("memory");
-    setCreateNoteSignal((n) => n + 1);
+    commitNavigation("memory", undefined, "note");
   }, [tab, hasUnsavedInCurrentTab, commitNavigation]);
 
   const handleNewSource = useCallback(() => {
@@ -256,11 +273,10 @@ function DashboardApp() {
       return;
     }
     if (hasUnsavedInCurrentTab) {
-      setPendingNav({ tab: "sources" });
+      setPendingNav({ tab: "sources", createIntent: "source" });
       return;
     }
-    commitNavigation("sources");
-    setCreateSourceSignal((n) => n + 1);
+    commitNavigation("sources", undefined, "source");
   }, [tab, hasUnsavedInCurrentTab, commitNavigation]);
 
   const handleNewSkill = useCallback(() => {
@@ -269,12 +285,33 @@ function DashboardApp() {
       return;
     }
     if (hasUnsavedInCurrentTab) {
-      setPendingNav({ tab: "playbooks" });
+      setPendingNav({ tab: "playbooks", createIntent: "skill" });
       return;
     }
-    commitNavigation("playbooks");
-    setCreateSkillSignal((n) => n + 1);
+    commitNavigation("playbooks", undefined, "skill");
   }, [tab, hasUnsavedInCurrentTab, commitNavigation]);
+
+  const handleTogglePin = useCallback(
+    async (relPath: string) => {
+      try {
+        const pins = await api.togglePinNote(relPath);
+        await refresh();
+        const isPinned = pins.includes(relPath);
+        notify(isPinned ? `Pinned ${relPath.split("/").pop()}` : `Unpinned ${relPath.split("/").pop()}`);
+      } catch (e) {
+        notify(`Could not update pin: ${String(e)}`);
+      }
+    },
+    [refresh, notify]
+  );
+
+  const handleFilterMemoryTag = useCallback(
+    (tag: string) => {
+      setRequestedMemoryTag(tag);
+      handleSelectTab("memory");
+    },
+    [handleSelectTab]
+  );
 
   const handleSyncAll = useCallback(
     async (agentId?: string) => {
@@ -399,14 +436,27 @@ function DashboardApp() {
     };
 
     const unsubs: Array<() => void> = [];
-    api.onVaultChanged(() => scheduleRefresh()).then((u) => unsubs.push(u));
+    api
+      .onVaultChanged((ev) => {
+        if (ev.paths && ev.paths.length > 0) {
+          setLastChangedPaths(ev.paths);
+          setVaultRevision((r) => r + 1);
+        }
+        scheduleRefresh();
+      })
+      .then((u) => unsubs.push(u));
     api.onTraySyncComplete(() => scheduleRefresh()).then((u) => unsubs.push(u));
+    api
+      .onOpenVaultPath((relPath) => {
+        if (relPath) handleOpenVaultPath(relPath);
+      })
+      .then((u) => unsubs.push(u));
 
     return () => {
       if (vaultDebounce !== null) window.clearTimeout(vaultDebounce);
       unsubs.forEach((u) => u());
     };
-  }, [refresh]);
+  }, [refresh, handleOpenVaultPath]);
 
   // VS Code macOS global keyboard shortcuts:
   // ⌘⇧P (Command Palette), ⌘P / ⌘K (Quick Open), ⌘B (Toggle Sidebar),
@@ -591,7 +641,9 @@ function DashboardApp() {
                 Keep editing
               </button>
               <button
-                onClick={() => commitNavigation(pendingNav.tab, pendingNav.path)}
+                onClick={() =>
+                  commitNavigation(pendingNav.tab, pendingNav.path, pendingNav.createIntent)
+                }
                 className="h-7 px-2.5 rounded-md cursor-pointer font-medium text-white"
                 style={{ backgroundColor: "var(--err)" }}
               >
@@ -630,6 +682,8 @@ function DashboardApp() {
                   onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
                   createSkillSignal={createSkillSignal}
                   paletteOpen={showPalette || showShortcuts}
+                  vaultRevision={vaultRevision}
+                  lastChangedPaths={lastChangedPaths}
                   onDirtyChange={setPlaybooksDirty}
                   onOpenVaultPath={handleOpenVaultPath}
                   onRefresh={refresh}
@@ -641,8 +695,13 @@ function DashboardApp() {
                   snapshot={snapshot}
                   requestedPath={requestedMemoryPath}
                   onConsumeRequestedPath={() => setRequestedMemoryPath(null)}
+                  requestedTag={requestedMemoryTag}
+                  onConsumeRequestedTag={() => setRequestedMemoryTag(null)}
                   createNoteSignal={createNoteSignal}
                   paletteOpen={showPalette || showShortcuts}
+                  vaultRevision={vaultRevision}
+                  lastChangedPaths={lastChangedPaths}
+                  onTogglePin={handleTogglePin}
                   onDirtyChange={setMemoryDirty}
                   onOpenVaultPath={handleOpenVaultPath}
                   onRefresh={refresh}
@@ -656,6 +715,9 @@ function DashboardApp() {
                   onConsumeRequestedPath={() => setRequestedSourcePath(null)}
                   createSourceSignal={createSourceSignal}
                   paletteOpen={showPalette || showShortcuts}
+                  vaultRevision={vaultRevision}
+                  lastChangedPaths={lastChangedPaths}
+                  onTogglePin={handleTogglePin}
                   onDirtyChange={setSourcesDirty}
                   onOpenVaultPath={handleOpenVaultPath}
                   onRefresh={refresh}
@@ -683,6 +745,9 @@ function DashboardApp() {
                 snapshot={snapshot}
                 onRefresh={refresh}
                 onOpenVaultPath={handleOpenVaultPath}
+                onNewMemoryNote={handleNewMemoryNote}
+                onTogglePin={handleTogglePin}
+                onFilterMemoryTag={handleFilterMemoryTag}
                 onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
                 onConnectAgent={handleConnectAgent}
                 onReindex={handleReindex}
@@ -704,10 +769,10 @@ function DashboardApp() {
           </div>
         )}
 
-        {/* Quiet floating bottom-right status notification */}
+        {/* Quiet floating bottom-right status notification with optional Undo action */}
         {toast && (
           <div
-            className="animate-toast-in fixed bottom-5 right-6 z-40 max-w-md px-3.5 py-2.5 rounded-xl border text-xs font-medium leading-snug"
+            className="animate-toast-in fixed bottom-5 right-6 z-50 max-w-md px-3.5 py-2.5 rounded-xl border text-xs font-medium leading-snug flex items-center gap-3"
             style={{
               backgroundColor: "var(--surface)",
               borderColor: "var(--hairline-strong)",
@@ -715,7 +780,21 @@ function DashboardApp() {
               boxShadow: "var(--shadow-popover)",
             }}
           >
-            {toast}
+            <span className="min-w-0">{toast.message}</span>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  const act = toast.action;
+                  setToast(null);
+                  act?.onClick();
+                }}
+                className="px-2 py-1 rounded-md text-xs font-semibold cursor-pointer shrink-0"
+                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+              >
+                {toast.action.label}
+              </button>
+            )}
           </div>
         )}
       </main>

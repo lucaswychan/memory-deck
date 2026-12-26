@@ -142,8 +142,44 @@ impl BackupSession {
         };
         let manifest_path = self.root.join("backup_manifest.json");
         fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
+        if self.label == "sync_all" {
+            if let Some(parent) = self.root.parent() {
+                let _ = prune_automatic_backups_in(parent, 30);
+            }
+        }
         Ok(())
     }
+}
+
+/// Keep the latest `keep_auto` automatic `sync_all` backups so watcher auto-syncs never bloat disk,
+/// while preserving all user `delete_*`, `overwrite_*`, and `pre-migration` backups untouched.
+pub fn prune_automatic_backups_in(base_root: &Path, keep_auto: usize) -> Result<usize> {
+    if !base_root.is_dir() {
+        return Ok(0);
+    }
+    let mut auto_dirs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(base_root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if id.ends_with("_sync_all") {
+            auto_dirs.push((id, path));
+        }
+    }
+    if auto_dirs.len() <= keep_auto {
+        return Ok(0);
+    }
+    auto_dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut removed = 0usize;
+    for (_, path) in auto_dirs.into_iter().skip(keep_auto) {
+        if fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 pub fn list_backups() -> Result<Vec<BackupSummary>> {
@@ -213,9 +249,25 @@ pub fn restore_backup(backup_id: &str) -> Result<Vec<String>> {
 }
 
 pub fn restore_backup_from(base_root: &Path, backup_id: &str) -> Result<Vec<String>> {
-    let dir = base_root.join(backup_id);
+    let clean_id = backup_id.trim();
+    if clean_id.is_empty()
+        || clean_id.contains('/')
+        || clean_id.contains('\\')
+        || clean_id.contains('\0')
+        || clean_id == "."
+        || clean_id == ".."
+        || clean_id.contains("..")
+    {
+        anyhow::bail!("Invalid backup identifier");
+    }
+    let dir = base_root.join(clean_id);
     if !dir.is_dir() {
-        anyhow::bail!("Backup '{backup_id}' not found");
+        anyhow::bail!("Backup '{clean_id}' not found");
+    }
+    let canon_root = fs::canonicalize(base_root).context("Failed to canonicalize backup root")?;
+    let canon_dir = fs::canonicalize(&dir).context("Failed to canonicalize backup folder")?;
+    if !canon_dir.starts_with(&canon_root) || canon_dir == canon_root {
+        anyhow::bail!("Backup path escapes backup root");
     }
 
     let mut safety = BackupSession::with_root(base_root.to_path_buf(), &format!("pre_restore_{backup_id}"));

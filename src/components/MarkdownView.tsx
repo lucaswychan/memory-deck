@@ -1,5 +1,13 @@
 import React, { useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { api } from "../api";
+
+function isTauriDesktop(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
+  );
+}
 
 export interface ParsedFrontmatter {
   meta: Record<string, string>;
@@ -98,7 +106,9 @@ export function resolveWikilinkPath(target: string, knownPaths: string[]): strin
 interface MarkdownViewProps {
   content: string;
   stripFrontmatter?: boolean;
-  onOpenWikilink?: (target: string) => void;
+  knownPaths?: string[];
+  onOpenWikilink?: (target: string, resolved: string | null) => void;
+  onToggleCheckbox?: (bodyLineIndex: number, nextChecked: boolean) => void;
   className?: string;
 }
 
@@ -161,7 +171,8 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
  */
 function renderInline(
   text: string,
-  onOpenWikilink?: (target: string) => void,
+  onOpenWikilink?: (target: string, resolved: string | null) => void,
+  knownPaths?: string[],
   keyPrefix = "in"
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
@@ -194,15 +205,25 @@ function renderInline(
       const [rawTarget, alias] = inner.split("|");
       const target = rawTarget.trim();
       const label = (alias ?? rawTarget.split("/").pop() ?? rawTarget).trim();
+      const resolved = knownPaths ? resolveWikilinkPath(target, knownPaths) : "__unchecked__";
+      const isBroken = Boolean(knownPaths && resolved === null);
+      const linkStyle = isBroken
+        ? {
+            backgroundColor: "var(--warn-soft)",
+            color: "var(--warn)",
+            borderBottom: "1px dashed var(--warn)",
+          }
+        : { backgroundColor: "var(--accent-soft)", color: "var(--accent)" };
+
       if (onOpenWikilink) {
         nodes.push(
           <button
             key={key}
             type="button"
-            onClick={() => onOpenWikilink(target)}
+            onClick={() => onOpenWikilink(target, resolved === "__unchecked__" ? null : resolved)}
             className="inline px-1 py-0.5 rounded text-[12.5px] font-medium hover:underline cursor-pointer"
-            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-            title={`Open ${target}`}
+            style={linkStyle}
+            title={isBroken ? `Missing note: ${target}` : `Open ${target}`}
           >
             {label}
           </button>
@@ -212,7 +233,7 @@ function renderInline(
           <span
             key={key}
             className="px-1 py-0.5 rounded text-[12.5px] font-medium"
-            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+            style={linkStyle}
           >
             {label}
           </span>
@@ -221,16 +242,23 @@ function renderInline(
     } else if (token.startsWith("[")) {
       const linkMatch = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       if (linkMatch) {
+        const href = linkMatch[2];
         nodes.push(
           <a
             key={key}
-            href={linkMatch[2]}
+            href={href}
             target="_blank"
             rel="noreferrer"
-            className="underline decoration-1 underline-offset-2"
+            onClick={(e) => {
+              if (isTauriDesktop() && (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:"))) {
+                e.preventDefault();
+                void api.openExternalUrl(href);
+              }
+            }}
+            className="underline decoration-1 underline-offset-2 cursor-pointer"
             style={{ color: "var(--accent)" }}
           >
-            {renderInline(linkMatch[1], onOpenWikilink, key)}
+            {renderInline(linkMatch[1], onOpenWikilink, knownPaths, key)}
           </a>
         );
       } else {
@@ -239,7 +267,7 @@ function renderInline(
     } else if (token.startsWith("***") && token.endsWith("***")) {
       nodes.push(
         <strong key={key} className="font-semibold italic" style={{ color: "var(--ink)" }}>
-          {renderInline(token.slice(3, -3), onOpenWikilink, key)}
+          {renderInline(token.slice(3, -3), onOpenWikilink, knownPaths, key)}
         </strong>
       );
     } else if (
@@ -248,13 +276,13 @@ function renderInline(
     ) {
       nodes.push(
         <strong key={key} className="font-semibold" style={{ color: "var(--ink)" }}>
-          {renderInline(token.slice(2, -2), onOpenWikilink, key)}
+          {renderInline(token.slice(2, -2), onOpenWikilink, knownPaths, key)}
         </strong>
       );
     } else if (token.startsWith("~~") && token.endsWith("~~")) {
       nodes.push(
         <del key={key} style={{ color: "var(--ink-3)" }}>
-          {renderInline(token.slice(2, -2), onOpenWikilink, key)}
+          {renderInline(token.slice(2, -2), onOpenWikilink, knownPaths, key)}
         </del>
       );
     } else if (
@@ -263,7 +291,7 @@ function renderInline(
     ) {
       nodes.push(
         <em key={key} className="italic">
-          {renderInline(token.slice(1, -1), onOpenWikilink, key)}
+          {renderInline(token.slice(1, -1), onOpenWikilink, knownPaths, key)}
         </em>
       );
     } else {
@@ -300,7 +328,9 @@ function isTableSeparator(line: string): boolean {
 export function MarkdownView({
   content,
   stripFrontmatter = false,
+  knownPaths,
   onOpenWikilink,
+  onToggleCheckbox,
   className = "",
 }: MarkdownViewProps) {
   const raw = stripFrontmatter ? splitFrontmatter(content).body : content.replace(/\r\n/g, "\n");
@@ -357,31 +387,72 @@ export function MarkdownView({
           : "text-[13px] font-semibold pt-2.5";
       blocks.push(
         <div key={`h-${i}`} className={cls} style={{ color: "var(--ink)" }}>
-          {renderInline(text, onOpenWikilink, `h-${i}`)}
+          {renderInline(text, onOpenWikilink, knownPaths, `h-${i}`)}
         </div>
       );
       i++;
       continue;
     }
 
-    // 4. Blockquote (merge consecutive > lines)
+    // 4. Blockquote & Obsidian Callouts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`)
     if (trimmed.startsWith(">")) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith(">")) {
         quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
         i++;
       }
-      blocks.push(
-        <blockquote
-          key={`bq-${i}`}
-          className="my-2.5 pl-3.5 py-1 border-l-2 space-y-1 text-[13px] italic"
-          style={{ borderColor: "var(--hairline-strong)", color: "var(--ink-2)" }}
-        >
-          {quoteLines.map((ql, qIdx) =>
-            ql ? <p key={qIdx}>{renderInline(ql, onOpenWikilink, `bq-${i}-${qIdx}`)}</p> : <div key={qIdx} className="h-1" />
-          )}
-        </blockquote>
-      );
+      const calloutMatch = quoteLines[0]?.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO)\]\s*(.*)$/i);
+      if (calloutMatch) {
+        const kind = calloutMatch[1].toUpperCase();
+        const customTitle = calloutMatch[2].trim();
+        const titleLabel =
+          customTitle || kind.charAt(0) + kind.slice(1).toLowerCase();
+        const tone =
+          kind === "WARNING"
+            ? { bg: "var(--warn-soft)", border: "var(--warn)", title: "var(--warn)" }
+            : kind === "CAUTION"
+            ? { bg: "var(--err-soft)", border: "var(--err)", title: "var(--err)" }
+            : kind === "TIP"
+            ? { bg: "var(--ok-soft)", border: "var(--ok)", title: "var(--ok)" }
+            : { bg: "var(--accent-soft)", border: "var(--accent)", title: "var(--accent)" };
+        const bodyLines = quoteLines.slice(1);
+        blocks.push(
+          <div
+            key={`co-${i}`}
+            className="my-3 pl-3.5 pr-3.5 py-2.5 rounded-lg border-l-2 space-y-1 text-[13px]"
+            style={{ backgroundColor: tone.bg, borderColor: tone.border }}
+          >
+            <div className="text-[12px] font-semibold" style={{ color: tone.title }}>
+              {titleLabel}
+            </div>
+            {bodyLines.map((ql, qIdx) =>
+              ql ? (
+                <p key={qIdx} style={{ color: "var(--ink-2)" }}>
+                  {renderInline(ql, onOpenWikilink, knownPaths, `co-${i}-${qIdx}`)}
+                </p>
+              ) : (
+                <div key={qIdx} className="h-1" />
+              )
+            )}
+          </div>
+        );
+      } else {
+        blocks.push(
+          <blockquote
+            key={`bq-${i}`}
+            className="my-2.5 pl-3.5 py-1 border-l-2 space-y-1 text-[13px] italic"
+            style={{ borderColor: "var(--hairline-strong)", color: "var(--ink-2)" }}
+          >
+            {quoteLines.map((ql, qIdx) =>
+              ql ? (
+                <p key={qIdx}>{renderInline(ql, onOpenWikilink, knownPaths, `bq-${i}-${qIdx}`)}</p>
+              ) : (
+                <div key={qIdx} className="h-1" />
+              )
+            )}
+          </blockquote>
+        );
+      }
       continue;
     }
 
@@ -409,7 +480,7 @@ export function MarkdownView({
                     className="px-3 py-2 font-semibold border-b"
                     style={{ borderColor: "var(--hairline)", color: "var(--ink)" }}
                   >
-                    {renderInline(h, onOpenWikilink, `th-${i}-${hi}`)}
+                    {renderInline(h, onOpenWikilink, knownPaths, `th-${i}-${hi}`)}
                   </th>
                 ))}
               </tr>
@@ -419,7 +490,7 @@ export function MarkdownView({
                 <tr key={ri} className="border-b last:border-b-0" style={{ borderColor: "var(--hairline)" }}>
                   {headers.map((_, ci) => (
                     <td key={ci} className="px-3 py-2 align-top" style={{ color: "var(--ink-2)" }}>
-                      {renderInline(row[ci] ?? "", onOpenWikilink, `td-${i}-${ri}-${ci}`)}
+                      {renderInline(row[ci] ?? "", onOpenWikilink, knownPaths, `td-${i}-${ri}-${ci}`)}
                     </td>
                   ))}
                 </tr>
@@ -431,9 +502,15 @@ export function MarkdownView({
       continue;
     }
 
-    // 6. Unordered / Task / Ordered list block
+    // 6. Unordered / Interactive Task / Ordered list block
     if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
-      const items: { indent: number; marker: string; checked: boolean | null; text: string }[] = [];
+      const items: {
+        lineIndex: number;
+        indent: number;
+        marker: string;
+        checked: boolean | null;
+        text: string;
+      }[] = [];
       while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
         const m = lines[i].match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
         if (!m) break;
@@ -448,6 +525,7 @@ export function MarkdownView({
           itemText = itemText.slice(4);
         }
         items.push({
+          lineIndex: i,
           indent,
           marker: /^\d+\.$/.test(m[2]) ? m[2] : "•",
           checked,
@@ -464,22 +542,42 @@ export function MarkdownView({
               style={{ paddingLeft: `${it.indent * 16}px`, color: "var(--ink-2)" }}
             >
               {it.checked !== null ? (
-                <span
-                  className="mt-1 w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 text-[10px]"
-                  style={{
-                    borderColor: it.checked ? "var(--accent)" : "var(--hairline-strong)",
-                    backgroundColor: it.checked ? "var(--accent)" : "transparent",
-                    color: "#fff",
-                  }}
-                >
-                  {it.checked ? "✓" : ""}
-                </span>
+                onToggleCheckbox ? (
+                  <button
+                    type="button"
+                    aria-label={it.checked ? "Mark task incomplete" : "Mark task complete"}
+                    onClick={() => onToggleCheckbox(it.lineIndex, !it.checked)}
+                    className="mt-1 w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 text-[10px] cursor-pointer transition-colors"
+                    style={{
+                      borderColor: it.checked ? "var(--accent)" : "var(--hairline-strong)",
+                      backgroundColor: it.checked ? "var(--accent)" : "transparent",
+                      color: "#fff",
+                    }}
+                  >
+                    {it.checked ? "✓" : ""}
+                  </button>
+                ) : (
+                  <span
+                    className="mt-1 w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 text-[10px]"
+                    style={{
+                      borderColor: it.checked ? "var(--accent)" : "var(--hairline-strong)",
+                      backgroundColor: it.checked ? "var(--accent)" : "transparent",
+                      color: "#fff",
+                    }}
+                  >
+                    {it.checked ? "✓" : ""}
+                  </span>
+                )
               ) : (
                 <span className="shrink-0 select-none" style={{ color: "var(--ink-3)", minWidth: "12px" }}>
                   {it.marker}
                 </span>
               )}
-              <span className="min-w-0 flex-1">{renderInline(it.text, onOpenWikilink, `li-${i}-${idx}`)}</span>
+              <span
+                className={`min-w-0 flex-1 ${it.checked ? "line-through opacity-65" : ""}`}
+              >
+                {renderInline(it.text, onOpenWikilink, knownPaths, `li-${i}-${idx}`)}
+              </span>
             </li>
           ))}
         </ul>
@@ -504,7 +602,7 @@ export function MarkdownView({
     }
     blocks.push(
       <p key={`p-${i}`} className="my-2" style={{ color: "var(--ink-2)" }}>
-        {renderInline(paraLines.join(" "), onOpenWikilink, `p-${i}`)}
+        {renderInline(paraLines.join(" "), onOpenWikilink, knownPaths, `p-${i}`)}
       </p>
     );
   }

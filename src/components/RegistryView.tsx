@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { ArchiveRestore, ChevronDown, ChevronRight, Copy, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Activity, ArchiveRestore, ChevronDown, ChevronRight, Copy, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
-import type { AgentAdapter, DashboardSnapshot, SyncReport } from "../types";
+import type { AgentAdapter, DashboardSnapshot, McpHealthReport, SyncReport } from "../types";
 import { AgentIcon, StatusDot, StatusIndicator } from "./AgentIcon";
 import { AddAgentModal } from "./AddAgentModal";
 
@@ -40,6 +40,8 @@ export function RegistryView({
   const [showAdd, setShowAdd] = useState(false);
   const [showBackups, setShowBackups] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [testingMcp, setTestingMcp] = useState(false);
+  const [mcpProbe, setMcpProbe] = useState<McpHealthReport | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -63,6 +65,9 @@ export function RegistryView({
     if (!showBackups) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // Yield if an upper modal (CommandPalette / Shortcuts) is open
+        const modals = document.querySelectorAll('[data-modal="true"]');
+        if (modals.length > 1) return;
         e.preventDefault();
         setShowBackups(false);
         setConfirmRestoreId(null);
@@ -97,6 +102,24 @@ export function RegistryView({
       onNotify(`Switched local search engine to ${engine}`);
     } catch (e) {
       onNotify(`Engine switch failed: ${String(e)}`);
+    }
+  };
+
+  const handleTestMcp = async () => {
+    setTestingMcp(true);
+    try {
+      const rep = await api.checkMcpHealth();
+      setMcpProbe(rep);
+      await onRefresh();
+      onNotify(
+        rep.reachable
+          ? `MCP server online (${rep.tool_count} tools, ${rep.latency_ms} ms)`
+          : rep.message
+      );
+    } catch (e) {
+      onNotify(`MCP health check failed: ${String(e)}`);
+    } finally {
+      setTestingMcp(false);
     }
   };
 
@@ -463,27 +486,96 @@ export function RegistryView({
             </button>
 
             {showAdvanced && (
-              <div className="mt-3 space-y-2">
-                {[
-                  { id: "memorydeck-fts5", label: "MemoryDeck Rust Hybrid (Recommended)" },
-                  { id: "basic-memory", label: "basic-memory via uvx" },
-                ].map((opt) => {
-                  const active = snapshot.manifest.mcp_server.engine === opt.id;
-                  return (
+              <div className="mt-3 space-y-3">
+                <div className="space-y-1.5">
+                  {[
+                    { id: "memorydeck-fts5", label: "MemoryDeck Rust Hybrid (Recommended)" },
+                    { id: "basic-memory", label: "basic-memory via uvx" },
+                  ].map((opt) => {
+                    const active = snapshot.manifest.mcp_server.engine === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        onClick={() => handleEngineSwitch(opt.id)}
+                        className="w-full px-3 py-2 rounded-lg text-left text-xs cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: active ? "var(--accent-soft)" : "var(--surface-subtle)",
+                          color: active ? "var(--accent)" : "var(--ink-2)",
+                          fontWeight: active ? 600 : 450,
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Live stdio MCP Health Probe */}
+                <div
+                  className="p-3 rounded-lg space-y-2"
+                  style={{ backgroundColor: "var(--surface-subtle)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium flex items-center gap-1.5" style={{ color: "var(--ink)" }}>
+                      <Activity className="w-3.5 h-3.5" style={{ color: "var(--accent)" }} />
+                      <span>MCP Server Probe</span>
+                    </span>
                     <button
-                      key={opt.id}
-                      onClick={() => handleEngineSwitch(opt.id)}
-                      className="w-full px-3 py-2 rounded-lg text-left text-xs cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: active ? "var(--accent-soft)" : "var(--surface-subtle)",
-                        color: active ? "var(--accent)" : "var(--ink-2)",
-                        fontWeight: active ? 600 : 450,
-                      }}
+                      type="button"
+                      onClick={handleTestMcp}
+                      disabled={testingMcp}
+                      className="h-6 px-2 rounded-md btn-subtle text-[11px] font-medium cursor-pointer disabled:opacity-50"
                     >
-                      {opt.label}
+                      {testingMcp ? "Testing…" : "Test MCP"}
                     </button>
-                  );
-                })}
+                  </div>
+                  {mcpProbe && (
+                    <div className="space-y-1 text-[11px]">
+                      <div style={{ color: mcpProbe.reachable ? "var(--ok)" : "var(--err)" }}>
+                        {mcpProbe.message} ({mcpProbe.latency_ms} ms)
+                      </div>
+                      {mcpProbe.tools.length > 0 && (
+                        <div className="font-mono text-[10.5px]" style={{ color: "var(--ink-3)" }}>
+                          {mcpProbe.tools.join(", ")}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Agent MCP Recall Telemetry */}
+                {snapshot.mcp_telemetry && snapshot.mcp_telemetry.total_calls > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--ink-3)" }}>
+                      <span>Recent agent calls ({snapshot.mcp_telemetry.total_calls})</span>
+                      <span className="tabular">{snapshot.mcp_telemetry.avg_latency_ms} ms avg</span>
+                    </div>
+                    <div className="space-y-1 max-h-40 overflow-y-auto">
+                      {snapshot.mcp_telemetry.recent.slice(0, 8).map((ev, idx) => (
+                        <div
+                          key={`${ev.ts}-${idx}`}
+                          className="px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-[10.5px]"
+                          style={{ backgroundColor: "var(--surface-subtle)" }}
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono font-medium" style={{ color: "var(--ink)" }}>
+                              {ev.tool.replace(/^memorydeck_/, "")}
+                            </span>
+                            {ev.target && (
+                              <span className="ml-1.5 truncate" style={{ color: "var(--ink-2)" }}>
+                                {ev.target}
+                              </span>
+                            )}
+                          </div>
+                          <span className="tabular shrink-0 font-mono" style={{ color: "var(--ink-3)" }}>
+                            {ev.hits > 0 ? `${ev.hits}h ` : ""}
+                            {ev.latency_ms}ms
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -518,6 +610,7 @@ export function RegistryView({
       {/* Clean Slide-Over Backups Sheet (Escape & titlebar safe, 2-step restore confirmation) */}
       {showBackups && (
         <div
+          data-modal="true"
           onClick={() => {
             setShowBackups(false);
             setConfirmRestoreId(null);

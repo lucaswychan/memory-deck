@@ -1,8 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookMarked, Copy, Eye, Pencil, Plus, Save, Search, Trash2, X } from "lucide-react";
+import {
+  BookMarked,
+  Copy,
+  Globe,
+  Pin,
+  Plus,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { api } from "../api";
-import type { DashboardSnapshot } from "../types";
-import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
+import type { DashboardSnapshot, ToastAction } from "../types";
+import { resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
+import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
+import { extractNoteTitle, slugifyTitle, toggleMarkdownCheckboxAtLine } from "../utils/slugify";
 
 interface SourcesViewProps {
   snapshot: DashboardSnapshot;
@@ -10,10 +24,13 @@ interface SourcesViewProps {
   onConsumeRequestedPath?: () => void;
   createSourceSignal?: number;
   paletteOpen?: boolean;
+  vaultRevision?: number;
+  lastChangedPaths?: string[];
+  onTogglePin?: (relPath: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onOpenVaultPath?: (relPath: string) => void;
   onRefresh: () => Promise<void>;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, action?: ToastAction) => void;
 }
 
 export function SourcesView({
@@ -22,6 +39,9 @@ export function SourcesView({
   onConsumeRequestedPath,
   createSourceSignal,
   paletteOpen = false,
+  vaultRevision = 0,
+  lastChangedPaths = [],
+  onTogglePin,
   onDirtyChange,
   onOpenVaultPath,
   onRefresh,
@@ -35,16 +55,23 @@ export function SourcesView({
   const [rawContent, setRawContent] = useState<string>("");
   const [loadingNote, setLoadingNote] = useState(false);
 
-  const [editingNote, setEditingNote] = useState(false);
+  const [studioMode, setStudioMode] = useState<StudioMode>("read");
   const [editDraft, setEditDraft] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
+  const [diskChangedNotice, setDiskChangedNotice] = useState<string | null>(null);
+  const [dragHover, setDragHover] = useState(false);
+  const lastSelfSaveRef = useRef<number>(0);
 
+  // Create source modal state (Title-first + URL metadata fetch + auto-derived slug!)
   const [showCreate, setShowCreate] = useState(false);
-  const [slug, setSlug] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [fetchingUrl, setFetchingUrl] = useState(false);
   const [title, setTitle] = useState("");
+  const [slug, setSlug] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
   const [tags, setTags] = useState("paper");
   const [body, setBody] = useState("");
   const [creating, setCreating] = useState(false);
@@ -52,8 +79,15 @@ export function SourcesView({
   const filterInputRef = useRef<HTMLInputElement>(null);
   const reqIdRef = useRef(0);
 
+  const isEditing = studioMode !== "read";
   const isEditDirty = Boolean(selectedPath) && editDraft !== rawContent;
-  const canDeleteSelected = Boolean(selectedPath) && selectedPath.startsWith("06_sources/") && selectedPath.endsWith(".md");
+  const canDeleteSelected =
+    Boolean(selectedPath) && selectedPath.startsWith("06_sources/") && selectedPath.endsWith(".md");
+  const pinnedSet = useMemo(
+    () => new Set(snapshot.config.pinned_paths ?? []),
+    [snapshot.config.pinned_paths]
+  );
+
   useEffect(() => {
     onDirtyChange?.(isEditDirty);
     return () => onDirtyChange?.(false);
@@ -80,8 +114,8 @@ export function SourcesView({
   }, [snapshot.sources]);
 
   const filteredSources = useMemo(() => {
-    const q = filterQuery.trim().toLowerCase();
-    return snapshot.sources.filter((s) => {
+    const q = filterQuery.trim().toLowerCase().replace(/^#+/, "");
+    const list = snapshot.sources.filter((s) => {
       if (activeTag !== "all" && !s.tags.some((t) => t.toLowerCase() === activeTag)) {
         return false;
       }
@@ -93,15 +127,22 @@ export function SourcesView({
         s.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [snapshot.sources, activeTag, filterQuery]);
+    return [...list].sort((a, b) => {
+      const pa = pinnedSet.has(a.rel_path) ? 0 : 1;
+      const pb = pinnedSet.has(b.rel_path) ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return (b.updated_at || "").localeCompare(a.updated_at || "");
+    });
+  }, [snapshot.sources, activeTag, filterQuery, pinnedSet]);
 
   const loadPathDirect = useCallback(async (relPath: string) => {
     if (!relPath) return;
     const id = ++reqIdRef.current;
     setSelectedPath(relPath);
-    setEditingNote(false);
+    setStudioMode("read");
     setConfirmDelete(false);
     setPendingSwitch(null);
+    setDiskChangedNotice(null);
     setLoadingNote(true);
     try {
       const txt = await api.readVaultFile(relPath);
@@ -149,13 +190,39 @@ export function SourcesView({
     }
   }, [createSourceSignal]);
 
+  // Real-time external reload when an AI agent writes or appends to the open source
+  useEffect(() => {
+    if (!vaultRevision || !selectedPath) return;
+    if (Date.now() - lastSelfSaveRef.current < 1600) return;
+    if (!lastChangedPaths.includes(selectedPath)) return;
+    let cancelled = false;
+    api
+      .readVaultFile(selectedPath)
+      .then((diskTxt) => {
+        if (cancelled || diskTxt === rawContent) return;
+        if (!isEditDirty) {
+          setRawContent(diskTxt);
+          setEditDraft(diskTxt);
+          setDiskChangedNotice(null);
+        } else {
+          setDiskChangedNotice(diskTxt);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [vaultRevision, lastChangedPaths, selectedPath, rawContent, isEditDirty]);
+
   const handleSaveInlineEdit = useCallback(async (): Promise<boolean> => {
     if (!selectedPath || savingEdit) return false;
     setSavingEdit(true);
     try {
+      lastSelfSaveRef.current = Date.now();
       await api.writeVaultFile(selectedPath, editDraft);
       setRawContent(editDraft);
-      setEditingNote(false);
+      setDiskChangedNotice(null);
+      if (studioMode === "edit") setStudioMode("read");
       await onRefresh();
       onNotify(`Saved ${selectedPath}`);
       return true;
@@ -165,7 +232,26 @@ export function SourcesView({
     } finally {
       setSavingEdit(false);
     }
-  }, [selectedPath, editDraft, savingEdit, onRefresh, onNotify]);
+  }, [selectedPath, editDraft, savingEdit, studioMode, onRefresh, onNotify]);
+
+  const handleToggleCheckbox = useCallback(
+    async (bodyLineIdx: number, nextChecked: boolean) => {
+      if (!selectedPath) return;
+      const base = isEditDirty ? editDraft : rawContent;
+      const updated = toggleMarkdownCheckboxAtLine(base, bodyLineIdx, nextChecked);
+      if (updated === base) return;
+      setEditDraft(updated);
+      try {
+        lastSelfSaveRef.current = Date.now();
+        await api.writeVaultFile(selectedPath, updated);
+        setRawContent(updated);
+        await onRefresh();
+      } catch (e) {
+        onNotify(`Could not save checkbox: ${String(e)}`);
+      }
+    },
+    [selectedPath, isEditDirty, editDraft, rawContent, onRefresh, onNotify]
+  );
 
   const handleConfirmDelete = useCallback(async () => {
     if (!selectedPath || !canDeleteSelected || deleting) return;
@@ -177,9 +263,9 @@ export function SourcesView({
         : filteredSources.find((s) => s.rel_path !== deletedPath)?.rel_path ?? "";
     setDeleting(true);
     try {
-      await api.deleteVaultFile(deletedPath);
+      const backupId = await api.deleteVaultFile(deletedPath);
       setConfirmDelete(false);
-      setEditingNote(false);
+      setStudioMode("read");
       setPendingSwitch(null);
       setRawContent("");
       setEditDraft("");
@@ -189,7 +275,19 @@ export function SourcesView({
       } else {
         setSelectedPath("");
       }
-      onNotify(`Deleted ${deletedPath} (backup saved)`);
+      onNotify(`Deleted ${deletedPath.split("/").pop()}`, {
+        label: "Undo",
+        onClick: async () => {
+          try {
+            await api.restoreBackup(backupId);
+            await onRefresh();
+            await loadPathDirect(deletedPath);
+            onNotify(`Restored ${deletedPath.split("/").pop()}`);
+          } catch (err) {
+            onNotify(`Restore failed: ${String(err)}`);
+          }
+        },
+      });
     } catch (e) {
       onNotify(`Could not delete source: ${String(e)}`);
     } finally {
@@ -208,15 +306,21 @@ export function SourcesView({
         filterInputRef.current?.select();
         return;
       }
-      if (mod && !e.shiftKey && !e.altKey && key === "s" && (editingNote || isEditDirty) && !showCreate) {
+      if (mod && !e.shiftKey && !e.altKey && key === "s" && (isEditing || isEditDirty) && !showCreate) {
         e.preventDefault();
         void handleSaveInlineEdit();
+        return;
+      }
+      if (mod && e.altKey && !e.shiftKey && (key === "v" || e.code === "KeyV") && selectedPath && !showCreate) {
+        e.preventDefault();
+        setConfirmDelete(false);
+        setStudioMode((m) => (m === "split" ? "read" : "split"));
         return;
       }
       if (mod && e.shiftKey && !e.altKey && key === "v" && selectedPath && !showCreate) {
         e.preventDefault();
         setConfirmDelete(false);
-        setEditingNote((prev) => !prev);
+        setStudioMode((m) => (m === "read" ? "edit" : "read"));
         return;
       }
       if (
@@ -225,7 +329,7 @@ export function SourcesView({
         !e.altKey &&
         e.key === "Backspace" &&
         !showCreate &&
-        !editingNote &&
+        !isEditing &&
         !isEditDirty &&
         canDeleteSelected
       ) {
@@ -248,13 +352,13 @@ export function SourcesView({
         } else if (pendingSwitch) {
           e.preventDefault();
           setPendingSwitch(null);
-        } else if (editingNote) {
+        } else if (isEditing) {
           e.preventDefault();
-          setEditingNote(false);
+          setStudioMode("read");
         }
         return;
       }
-      if (!showCreate && !editingNote && !confirmDelete && (e.key === "ArrowDown" || e.key === "ArrowUp") && filteredSources.length > 0) {
+      if (!showCreate && !isEditing && !confirmDelete && (e.key === "ArrowDown" || e.key === "ArrowUp") && filteredSources.length > 0) {
         const activeTagEl = (document.activeElement?.tagName ?? "").toLowerCase();
         if (activeTagEl === "input" || activeTagEl === "textarea" || activeTagEl === "select") return;
         e.preventDefault();
@@ -282,7 +386,7 @@ export function SourcesView({
     confirmDelete,
     deleting,
     pendingSwitch,
-    editingNote,
+    isEditing,
     isEditDirty,
     canDeleteSelected,
     filteredSources,
@@ -291,18 +395,22 @@ export function SourcesView({
     handleSaveInlineEdit,
   ]);
 
-  const { meta, tags: noteTags, body: cleanBody } = useMemo(
-    () => splitFrontmatter(isEditDirty ? editDraft : rawContent),
-    [isEditDirty, editDraft, rawContent]
+  const activeContent = isEditDirty ? editDraft : rawContent;
+  const { meta, tags: noteTags } = useMemo(() => splitFrontmatter(activeContent), [activeContent]);
+  const { title: displayTitle, bodyWithoutDupH1 } = useMemo(
+    () => extractNoteTitle(activeContent, selectedPath),
+    [activeContent, selectedPath]
   );
 
-  const connectedEdges = useMemo(
-    () =>
-      snapshot.knowledge_graph.edges.filter(
-        (e) => e.source === selectedPath || e.target === selectedPath
-      ),
-    [snapshot.knowledge_graph.edges, selectedPath]
-  );
+  const backlinks = useMemo(() => {
+    const incoming: string[] = [];
+    const outgoing: string[] = [];
+    for (const e of snapshot.knowledge_graph.edges) {
+      if (e.source === selectedPath) outgoing.push(e.target);
+      else if (e.target === selectedPath) incoming.push(e.source);
+    }
+    return { incoming, outgoing };
+  }, [snapshot.knowledge_graph.edges, selectedPath]);
 
   const handleOpenWikilink = useCallback(
     (target: string) => {
@@ -331,16 +439,79 @@ export function SourcesView({
     }
   };
 
+  const handleCopyIngestPrompt = async () => {
+    const prompt =
+      "Organize the attached/pasted source into my MemoryDeck library (~/agent_vault/06_sources/) using the memorydeck-source-ingest skill. Save it via memorydeck_write(kind=\"source\"), link related vault notes via [[wikilinks]], and never fabricate missing details.";
+    try {
+      await navigator.clipboard.writeText(prompt);
+      onNotify("Copied agent ingest prompt to clipboard");
+    } catch {
+      onNotify("Could not copy prompt");
+    }
+  };
+
+  const handleFetchUrlMeta = async () => {
+    if (!sourceUrl.trim() || fetchingUrl) return;
+    setFetchingUrl(true);
+    try {
+      const info = await api.fetchUrlMetadata(sourceUrl.trim());
+      setTitle(info.title);
+      if (!slugTouched) setSlug(info.suggested_slug);
+      const urlLine = `> Source: [${info.title}](${info.url})\n\n`;
+      const descBlock = info.description ? `## TL;DR\n${info.description}\n\n` : "## TL;DR\n\n";
+      const template = `${urlLine}${descBlock}## Key Takeaways\n- \n\n## Related Vault Notes\n- \n`;
+      if (!body.trim()) {
+        setBody(template);
+      }
+      onNotify("Fetched page metadata");
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setFetchingUrl(false);
+    }
+  };
+
+  const handleDropFile = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragHover(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    if (!/\.(md|markdown|txt)$/i.test(file.name)) {
+      onNotify("Drop a .md or .txt file to import into Sources");
+      return;
+    }
+    try {
+      const text = await file.text();
+      const baseName = file.name.replace(/\.(md|markdown|txt)$/i, "");
+      const parsed = extractNoteTitle(text, file.name);
+      setTitle(parsed.title || baseName);
+      setSlug(slugifyTitle(baseName));
+      setSlugTouched(false);
+      setBody(parsed.bodyWithoutDupH1 || text);
+      setSourceUrl("");
+      setShowCreate(true);
+      onNotify(`Loaded ${file.name} into source editor`);
+    } catch (err) {
+      onNotify(`Could not read dropped file: ${String(err)}`);
+    }
+  };
+
   const handleCreateSource = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!slug.trim() || !title.trim() || !body.trim()) return;
+    const finalSlug = (slugTouched ? slug : slugifyTitle(title)).trim();
+    if (!finalSlug || !title.trim() || !body.trim()) return;
     setCreating(true);
     try {
+      const trimmedUrl = sourceUrl.trim();
+      const bodyWithUrl =
+        trimmedUrl && !body.includes(trimmedUrl)
+          ? `> Source: ${trimmedUrl}\n\n${body.trim()}`
+          : body.trim();
       const rel = await api.writeMemoryNote({
         noteType: "source",
-        slug: slug.trim(),
+        slug: finalSlug,
         title: title.trim(),
-        body: body.trim(),
+        body: bodyWithUrl,
         agentId: "memorydeck",
         tags: tags
           .split(",")
@@ -349,7 +520,9 @@ export function SourcesView({
         supersedesId: null,
       });
       setSlug("");
+      setSlugTouched(false);
       setTitle("");
+      setSourceUrl("");
       setBody("");
       setTags("paper");
       setShowCreate(false);
@@ -369,8 +542,41 @@ export function SourcesView({
     color: "var(--ink)",
   };
 
+  const effectiveSlugPreview = slugTouched ? slug : slugifyTitle(title);
+  const isPinned = pinnedSet.has(selectedPath);
+
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    <div
+      className="h-full flex flex-col overflow-hidden relative"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragHover(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragHover(false);
+      }}
+      onDrop={handleDropFile}
+    >
+      {dragHover && (
+        <div
+          className="fixed inset-0 z-40 pointer-events-none flex items-center justify-center"
+          style={{ backgroundColor: "var(--accent-soft)" }}
+        >
+          <div
+            className="px-6 py-4 rounded-xl border text-sm font-medium flex items-center gap-2.5"
+            style={{
+              backgroundColor: "var(--surface)",
+              borderColor: "var(--accent)",
+              color: "var(--accent)",
+              boxShadow: "var(--shadow-popover)",
+            }}
+          >
+            <Upload className="w-4 h-4" />
+            <span>Drop Markdown or text file to add to 06_sources/</span>
+          </div>
+        </div>
+      )}
+
       {/* Top Bar */}
       <div
         className="px-10 pt-8 pb-3.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0"
@@ -385,14 +591,25 @@ export function SourcesView({
           </span>
         </div>
 
-        <button
-          onClick={() => setShowCreate(true)}
-          title="New reference source (⌘N)"
-          className="h-8 px-3 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>New source</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopyIngestPrompt}
+            title="Copy prompt for Claude, Codex, or Gemini to organize any paper or article into 06_sources/"
+            className="h-8 px-2.5 rounded-lg text-xs font-medium btn-subtle inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" style={{ color: "var(--accent)" }} />
+            <span>Copy ingest prompt</span>
+          </button>
+          <button
+            onClick={() => setShowCreate(true)}
+            title="New reference source (⌘N)"
+            className="h-8 px-3 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New source</span>
+          </button>
+        </div>
       </div>
 
       {/* Inline Unsaved Guard */}
@@ -509,12 +726,13 @@ export function SourcesView({
                 <div>
                   {filterQuery || activeTag !== "all"
                     ? "No matching reference sources."
-                    : "No organized sources yet. Give any paper, report, or blog post to an agent using the memorydeck-source-ingest skill."}
+                    : "Drop any .md/.txt file here, paste a URL in New source, or use the memorydeck-source-ingest skill."}
                 </div>
               </div>
             ) : (
               filteredSources.map((s) => {
                 const sel = selectedPath === s.rel_path;
+                const pin = pinnedSet.has(s.rel_path);
                 return (
                   <button
                     key={s.rel_path}
@@ -522,11 +740,14 @@ export function SourcesView({
                     data-selected={sel}
                     className="row-interactive w-full text-left px-3 py-2.5 rounded-lg cursor-pointer"
                   >
-                    <div
-                      className={`text-[13px] font-medium truncate ${s.status === "superseded" ? "line-through opacity-60" : ""}`}
-                      style={{ color: sel ? "var(--accent)" : "var(--ink)" }}
-                    >
-                      {s.title}
+                    <div className="flex items-center gap-1.5">
+                      {pin && <Pin className="w-3 h-3 shrink-0" style={{ color: "var(--accent)" }} />}
+                      <span
+                        className={`text-[13px] font-medium truncate ${s.status === "superseded" ? "line-through opacity-60" : ""}`}
+                        style={{ color: sel ? "var(--accent)" : "var(--ink)" }}
+                      >
+                        {s.title}
+                      </span>
                     </div>
                     <div className="mt-1 text-[11px] flex items-center justify-between gap-2" style={{ color: "var(--ink-3)" }}>
                       <span className="truncate font-mono">
@@ -544,108 +765,182 @@ export function SourcesView({
           </div>
         </aside>
 
-        {/* Source Reference Reader / Inline Editor */}
-        <div className="flex-1 overflow-y-auto px-12 py-9" style={{ backgroundColor: "var(--surface)" }}>
-          <div className="max-w-[70ch] space-y-5">
+        {/* Source Reference Reader / Studio */}
+        <div className="flex-1 overflow-y-auto px-10 py-8" style={{ backgroundColor: "var(--surface)" }}>
+          <div className={`${studioMode === "split" ? "max-w-none" : "max-w-[70ch]"} space-y-5`}>
             {selectedPath ? (
               <>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-2 min-w-0">
-                    <div className="text-[11.5px] font-mono select-text break-all" style={{ color: "var(--ink-3)" }}>
-                      {selectedPath}
-                      {meta.updated_by ? ` · organized by ${meta.updated_by}` : ""}
-                      {meta.updated_at ? ` · ${meta.updated_at.slice(0, 10)}` : ""}
-                    </div>
-
-                    {noteTags.length > 0 && !editingNote && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {noteTags.map((t) => (
-                          <span
-                            key={t}
-                            className="px-2 py-0.5 rounded-full text-[11px] font-mono"
-                            style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
-                          >
-                            #{t}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {!editingNote && !isEditDirty && (
+                {diskChangedNotice !== null && (
+                  <div
+                    className="px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
+                    style={{ backgroundColor: "var(--accent-soft)", borderColor: "var(--hairline)" }}
+                  >
+                    <span style={{ color: "var(--accent)" }}>
+                      Source updated on disk while editing.
+                    </span>
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={handleCopyCitation}
-                        title="Copy [[wikilink]] citation for future R&D"
-                        className="h-7 px-2.5 rounded-md btn-subtle text-xs inline-flex items-center gap-1 cursor-pointer"
+                        onClick={() => setDiskChangedNotice(null)}
+                        className="h-7 px-2.5 rounded-md btn-subtle cursor-pointer"
                       >
-                        <Copy className="w-3 h-3" />
-                        <span>Cite</span>
+                        Keep mine
                       </button>
-                    )}
-                    {editingNote || isEditDirty ? (
-                      <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRawContent(diskChangedNotice);
+                          setEditDraft(diskChangedNotice);
+                          setDiskChangedNotice(null);
+                          onNotify("Reloaded source from disk");
+                        }}
+                        className="h-7 px-2.5 rounded-md btn-primary cursor-pointer"
+                      >
+                        Reload
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2.5 pb-4 border-b" style={{ borderColor: "var(--hairline)" }}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+                          style={{ backgroundColor: "rgba(13, 148, 136, 0.11)", color: "#0d9488" }}
+                        >
+                          Source
+                        </span>
+                        {meta.updated_at && (
+                          <span className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
+                            {meta.updated_at.slice(0, 10)}
+                          </span>
+                        )}
+                        {meta.updated_by && (
+                          <span className="text-[11px]" style={{ color: "var(--ink-3)" }}>
+                            organized by {meta.updated_by}
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="text-[20px] font-semibold tracking-tight leading-snug select-text" style={{ color: "var(--ink)" }}>
+                        {displayTitle}
+                      </h2>
+                      <div className="text-[11px] font-mono select-text break-all" style={{ color: "var(--ink-3)" }}>
+                        {selectedPath}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onTogglePin && (
                         <button
                           type="button"
-                          onClick={() => setEditingNote((v) => !v)}
-                          title="Toggle Edit / Preview (⌘⇧V)"
+                          onClick={() => onTogglePin(selectedPath)}
+                          title={isPinned ? "Unpin source" : "Pin source"}
+                          className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center cursor-pointer"
+                          style={{ color: isPinned ? "var(--accent)" : "var(--ink-3)" }}
+                        >
+                          <Pin className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {!isEditing && !isEditDirty && (
+                        <button
+                          type="button"
+                          onClick={handleCopyCitation}
+                          title="Copy [[wikilink]] citation for future R&D"
                           className="h-7 px-2.5 rounded-md btn-subtle text-xs inline-flex items-center gap-1 cursor-pointer"
                         >
-                          {editingNote ? <Eye className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
-                          <span>{editingNote ? "Preview" : "Edit"}</span>
+                          <Copy className="w-3 h-3" />
+                          <span>Cite</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingNote(false);
-                            setEditDraft(rawContent);
-                          }}
-                          className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
-                        >
-                          {isEditDirty ? "Discard" : "Cancel"}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingEdit || !isEditDirty}
-                          onClick={handleSaveInlineEdit}
-                          title="Save source (⌘S)"
-                          className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
-                        >
-                          <Save className="w-3 h-3" />
-                          <span>{savingEdit ? "Saving…" : "Save"}</span>
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmDelete(false);
-                            setEditDraft(rawContent);
-                            setEditingNote(true);
-                          }}
-                          title="Edit source (⌘⇧V)"
-                          className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>Edit</span>
-                        </button>
-                        {canDeleteSelected && (
+                      )}
+
+                      <div
+                        className="inline-flex p-0.5 rounded-lg text-[11.5px]"
+                        style={{ backgroundColor: "var(--surface-subtle)" }}
+                      >
+                        {(
+                          [
+                            { id: "read", label: "Read", hint: "Preview (⌘⇧V)" },
+                            { id: "edit", label: "Edit", hint: "Edit (⌘⇧V)" },
+                            { id: "split", label: "Split", hint: "Side by side (⌘⌥V)" },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            title={m.hint}
+                            onClick={() => {
+                              setConfirmDelete(false);
+                              setStudioMode(m.id);
+                            }}
+                            className="h-6 px-2 rounded-md font-medium cursor-pointer"
+                            style={{
+                              backgroundColor: studioMode === m.id ? "var(--surface)" : "transparent",
+                              color: studioMode === m.id ? "var(--ink)" : "var(--ink-2)",
+                              boxShadow: studioMode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                            }}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {isEditDirty ? (
+                        <>
                           <button
                             type="button"
-                            onClick={() => setConfirmDelete(true)}
+                            onClick={() => {
+                              setStudioMode("read");
+                              setEditDraft(rawContent);
+                            }}
+                            className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
+                          >
+                            Discard
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingEdit}
+                            onClick={handleSaveInlineEdit}
+                            title="Save source (⌘S)"
+                            className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                          >
+                            <Save className="w-3 h-3" />
+                            <span>{savingEdit ? "Saving…" : "Save"}</span>
+                          </button>
+                        </>
+                      ) : (
+                        canDeleteSelected && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete((v) => !v)}
                             title="Delete source (⌘⌫)"
-                            className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+                            className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center cursor-pointer"
                             style={{ color: "var(--err)" }}
                           >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Delete</span>
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                      </>
-                    )}
+                        )
+                      )}
+                    </div>
                   </div>
+
+                  {noteTags.length > 0 && studioMode === "read" && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {noteTags.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => setFilterQuery(t)}
+                          title={`Filter sources by #${t}`}
+                          className="px-2 py-0.5 rounded-full text-[11px] font-mono btn-subtle cursor-pointer"
+                          style={{ color: "var(--ink-2)" }}
+                        >
+                          #{t}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {confirmDelete && canDeleteSelected && (
@@ -654,7 +949,7 @@ export function SourcesView({
                     style={{ backgroundColor: "var(--err-soft)", borderColor: "var(--hairline)" }}
                   >
                     <div className="min-w-0" style={{ color: "var(--err)" }}>
-                      Delete <span className="font-mono font-medium">{selectedPath.split("/").pop()}</span>? A backup is saved automatically under Agents → Backups.
+                      Delete <span className="font-mono font-medium">{selectedPath.split("/").pop()}</span>? You can undo immediately or restore from Agents → Backups.
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <button
@@ -683,50 +978,67 @@ export function SourcesView({
                   <div className="text-xs" style={{ color: "var(--ink-3)" }}>
                     Loading source…
                   </div>
-                ) : editingNote ? (
-                  <textarea
-                    autoFocus
-                    value={editDraft}
-                    onChange={(e) => setEditDraft(e.target.value)}
-                    spellCheck={false}
-                    className="w-full min-h-[60vh] p-4 rounded-xl border font-mono text-[12.5px] leading-[1.7] resize-y"
-                    style={{
-                      backgroundColor: "var(--surface-subtle)",
-                      borderColor: "var(--hairline-strong)",
-                      color: "var(--ink)",
-                    }}
-                  />
                 ) : (
-                  <MarkdownView content={cleanBody} onOpenWikilink={handleOpenWikilink} />
+                  <MarkdownStudio
+                    value={editDraft}
+                    onChange={setEditDraft}
+                    mode={studioMode}
+                    nodes={snapshot.knowledge_graph.nodes}
+                    knownPaths={knownPaths}
+                    stripFrontmatter={false}
+                    previewContent={bodyWithoutDupH1}
+                    autoFocus={studioMode === "edit"}
+                    onOpenWikilink={handleOpenWikilink}
+                    onToggleCheckbox={handleToggleCheckbox}
+                  />
                 )}
 
-                {!editingNote && connectedEdges.length > 0 && (
-                  <div className="pt-6 border-t space-y-2" style={{ borderColor: "var(--hairline)" }}>
-                    <div className="text-xs font-medium" style={{ color: "var(--ink-3)" }}>
-                      Referenced in memory &amp; sources
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {connectedEdges.map((e, i) => {
-                        const otherId = e.source === selectedPath ? e.target : e.source;
-                        const otherNode = snapshot.knowledge_graph.nodes.find((n) => n.id === otherId);
-                        return (
-                          <button
-                            key={`${otherId}-${i}`}
-                            onClick={() => {
-                              if (otherId.startsWith("06_sources/")) {
-                                void loadPath(otherId);
-                              } else {
-                                onOpenVaultPath?.(otherId);
-                              }
-                            }}
-                            className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
-                            style={{ color: "var(--accent)" }}
-                          >
-                            {otherNode?.label ?? otherId.split("/").pop()}
-                          </button>
-                        );
-                      })}
-                    </div>
+                {studioMode === "read" && (backlinks.incoming.length > 0 || backlinks.outgoing.length > 0) && (
+                  <div className="pt-6 border-t space-y-4" style={{ borderColor: "var(--hairline)" }}>
+                    {backlinks.incoming.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
+                          Cited by ({backlinks.incoming.length})
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {backlinks.incoming.map((otherId) => {
+                            const otherNode = snapshot.knowledge_graph.nodes.find((n) => n.id === otherId);
+                            return (
+                              <button
+                                key={`in-${otherId}`}
+                                onClick={() => handleOpenWikilink(otherId)}
+                                className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
+                                style={{ color: "var(--accent)" }}
+                              >
+                                {otherNode?.label ?? otherId.split("/").pop()?.replace(/\.md$/i, "")}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {backlinks.outgoing.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
+                          Links to ({backlinks.outgoing.length})
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {backlinks.outgoing.map((otherId) => {
+                            const otherNode = snapshot.knowledge_graph.nodes.find((n) => n.id === otherId);
+                            return (
+                              <button
+                                key={`out-${otherId}`}
+                                onClick={() => handleOpenWikilink(otherId)}
+                                className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
+                                style={{ color: "var(--ink-2)" }}
+                              >
+                                {otherNode?.label ?? otherId.split("/").pop()?.replace(/\.md$/i, "")}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </>
@@ -738,7 +1050,7 @@ export function SourcesView({
                 <p className="max-w-[54ch] leading-relaxed">
                   Organized papers, research reports, blog posts, and docs live here in{" "}
                   <span className="font-mono">06_sources/</span>, kept separate from distilled agent memory in{" "}
-                  <span className="font-mono">02_memory/</span> so future R&amp;D can cite them cleanly.
+                  <span className="font-mono">02_memory/</span> so future R&amp;D can cite them cleanly. Drop a Markdown or text file anywhere here, or click New source to paste a URL.
                 </p>
               </div>
             )}
@@ -746,7 +1058,7 @@ export function SourcesView({
         </div>
       </div>
 
-      {/* New Reference Source Modal */}
+      {/* Frictionless New Reference Source Modal (URL fetch + Title-first auto-slug) */}
       {showCreate && (
         <div
           data-modal="true"
@@ -779,18 +1091,46 @@ export function SourcesView({
               </button>
             </div>
             <form onSubmit={handleCreateSource} className="p-5 space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>
-                    Slug (06_sources/&lt;slug&gt;.md)
-                  </label>
+              <div>
+                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>
+                  Source URL (optional)
+                </label>
+                <div className="flex gap-2">
                   <input
                     autoFocus
-                    value={slug}
-                    onChange={(e) => setSlug(e.target.value)}
-                    placeholder="attention-is-all-you-need"
+                    value={sourceUrl}
+                    onChange={(e) => setSourceUrl(e.target.value)}
+                    placeholder="https://arxiv.org/abs/1706.03762"
+                    className="flex-1 h-8 px-2.5 rounded-md border font-mono text-[11.5px]"
+                    style={inputStyle}
+                  />
+                  <button
+                    type="button"
+                    disabled={!sourceUrl.trim() || fetchingUrl}
+                    onClick={handleFetchUrlMeta}
+                    className="h-8 px-2.5 rounded-md btn-subtle inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 shrink-0"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>{fetchingUrl ? "Fetching…" : "Fetch info"}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>
+                    Title
+                  </label>
+                  <input
+                    value={title}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setTitle(next);
+                      if (!slugTouched) setSlug(slugifyTitle(next));
+                    }}
+                    placeholder="Paper, report, or article title"
                     required
-                    className="w-full h-8 px-2.5 rounded-md border font-mono"
+                    className="w-full h-8 px-2.5 rounded-md border"
                     style={inputStyle}
                   />
                 </div>
@@ -801,25 +1141,28 @@ export function SourcesView({
                   <input
                     value={tags}
                     onChange={(e) => setTags(e.target.value)}
-                    placeholder="paper, llm, architecture"
+                    placeholder="paper, llm"
                     className="w-full h-8 px-2.5 rounded-md border font-mono"
                     style={inputStyle}
                   />
                 </div>
               </div>
-              <div>
-                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>
-                  Title
-                </label>
+
+              <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--ink-3)" }}>
+                <span className="shrink-0 font-mono">06_sources/</span>
                 <input
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Paper, report, or article title"
-                  required
-                  className="w-full h-8 px-2.5 rounded-md border"
+                  value={effectiveSlugPreview}
+                  onChange={(e) => {
+                    setSlug(e.target.value);
+                    setSlugTouched(true);
+                  }}
+                  placeholder="auto-generated-slug"
+                  className="flex-1 h-6 px-2 rounded border font-mono text-[11px]"
                   style={inputStyle}
                 />
+                <span className="shrink-0 font-mono">.md</span>
               </div>
+
               <div>
                 <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>
                   Structured notes (Markdown)
@@ -828,7 +1171,7 @@ export function SourcesView({
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   rows={6}
-                  placeholder="## TL;DR&#10;...&#10;&#10;## Core Ideas & Evidence&#10;- ..."
+                  placeholder="## TL;DR&#10;...&#10;&#10;## Key Takeaways&#10;- ..."
                   required
                   className="w-full p-2.5 rounded-md border font-mono"
                   style={inputStyle}
@@ -845,7 +1188,7 @@ export function SourcesView({
                 </button>
                 <button
                   type="submit"
-                  disabled={creating}
+                  disabled={creating || !effectiveSlugPreview}
                   className="h-8 px-4 rounded-md btn-primary font-medium cursor-pointer disabled:opacity-50"
                 >
                   {creating ? "Saving…" : "Save to 06_sources"}

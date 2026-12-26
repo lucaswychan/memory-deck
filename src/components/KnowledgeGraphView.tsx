@@ -1,8 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, Pencil, Plus, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
+import {
+  Crosshair,
+  Maximize2,
+  Pin,
+  Plus,
+  RotateCcw,
+  Save,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import { api } from "../api";
-import type { DashboardSnapshot, GraphNode } from "../types";
-import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
+import type { DashboardSnapshot, GraphNode, ToastAction } from "../types";
+import { resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
+import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
+import { extractNoteTitle, slugifyTitle, toggleMarkdownCheckboxAtLine } from "../utils/slugify";
 
 function isDeletableNotePath(relPath: string): boolean {
   if (!relPath || !relPath.endsWith(".md")) return false;
@@ -17,30 +29,55 @@ interface KnowledgeGraphViewProps {
   snapshot: DashboardSnapshot;
   requestedPath?: string | null;
   onConsumeRequestedPath?: () => void;
+  requestedTag?: string | null;
+  onConsumeRequestedTag?: () => void;
   createNoteSignal?: number;
   paletteOpen?: boolean;
+  vaultRevision?: number;
+  lastChangedPaths?: string[];
+  onTogglePin?: (relPath: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onOpenVaultPath?: (relPath: string) => void;
   onRefresh: () => Promise<void>;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, action?: ToastAction) => void;
 }
 
 const DEFAULT_VIEWBOX = { x: 0, y: 0, w: 740, h: 460 };
 
 const CATEGORY_COLORS: Record<string, string> = {
   root: "var(--accent)",
+  context: "#6366f1",
   decision: "var(--ink)",
   fact: "var(--ok)",
   lesson: "var(--warn)",
   source: "#0d9488",
+  skill: "#9333ea",
+  journal: "#78716c",
+  claim: "#e11d48",
 };
+
+const ALL_GRAPH_CATEGORIES = [
+  "root",
+  "context",
+  "decision",
+  "fact",
+  "lesson",
+  "source",
+  "skill",
+  "journal",
+] as const;
 
 export function KnowledgeGraphView({
   snapshot,
   requestedPath,
   onConsumeRequestedPath,
+  requestedTag,
+  onConsumeRequestedTag,
   createNoteSignal,
   paletteOpen = false,
+  vaultRevision = 0,
+  lastChangedPaths = [],
+  onTogglePin,
   onDirtyChange,
   onOpenVaultPath,
   onRefresh,
@@ -56,35 +93,50 @@ export function KnowledgeGraphView({
   const [rawContent, setRawContent] = useState<string>("");
   const [loadingNote, setLoadingNote] = useState(false);
 
-  // Inline note editing & deletion state
-  const [editingNote, setEditingNote] = useState(false);
+  // Studio editing, live reload & deletion state
+  const [studioMode, setStudioMode] = useState<StudioMode>("read");
   const [editDraft, setEditDraft] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pendingNoteSwitch, setPendingNoteSwitch] = useState<string | null>(null);
+  const [diskChangedNotice, setDiskChangedNotice] = useState<string | null>(null);
+  const lastSelfSaveRef = useRef<number>(0);
 
-  // New note modal state
+  // Graph controls: category filters, search highlight, draggable node overrides
+  const [visibleCategories, setVisibleCategories] = useState<Set<string>>(
+    () => new Set(["root", "context", "decision", "fact", "lesson", "source"])
+  );
+  const [graphQuery, setGraphQuery] = useState("");
+  const [dragOverrides, setDragOverrides] = useState<Record<string, { x: number; y: number }>>({});
+
+  // New note modal state (auto-derived slug from title!)
   const [showCreate, setShowCreate] = useState(false);
   const [noteType, setNoteType] = useState<"decision" | "fact" | "lesson">("decision");
-  const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");
+  const [slug, setSlug] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
   const [body, setBody] = useState("");
   const [tags, setTags] = useState("decision");
   const [tagsTouched, setTagsTouched] = useState(false);
   const [supersedesId, setSupersedesId] = useState("");
   const [creating, setCreating] = useState(false);
 
+  const isEditing = studioMode !== "read";
   const isEditDirty = Boolean(selectedPath) && editDraft !== rawContent;
   const canDeleteSelected = isDeletableNotePath(selectedPath);
+  const pinnedPaths = snapshot.config.pinned_paths ?? [];
+  const pinnedSet = useMemo(() => new Set(pinnedPaths), [pinnedPaths]);
+
   useEffect(() => {
     onDirtyChange?.(isEditDirty);
     return () => onDirtyChange?.(false);
   }, [isEditDirty, onDirtyChange]);
 
-  // Graph zoom & pan viewBox state
+  // Graph zoom, pan, and node drag state
   const [vb, setVb] = useState(DEFAULT_VIEWBOX);
-  const draggingRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const nodeDragRef = useRef<{ id: string; moved: boolean } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const reqIdRef = useRef(0);
@@ -98,9 +150,10 @@ export function KnowledgeGraphView({
     if (!relPath) return;
     const id = ++reqIdRef.current;
     setSelectedPath(relPath);
-    setEditingNote(false);
+    setStudioMode("read");
     setConfirmDelete(false);
     setPendingNoteSwitch(null);
+    setDiskChangedNotice(null);
     setLoadingNote(true);
     try {
       const txt = await api.readVaultFile(relPath);
@@ -133,10 +186,19 @@ export function KnowledgeGraphView({
 
   useEffect(() => {
     if (requestedPath) {
-      loadPath(requestedPath);
+      void loadPath(requestedPath);
       onConsumeRequestedPath?.();
     }
   }, [requestedPath, loadPath, onConsumeRequestedPath]);
+
+  useEffect(() => {
+    if (requestedTag) {
+      setViewMode("notes");
+      setFilterType("all");
+      setFilterQuery(requestedTag);
+      onConsumeRequestedTag?.();
+    }
+  }, [requestedTag, onConsumeRequestedTag]);
 
   useEffect(() => {
     if (createNoteSignal && createNoteSignal > 0) {
@@ -144,9 +206,48 @@ export function KnowledgeGraphView({
     }
   }, [createNoteSignal]);
 
+  // Real-time external reload when an AI agent edits the open note on disk
+  useEffect(() => {
+    if (!vaultRevision || !selectedPath) return;
+    if (Date.now() - lastSelfSaveRef.current < 1600) return;
+    if (!lastChangedPaths.includes(selectedPath)) return;
+    let cancelled = false;
+    api
+      .readVaultFile(selectedPath)
+      .then((diskTxt) => {
+        if (cancelled || diskTxt === rawContent) return;
+        if (!isEditDirty) {
+          setRawContent(diskTxt);
+          setEditDraft(diskTxt);
+          setDiskChangedNotice(null);
+        } else {
+          setDiskChangedNotice(diskTxt);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [vaultRevision, lastChangedPaths, selectedPath, rawContent, isEditDirty]);
+
+  const topTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of snapshot.memory_notes) {
+      for (const t of n.tags) {
+        const clean = t.trim().toLowerCase();
+        if (!clean || clean === "memory" || clean === "decision" || clean === "fact" || clean === "lesson") continue;
+        counts.set(clean, (counts.get(clean) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 6)
+      .map(([tag]) => tag);
+  }, [snapshot.memory_notes]);
+
   const filteredNotes = useMemo(() => {
-    const q = filterQuery.trim().toLowerCase();
-    return snapshot.memory_notes.filter((n) => {
+    const q = filterQuery.trim().toLowerCase().replace(/^#+/, "");
+    const list = snapshot.memory_notes.filter((n) => {
       if (filterType !== "all" && n.note_type !== filterType) return false;
       if (!q) return true;
       return (
@@ -155,15 +256,24 @@ export function KnowledgeGraphView({
         n.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [snapshot.memory_notes, filterType, filterQuery]);
+    // Float pinned notes cleanly to top
+    return [...list].sort((a, b) => {
+      const pa = pinnedSet.has(a.rel_path) ? 0 : 1;
+      const pb = pinnedSet.has(b.rel_path) ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return (b.updated_at || "").localeCompare(a.updated_at || "");
+    });
+  }, [snapshot.memory_notes, filterType, filterQuery, pinnedSet]);
 
   const handleSaveInlineEdit = useCallback(async (): Promise<boolean> => {
     if (!selectedPath || savingEdit) return false;
     setSavingEdit(true);
     try {
+      lastSelfSaveRef.current = Date.now();
       await api.writeVaultFile(selectedPath, editDraft);
       setRawContent(editDraft);
-      setEditingNote(false);
+      setDiskChangedNotice(null);
+      if (studioMode === "edit") setStudioMode("read");
       await onRefresh();
       onNotify(`Saved ${selectedPath}`);
       return true;
@@ -173,7 +283,26 @@ export function KnowledgeGraphView({
     } finally {
       setSavingEdit(false);
     }
-  }, [selectedPath, editDraft, savingEdit, onRefresh, onNotify]);
+  }, [selectedPath, editDraft, savingEdit, studioMode, onRefresh, onNotify]);
+
+  const handleToggleCheckbox = useCallback(
+    async (bodyLineIdx: number, nextChecked: boolean) => {
+      if (!selectedPath) return;
+      const base = isEditDirty ? editDraft : rawContent;
+      const updated = toggleMarkdownCheckboxAtLine(base, bodyLineIdx, nextChecked);
+      if (updated === base) return;
+      setEditDraft(updated);
+      try {
+        lastSelfSaveRef.current = Date.now();
+        await api.writeVaultFile(selectedPath, updated);
+        setRawContent(updated);
+        await onRefresh();
+      } catch (e) {
+        onNotify(`Could not save checkbox: ${String(e)}`);
+      }
+    },
+    [selectedPath, isEditDirty, editDraft, rawContent, onRefresh, onNotify]
+  );
 
   const handleConfirmDelete = useCallback(async () => {
     if (!selectedPath || !canDeleteSelected || deleting) return;
@@ -185,9 +314,9 @@ export function KnowledgeGraphView({
         : filteredNotes.find((n) => n.rel_path !== deletedPath)?.rel_path ?? "";
     setDeleting(true);
     try {
-      await api.deleteVaultFile(deletedPath);
+      const backupId = await api.deleteVaultFile(deletedPath);
       setConfirmDelete(false);
-      setEditingNote(false);
+      setStudioMode("read");
       setPendingNoteSwitch(null);
       setRawContent("");
       setEditDraft("");
@@ -197,7 +326,19 @@ export function KnowledgeGraphView({
       } else {
         setSelectedPath("");
       }
-      onNotify(`Deleted ${deletedPath} (backup saved)`);
+      onNotify(`Deleted ${deletedPath.split("/").pop()}`, {
+        label: "Undo",
+        onClick: async () => {
+          try {
+            await api.restoreBackup(backupId);
+            await onRefresh();
+            await loadPathDirect(deletedPath);
+            onNotify(`Restored ${deletedPath.split("/").pop()}`);
+          } catch (err) {
+            onNotify(`Restore failed: ${String(err)}`);
+          }
+        },
+      });
     } catch (e) {
       onNotify(`Could not delete note: ${String(e)}`);
     } finally {
@@ -205,7 +346,7 @@ export function KnowledgeGraphView({
     }
   }, [selectedPath, canDeleteSelected, deleting, filteredNotes, onRefresh, loadPathDirect, onNotify]);
 
-  // Non-passive wheel zoom listener on Knowledge Graph SVG (prevents React passive warning)
+  // Non-passive wheel zoom listener on Knowledge Graph SVG
   useEffect(() => {
     const svg = svgRef.current;
     if (viewMode !== "graph" || !svg) return;
@@ -213,7 +354,7 @@ export function KnowledgeGraphView({
       e.preventDefault();
       const factor = e.deltaY > 0 ? 1.12 : 0.89;
       setVb((prev) => {
-        const nw = Math.max(220, Math.min(1600, prev.w * factor));
+        const nw = Math.max(220, Math.min(2200, prev.w * factor));
         const nh = (nw * DEFAULT_VIEWBOX.h) / DEFAULT_VIEWBOX.w;
         const dx = (prev.w - nw) / 2;
         const dy = (prev.h - nh) / 2;
@@ -224,7 +365,7 @@ export function KnowledgeGraphView({
     return () => svg.removeEventListener("wheel", onWheel);
   }, [viewMode]);
 
-  // VS Code keyboard ergonomics: ⌘F filter, ⌘⇧V Edit/Preview, ⌘S save, ⌘\ Notes/Graph, ⌘⌫ Delete, ↑/↓ navigate
+  // VS Code keyboard ergonomics: ⌘F filter, ⌘⇧V Read/Edit, ⌘⌥V Split, ⌘S save, ⌘\ Notes/Graph, ⌘⌫ Delete, ↑/↓ navigate
   useEffect(() => {
     if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -236,15 +377,21 @@ export function KnowledgeGraphView({
         filterInputRef.current?.select();
         return;
       }
-      if (mod && !e.shiftKey && !e.altKey && key === "s" && (editingNote || isEditDirty) && !showCreate) {
+      if (mod && !e.shiftKey && !e.altKey && key === "s" && (isEditing || isEditDirty) && !showCreate) {
         e.preventDefault();
         void handleSaveInlineEdit();
+        return;
+      }
+      if (mod && e.altKey && !e.shiftKey && (key === "v" || e.code === "KeyV") && selectedPath && !showCreate) {
+        e.preventDefault();
+        setConfirmDelete(false);
+        setStudioMode((m) => (m === "split" ? "read" : "split"));
         return;
       }
       if (mod && e.shiftKey && !e.altKey && key === "v" && selectedPath && !showCreate) {
         e.preventDefault();
         setConfirmDelete(false);
-        setEditingNote((prev) => !prev);
+        setStudioMode((m) => (m === "read" ? "edit" : "read"));
         return;
       }
       if (mod && !e.shiftKey && !e.altKey && (e.key === "\\" || e.code === "Backslash") && !showCreate) {
@@ -258,7 +405,7 @@ export function KnowledgeGraphView({
         !e.altKey &&
         e.key === "Backspace" &&
         !showCreate &&
-        !editingNote &&
+        !isEditing &&
         !isEditDirty &&
         canDeleteSelected
       ) {
@@ -281,16 +428,16 @@ export function KnowledgeGraphView({
         } else if (pendingNoteSwitch) {
           e.preventDefault();
           setPendingNoteSwitch(null);
-        } else if (editingNote) {
+        } else if (isEditing) {
           e.preventDefault();
-          setEditingNote(false);
+          setStudioMode("read");
         }
         return;
       }
       if (
         viewMode === "notes" &&
         !showCreate &&
-        !editingNote &&
+        !isEditing &&
         !confirmDelete &&
         (e.key === "ArrowDown" || e.key === "ArrowUp") &&
         filteredNotes.length > 0
@@ -323,7 +470,7 @@ export function KnowledgeGraphView({
     confirmDelete,
     deleting,
     pendingNoteSwitch,
-    editingNote,
+    isEditing,
     isEditDirty,
     canDeleteSelected,
     filteredNotes,
@@ -337,48 +484,55 @@ export function KnowledgeGraphView({
     [snapshot.memory_notes]
   );
 
-  // Force-relaxed monochrome constellation layout with post-attraction boundary clamp
-  const nodes = snapshot.knowledge_graph.nodes;
-  const edges = snapshot.knowledge_graph.edges;
+  const allNodes = snapshot.knowledge_graph.nodes;
+  const allEdges = snapshot.knowledge_graph.edges;
 
-  const positions = useMemo(() => {
+  const visibleNodes = useMemo(
+    () => allNodes.filter((n) => visibleCategories.has(n.category) || n.rel_path === selectedPath),
+    [allNodes, visibleCategories, selectedPath]
+  );
+  const visibleNodeSet = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes]);
+  const visibleEdges = useMemo(
+    () => allEdges.filter((e) => visibleNodeSet.has(e.source) && visibleNodeSet.has(e.target)),
+    [allEdges, visibleNodeSet]
+  );
+
+  // Unbounded force-relaxed constellation layout so large vaults breathe without wall pileups
+  const basePositions = useMemo(() => {
     const pos = new Map<string, { x: number; y: number }>();
-    const w = 740;
-    const h = 460;
-    const cx = w / 2;
-    const cy = h / 2;
-    const clampX = (x: number) => Math.max(88, Math.min(w - 88, x));
-    const clampY = (y: number) => Math.max(46, Math.min(h - 48, y));
+    const cx = DEFAULT_VIEWBOX.w / 2;
+    const cy = DEFAULT_VIEWBOX.h / 2;
+    const spread = Math.max(1, Math.sqrt(visibleNodes.length / 22));
 
-    nodes.forEach((n, idx) => {
+    visibleNodes.forEach((n, idx) => {
       const goldenAngle = idx * 2.3999632;
-      const radius = n.category === "root" ? 45 + idx * 14 : 95 + Math.sqrt(idx + 1) * 44;
+      const radius = n.category === "root" ? 42 + idx * 14 : (90 + Math.sqrt(idx + 1) * 46) * spread;
       pos.set(n.id, {
-        x: clampX(cx + Math.cos(goldenAngle) * radius * 1.2),
-        y: clampY(cy + Math.sin(goldenAngle) * radius * 0.8),
+        x: cx + Math.cos(goldenAngle) * radius * 1.25,
+        y: cy + Math.sin(goldenAngle) * radius * 0.85,
       });
     });
 
-    for (let iter = 0; iter < 25; iter++) {
-      for (let i = 0; i < nodes.length; i++) {
-        for (let j = i + 1; j < nodes.length; j++) {
-          const a = pos.get(nodes[i].id)!;
-          const b = pos.get(nodes[j].id)!;
+    for (let iter = 0; iter < 32; iter++) {
+      for (let i = 0; i < visibleNodes.length; i++) {
+        for (let j = i + 1; j < visibleNodes.length; j++) {
+          const a = pos.get(visibleNodes[i].id)!;
+          const b = pos.get(visibleNodes[j].id)!;
           const dx = b.x - a.x;
           const dy = b.y - a.y;
           const dist = Math.hypot(dx, dy) || 1;
-          if (dist < 80) {
-            const push = (80 - dist) * 0.14;
+          if (dist < 86) {
+            const push = (86 - dist) * 0.16;
             const ux = dx / dist;
             const uy = dy / dist;
-            a.x = clampX(a.x - ux * push);
-            a.y = clampY(a.y - uy * push);
-            b.x = clampX(b.x + ux * push);
-            b.y = clampY(b.y + uy * push);
+            a.x -= ux * push;
+            a.y -= uy * push;
+            b.x += ux * push;
+            b.y += uy * push;
           }
         }
       }
-      for (const e of edges) {
+      for (const e of visibleEdges) {
         const a = pos.get(e.source);
         const b = pos.get(e.target);
         if (!a || !b) continue;
@@ -386,38 +540,123 @@ export function KnowledgeGraphView({
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy) || 1;
         if (dist > 130) {
-          const pull = (dist - 130) * 0.04;
-          a.x = clampX(a.x + (dx / dist) * pull);
-          a.y = clampY(a.y + (dy / dist) * pull);
-          b.x = clampX(b.x - (dx / dist) * pull);
-          b.y = clampY(b.y - (dy / dist) * pull);
+          const pull = (dist - 130) * 0.045;
+          a.x += (dx / dist) * pull;
+          a.y += (dy / dist) * pull;
+          b.x -= (dx / dist) * pull;
+          b.y -= (dy / dist) * pull;
         }
       }
     }
     return pos;
-  }, [nodes, edges]);
+  }, [visibleNodes, visibleEdges]);
+
+  const positions = useMemo(() => {
+    const merged = new Map(basePositions);
+    for (const [id, pt] of Object.entries(dragOverrides)) {
+      if (merged.has(id)) merged.set(id, pt);
+    }
+    return merged;
+  }, [basePositions, dragOverrides]);
+
+  const fitGraphToView = useCallback(() => {
+    if (positions.size === 0) {
+      setVb(DEFAULT_VIEWBOX);
+      return;
+    }
+    let minX = Infinity,
+      maxX = -Infinity,
+      minY = Infinity,
+      maxY = -Infinity;
+    for (const p of positions.values()) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const pad = 75;
+    const rawW = Math.max(280, maxX - minX + pad * 2);
+    const rawH = Math.max(200, maxY - minY + pad * 2);
+    const aspect = DEFAULT_VIEWBOX.w / DEFAULT_VIEWBOX.h;
+    const w = rawW / rawH > aspect ? rawW : rawH * aspect;
+    const h = w / aspect;
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    setVb({ x: cx - w / 2, y: cy - h / 2, w, h });
+  }, [positions]);
+
+  const centerOnSelected = useCallback(() => {
+    const p = positions.get(selectedPath);
+    if (!p) return;
+    setVb((prev) => ({
+      ...prev,
+      x: p.x - prev.w / 2,
+      y: p.y - prev.h / 2,
+    }));
+  }, [positions, selectedPath]);
 
   const activeFocusId = hoveredNodeId ?? selectedPath;
   const neighborIds = useMemo(() => {
     const s = new Set<string>();
     if (!activeFocusId) return s;
     s.add(activeFocusId);
-    for (const e of edges) {
+    for (const e of visibleEdges) {
       if (e.source === activeFocusId) s.add(e.target);
       if (e.target === activeFocusId) s.add(e.source);
     }
     return s;
-  }, [edges, activeFocusId]);
+  }, [visibleEdges, activeFocusId]);
 
-  const connectedEdges = useMemo(
-    () => edges.filter((e) => e.source === selectedPath || e.target === selectedPath),
-    [edges, selectedPath]
+  const graphMatchSet = useMemo(() => {
+    const q = graphQuery.trim().toLowerCase();
+    if (!q) return null;
+    const s = new Set<string>();
+    for (const n of visibleNodes) {
+      if (n.label.toLowerCase().includes(q) || n.rel_path.toLowerCase().includes(q)) {
+        s.add(n.id);
+      }
+    }
+    return s;
+  }, [graphQuery, visibleNodes]);
+
+  // Separated backlinks (Incoming / Outgoing / Supersedes) matching Mobile parity
+  const backlinks = useMemo(() => {
+    const incoming: string[] = [];
+    const outgoing: string[] = [];
+    const supersedes: string[] = [];
+    let supersededBy: string | null = null;
+    for (const e of allEdges) {
+      if (e.source === selectedPath) {
+        if (e.kind === "supersedes") supersededBy = e.target;
+        else outgoing.push(e.target);
+      } else if (e.target === selectedPath) {
+        if (e.kind === "supersedes") supersedes.push(e.source);
+        else incoming.push(e.source);
+      }
+    }
+    return { incoming, outgoing, supersedes, supersededBy };
+  }, [allEdges, selectedPath]);
+
+  const activeContent = isEditDirty ? editDraft : rawContent;
+  const { meta, tags: noteTags } = useMemo(() => splitFrontmatter(activeContent), [activeContent]);
+  const { title: displayTitle, bodyWithoutDupH1 } = useMemo(
+    () => extractNoteTitle(activeContent, selectedPath),
+    [activeContent, selectedPath]
   );
 
-  const { meta, tags: noteTags, body: cleanBody } = useMemo(
-    () => splitFrontmatter(isEditDirty ? editDraft : rawContent),
-    [isEditDirty, editDraft, rawContent]
-  );
+  const openCreateFromMissingLink = useCallback((target: string) => {
+    const base = target.split("/").pop()?.replace(/\.md$/i, "") ?? target;
+    const cleanTitle = base.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    setNoteType("fact");
+    setTitle(cleanTitle);
+    setSlug(slugifyTitle(base));
+    setSlugTouched(false);
+    setTags("fact");
+    setTagsTouched(false);
+    setBody("");
+    setSupersedesId("");
+    setShowCreate(true);
+  }, []);
 
   const handleOpenWikilink = useCallback(
     (target: string) => {
@@ -426,6 +665,8 @@ export function KnowledgeGraphView({
         if (
           onOpenVaultPath &&
           (resolved === "AGENTS.md" ||
+            resolved === "04_progress/active_context.md" ||
+            resolved.startsWith("01_context/") ||
             resolved.startsWith("03_skills/") ||
             resolved.startsWith("06_sources/"))
         ) {
@@ -434,20 +675,24 @@ export function KnowledgeGraphView({
           void loadPath(resolved);
         }
       } else {
-        onNotify(`Linked note not found: ${target}`);
+        onNotify(`Missing note: ${target}`, {
+          label: "Create note",
+          onClick: () => openCreateFromMissingLink(target),
+        });
       }
     },
-    [knownPaths, loadPath, onNotify, onOpenVaultPath]
+    [knownPaths, loadPath, onNotify, onOpenVaultPath, openCreateFromMissingLink]
   );
 
   const handleCreateMemory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!slug.trim() || !title.trim() || !body.trim()) return;
+    const finalSlug = (slugTouched ? slug : slugifyTitle(title)).trim();
+    if (!finalSlug || !title.trim() || !body.trim()) return;
     setCreating(true);
     try {
       const rel = await api.writeMemoryNote({
         noteType,
-        slug: slug.trim(),
+        slug: finalSlug,
         title: title.trim(),
         body: body.trim(),
         agentId: "memorydeck",
@@ -458,6 +703,7 @@ export function KnowledgeGraphView({
         supersedesId: supersedesId.trim() || null,
       });
       setSlug("");
+      setSlugTouched(false);
       setTitle("");
       setBody("");
       setSupersedesId("");
@@ -465,7 +711,7 @@ export function KnowledgeGraphView({
       setTagsTouched(false);
       setShowCreate(false);
       await onRefresh();
-      await loadPath(rel);
+      await loadPathDirect(rel);
       onNotify(`Saved ${rel}`);
     } catch (err) {
       onNotify(`Could not save note: ${String(err)}`);
@@ -474,34 +720,59 @@ export function KnowledgeGraphView({
     }
   };
 
+  const clientToSvgPoint = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0, y: 0 };
+    const rect = svg.getBoundingClientRect();
+    return {
+      x: vb.x + ((clientX - rect.left) / Math.max(1, rect.width)) * vb.w,
+      y: vb.y + ((clientY - rect.top) / Math.max(1, rect.height)) * vb.h,
+    };
+  };
+
   const handleGraphMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
     if ((e.target as Element).closest("g[data-node]")) return;
-    draggingRef.current = { startX: e.clientX, startY: e.clientY, origX: vb.x, origY: vb.y };
+    panDragRef.current = { startX: e.clientX, startY: e.clientY, origX: vb.x, origY: vb.y };
   };
 
   const handleGraphMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!draggingRef.current || !svgRef.current) return;
+    if (nodeDragRef.current) {
+      const pt = clientToSvgPoint(e.clientX, e.clientY);
+      nodeDragRef.current.moved = true;
+      const id = nodeDragRef.current.id;
+      setDragOverrides((prev) => ({ ...prev, [id]: pt }));
+      return;
+    }
+    if (!panDragRef.current || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const scaleX = vb.w / rect.width;
     const scaleY = vb.h / rect.height;
-    const dx = (e.clientX - draggingRef.current.startX) * scaleX;
-    const dy = (e.clientY - draggingRef.current.startY) * scaleY;
+    const dx = (e.clientX - panDragRef.current.startX) * scaleX;
+    const dy = (e.clientY - panDragRef.current.startY) * scaleY;
     setVb((prev) => ({
       ...prev,
-      x: draggingRef.current!.origX - dx,
-      y: draggingRef.current!.origY - dy,
+      x: panDragRef.current!.origX - dx,
+      y: panDragRef.current!.origY - dy,
     }));
   };
 
   const handleGraphMouseUp = () => {
-    draggingRef.current = null;
+    panDragRef.current = null;
+    if (nodeDragRef.current) {
+      const dragged = nodeDragRef.current;
+      nodeDragRef.current = null;
+      if (!dragged.moved) {
+        void loadPath(dragged.id);
+      }
+    }
   };
 
   const isGraphTransformed =
     Math.abs(vb.x - DEFAULT_VIEWBOX.x) > 1 ||
     Math.abs(vb.y - DEFAULT_VIEWBOX.y) > 1 ||
-    Math.abs(vb.w - DEFAULT_VIEWBOX.w) > 1;
+    Math.abs(vb.w - DEFAULT_VIEWBOX.w) > 1 ||
+    Object.keys(dragOverrides).length > 0;
 
   const inputStyle = {
     backgroundColor: "var(--surface-subtle)",
@@ -511,10 +782,40 @@ export function KnowledgeGraphView({
 
   const isNonMemorySelected =
     Boolean(selectedPath) && !snapshot.memory_notes.some((n) => n.rel_path === selectedPath);
+  const isPinned = pinnedSet.has(selectedPath);
 
-  const renderNoteMetaAndLinks = () => (
+  const noteTypeBadge = meta.type || (selectedPath.startsWith("02_memory/decisions/") ? "decision" : selectedPath.startsWith("02_memory/facts/") ? "fact" : selectedPath.startsWith("02_memory/lessons/") ? "lesson" : "note");
+
+  const renderBacklinkGroup = (label: string, paths: string[], accent = false) => {
+    if (paths.length === 0) return null;
+    return (
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
+          {label} ({paths.length})
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {paths.map((p) => {
+            const node = allNodes.find((n) => n.id === p);
+            return (
+              <button
+                key={`${label}-${p}`}
+                type="button"
+                onClick={() => handleOpenWikilink(p)}
+                className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
+                style={{ color: accent ? "var(--accent)" : "var(--ink-2)" }}
+              >
+                {node?.label ?? p.split("/").pop()?.replace(/\.md$/i, "")}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const renderNoteMetaAndLinks = (compact = false) => (
     <>
-      {meta.status === "superseded" && meta.superseded_by && (
+      {meta.status === "superseded" && (meta.superseded_by || backlinks.supersededBy) && (
         <div
           className="px-3.5 py-2 rounded-lg text-xs"
           style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
@@ -522,100 +823,183 @@ export function KnowledgeGraphView({
           Superseded by{" "}
           <button
             type="button"
-            onClick={() => handleOpenWikilink(meta.superseded_by)}
+            onClick={() => handleOpenWikilink(meta.superseded_by || backlinks.supersededBy || "")}
             className="font-mono font-medium underline cursor-pointer"
           >
-            {meta.superseded_by}
+            {meta.superseded_by || backlinks.supersededBy}
           </button>
         </div>
       )}
 
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-2 min-w-0">
-          <div className="text-[11.5px] font-mono select-text break-all" style={{ color: "var(--ink-3)" }}>
-            {selectedPath}
-            {meta.updated_by ? ` · recorded by ${meta.updated_by}` : ""}
-            {meta.updated_at ? ` · ${meta.updated_at.slice(0, 10)}` : ""}
+      {diskChangedNotice !== null && (
+        <div
+          className="px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{ backgroundColor: "var(--accent-soft)", borderColor: "var(--hairline)" }}
+        >
+          <span style={{ color: "var(--accent)" }}>
+            Updated on disk while editing.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDiskChangedNotice(null)}
+              className="h-7 px-2.5 rounded-md btn-subtle cursor-pointer"
+            >
+              Keep mine
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRawContent(diskChangedNotice);
+                setEditDraft(diskChangedNotice);
+                setDiskChangedNotice(null);
+                onNotify("Reloaded note from disk");
+              }}
+              className="h-7 px-2.5 rounded-md btn-primary cursor-pointer"
+            >
+              Reload
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Unified Editorial Header */}
+      <div className="space-y-2.5 pb-4 border-b" style={{ borderColor: "var(--hairline)" }}>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2">
+              <span
+                className="px-2 py-0.5 rounded-full text-[10.5px] font-medium capitalize"
+                style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+              >
+                {noteTypeBadge}
+              </span>
+              {meta.updated_at && (
+                <span className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
+                  {meta.updated_at.slice(0, 10)}
+                </span>
+              )}
+              {meta.updated_by && (
+                <span className="text-[11px]" style={{ color: "var(--ink-3)" }}>
+                  by {meta.updated_by}
+                </span>
+              )}
+            </div>
+            <h2 className="text-[20px] font-semibold tracking-tight leading-snug select-text" style={{ color: "var(--ink)" }}>
+              {displayTitle}
+            </h2>
+            <div className="text-[11px] font-mono select-text break-all" style={{ color: "var(--ink-3)" }}>
+              {selectedPath}
+            </div>
           </div>
 
-          {noteTags.length > 0 && !editingNote && (
-            <div className="flex flex-wrap gap-1.5">
-              {noteTags.map((t) => (
-                <span
-                  key={t}
-                  className="px-2 py-0.5 rounded-full text-[11px] font-mono"
-                  style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onTogglePin && (
+              <button
+                type="button"
+                onClick={() => onTogglePin(selectedPath)}
+                title={isPinned ? "Unpin note" : "Pin note"}
+                className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center cursor-pointer"
+                style={{ color: isPinned ? "var(--accent)" : "var(--ink-3)" }}
+              >
+                <Pin className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <div
+              className="inline-flex p-0.5 rounded-lg text-[11.5px]"
+              style={{ backgroundColor: "var(--surface-subtle)" }}
+            >
+              {(
+                compact
+                  ? [
+                      { id: "read" as const, label: "Read", hint: "Preview (⌘⇧V)" },
+                      { id: "edit" as const, label: "Edit", hint: "Edit (⌘⇧V)" },
+                    ]
+                  : [
+                      { id: "read" as const, label: "Read", hint: "Preview (⌘⇧V)" },
+                      { id: "edit" as const, label: "Edit", hint: "Edit (⌘⇧V)" },
+                      { id: "split" as const, label: "Split", hint: "Side by side (⌘⌥V)" },
+                    ]
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  title={m.hint}
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    setStudioMode(m.id);
+                  }}
+                  className="h-6 px-2 rounded-md font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: studioMode === m.id ? "var(--surface)" : "transparent",
+                    color: studioMode === m.id ? "var(--ink)" : "var(--ink-2)",
+                    boxShadow: studioMode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                  }}
                 >
-                  #{t}
-                </span>
+                  {m.label}
+                </button>
               ))}
             </div>
-          )}
-        </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {editingNote || isEditDirty ? (
-            <>
-              <button
-                type="button"
-                onClick={() => setEditingNote((v) => !v)}
-                title="Toggle Edit / Preview (⌘⇧V)"
-                className="h-7 px-2.5 rounded-md btn-subtle text-xs inline-flex items-center gap-1 cursor-pointer"
-              >
-                {editingNote ? <Eye className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
-                <span>{editingNote ? "Preview" : "Edit"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingNote(false);
-                  setEditDraft(rawContent);
-                }}
-                className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
-              >
-                {isEditDirty ? "Discard" : "Cancel"}
-              </button>
-              <button
-                type="button"
-                disabled={savingEdit || !isEditDirty}
-                onClick={handleSaveInlineEdit}
-                title="Save note (⌘S)"
-                className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
-              >
-                <Save className="w-3 h-3" />
-                <span>{savingEdit ? "Saving…" : "Save"}</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmDelete(false);
-                  setEditDraft(rawContent);
-                  setEditingNote(true);
-                }}
-                title="Edit note (⌘⇧V)"
-                className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Pencil className="w-3 h-3" />
-                <span>Edit</span>
-              </button>
-              {canDeleteSelected && (
+            {isEditDirty ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => setConfirmDelete(true)}
+                  onClick={() => {
+                    setStudioMode("read");
+                    setEditDraft(rawContent);
+                  }}
+                  className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
+                >
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={handleSaveInlineEdit}
+                  title="Save note (⌘S)"
+                  className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                >
+                  <Save className="w-3 h-3" />
+                  <span>{savingEdit ? "Saving…" : "Save"}</span>
+                </button>
+              </>
+            ) : (
+              canDeleteSelected && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete((v) => !v)}
                   title="Delete note (⌘⌫)"
-                  className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+                  className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center cursor-pointer"
                   style={{ color: "var(--err)" }}
                 >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Delete</span>
+                  <Trash2 className="w-3.5 h-3.5" />
                 </button>
-              )}
-            </>
-          )}
+              )
+            )}
+          </div>
         </div>
+
+        {noteTags.length > 0 && studioMode === "read" && (
+          <div className="flex flex-wrap gap-1.5">
+            {noteTags.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => {
+                  setViewMode("notes");
+                  setFilterQuery(t);
+                }}
+                title={`Filter by #${t}`}
+                className="px-2 py-0.5 rounded-full text-[11px] font-mono btn-subtle cursor-pointer"
+                style={{ color: "var(--ink-2)" }}
+              >
+                #{t}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {confirmDelete && canDeleteSelected && (
@@ -624,7 +1008,7 @@ export function KnowledgeGraphView({
           style={{ backgroundColor: "var(--err-soft)", borderColor: "var(--hairline)" }}
         >
           <div className="min-w-0" style={{ color: "var(--err)" }}>
-            Delete <span className="font-mono font-medium">{selectedPath.split("/").pop()}</span>? A backup is saved automatically under Agents → Backups.
+            Delete <span className="font-mono font-medium">{selectedPath.split("/").pop()}</span>? You can undo immediately or restore from Agents → Backups.
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -653,48 +1037,35 @@ export function KnowledgeGraphView({
         <div className="text-xs" style={{ color: "var(--ink-3)" }}>
           Loading note…
         </div>
-      ) : editingNote ? (
-        <textarea
-          autoFocus
-          value={editDraft}
-          onChange={(e) => setEditDraft(e.target.value)}
-          spellCheck={false}
-          className="w-full min-h-[60vh] p-4 rounded-xl border font-mono text-[12.5px] leading-[1.7] resize-y"
-          style={{
-            backgroundColor: "var(--surface-subtle)",
-            borderColor: "var(--hairline-strong)",
-            color: "var(--ink)",
-          }}
-        />
       ) : (
-        <MarkdownView content={cleanBody} onOpenWikilink={handleOpenWikilink} />
+        <MarkdownStudio
+          value={editDraft}
+          onChange={setEditDraft}
+          mode={studioMode}
+          nodes={allNodes}
+          knownPaths={knownPaths}
+          stripFrontmatter={false}
+          previewContent={bodyWithoutDupH1}
+          autoFocus={studioMode === "edit"}
+          onOpenWikilink={handleOpenWikilink}
+          onToggleCheckbox={handleToggleCheckbox}
+        />
       )}
 
-      {!editingNote && connectedEdges.length > 0 && (
-        <div className="pt-6 border-t space-y-2" style={{ borderColor: "var(--hairline)" }}>
-          <div className="text-xs font-medium" style={{ color: "var(--ink-3)" }}>
-            Linked notes
+      {studioMode === "read" &&
+        (backlinks.incoming.length > 0 ||
+          backlinks.outgoing.length > 0 ||
+          backlinks.supersedes.length > 0) && (
+          <div className="pt-6 border-t space-y-4" style={{ borderColor: "var(--hairline)" }}>
+            {renderBacklinkGroup("Linked from", backlinks.incoming, true)}
+            {renderBacklinkGroup("Links to", backlinks.outgoing, false)}
+            {renderBacklinkGroup("Supersedes", backlinks.supersedes, false)}
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {connectedEdges.map((e, i) => {
-              const otherId = e.source === selectedPath ? e.target : e.source;
-              const otherNode = nodes.find((n) => n.id === otherId);
-              return (
-                <button
-                  key={`${otherId}-${i}`}
-                  onClick={() => loadPath(otherId)}
-                  className="h-7 px-2.5 rounded-md btn-subtle text-xs cursor-pointer"
-                  style={{ color: "var(--accent)" }}
-                >
-                  {otherNode?.label ?? otherId.split("/").pop()}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+        )}
     </>
   );
+
+  const effectiveSlugPreview = slugTouched ? slug : slugifyTitle(title);
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -744,7 +1115,7 @@ export function KnowledgeGraphView({
         </div>
       </div>
 
-      {/* Inline Unsaved Guard when switching notes during inline edit */}
+      {/* Inline Unsaved Guard when switching notes */}
       {pendingNoteSwitch && (
         <div
           className="px-10 py-2.5 border-b flex items-center justify-between gap-3 text-xs shrink-0"
@@ -786,7 +1157,6 @@ export function KnowledgeGraphView({
       )}
 
       {viewMode === "notes" ? (
-        /* Editorial Bear-style 2-Column Notes Reader */
         <div className="flex-1 flex min-h-0 overflow-hidden">
           <aside
             className="w-[280px] shrink-0 border-r flex flex-col overflow-hidden"
@@ -837,6 +1207,28 @@ export function KnowledgeGraphView({
                   </button>
                 ))}
               </div>
+
+              {topTags.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {topTags.map((tag) => {
+                    const active = filterQuery.toLowerCase().replace(/^#+/, "") === tag;
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setFilterQuery(active ? "" : tag)}
+                        className="px-1.5 py-0.5 rounded font-mono text-[10.5px] cursor-pointer"
+                        style={{
+                          backgroundColor: active ? "var(--accent-soft)" : "var(--surface-subtle)",
+                          color: active ? "var(--accent)" : "var(--ink-3)",
+                        }}
+                      >
+                        #{tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5">
@@ -868,6 +1260,7 @@ export function KnowledgeGraphView({
               ) : (
                 filteredNotes.map((n) => {
                   const sel = selectedPath === n.rel_path;
+                  const pin = pinnedSet.has(n.rel_path);
                   return (
                     <button
                       key={n.rel_path}
@@ -875,11 +1268,14 @@ export function KnowledgeGraphView({
                       data-selected={sel}
                       className="row-interactive w-full text-left px-3 py-2.5 rounded-lg cursor-pointer"
                     >
-                      <div
-                        className={`text-[13px] font-medium truncate ${n.status === "superseded" ? "line-through opacity-60" : ""}`}
-                        style={{ color: sel ? "var(--accent)" : "var(--ink)" }}
-                      >
-                        {n.title}
+                      <div className="flex items-center gap-1.5">
+                        {pin && <Pin className="w-3 h-3 shrink-0" style={{ color: "var(--accent)" }} />}
+                        <span
+                          className={`text-[13px] font-medium truncate ${n.status === "superseded" ? "line-through opacity-60" : ""}`}
+                          style={{ color: sel ? "var(--accent)" : "var(--ink)" }}
+                        >
+                          {n.title}
+                        </span>
                       </div>
                       <div className="mt-0.5 text-[11px] flex justify-between" style={{ color: "var(--ink-3)" }}>
                         <span className="capitalize">{n.note_type}</span>
@@ -892,11 +1288,11 @@ export function KnowledgeGraphView({
             </div>
           </aside>
 
-          {/* Editorial Reader / Inline Editor Pane */}
-          <div className="flex-1 overflow-y-auto px-12 py-9" style={{ backgroundColor: "var(--surface)" }}>
-            <div className="max-w-[68ch] space-y-5">
+          {/* Editorial Reader / Markdown Studio */}
+          <div className="flex-1 overflow-y-auto px-10 py-8" style={{ backgroundColor: "var(--surface)" }}>
+            <div className={`${studioMode === "split" ? "max-w-none" : "max-w-[70ch]"} space-y-5`}>
               {selectedPath ? (
-                renderNoteMetaAndLinks()
+                renderNoteMetaAndLinks(false)
               ) : (
                 <div className="text-xs" style={{ color: "var(--ink-3)" }}>
                   Select a memory note or click &ldquo;New note&rdquo; to create one.
@@ -906,9 +1302,76 @@ export function KnowledgeGraphView({
           </div>
         </div>
       ) : (
-        /* Interactive Zoomable & Pannable Force Constellation */
+        /* Interactive Zoomable, Pannable, Filterable & Draggable Constellation Graph */
         <div className="flex-1 flex min-h-0 overflow-hidden">
           <div className="flex-1 relative select-none" style={{ backgroundColor: "var(--canvas)" }}>
+            {/* Top-left floating graph search & controls */}
+            <div className="absolute top-3.5 left-4 z-10 flex flex-wrap items-center gap-1.5">
+              <div className="relative">
+                <Search
+                  className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2"
+                  style={{ color: "var(--ink-3)" }}
+                />
+                <input
+                  value={graphQuery}
+                  onChange={(e) => setGraphQuery(e.target.value)}
+                  placeholder="Highlight node…"
+                  className="h-7 w-40 pl-6 pr-5 rounded-lg border text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface)",
+                    borderColor: "var(--hairline-strong)",
+                    color: "var(--ink)",
+                  }}
+                />
+                {graphQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setGraphQuery("")}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 btn-ghost rounded cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={fitGraphToView}
+                title="Fit graph to view"
+                className="h-7 px-2 rounded-lg border text-[11px] btn-subtle inline-flex items-center gap-1 cursor-pointer"
+                style={{ borderColor: "var(--hairline-strong)", backgroundColor: "var(--surface)" }}
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>Fit</span>
+              </button>
+              {selectedPath && (
+                <button
+                  type="button"
+                  onClick={centerOnSelected}
+                  title="Center on selected note"
+                  className="h-7 px-2 rounded-lg border text-[11px] btn-subtle inline-flex items-center gap-1 cursor-pointer"
+                  style={{ borderColor: "var(--hairline-strong)", backgroundColor: "var(--surface)" }}
+                >
+                  <Crosshair className="w-3 h-3" />
+                  <span>Center</span>
+                </button>
+              )}
+              {isGraphTransformed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVb(DEFAULT_VIEWBOX);
+                    setDragOverrides({});
+                  }}
+                  className="h-7 px-2 rounded-lg border text-[11px] btn-subtle inline-flex items-center gap-1 cursor-pointer"
+                  style={{ borderColor: "var(--hairline-strong)", backgroundColor: "var(--surface)" }}
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+
             <svg
               ref={svgRef}
               viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
@@ -918,7 +1381,21 @@ export function KnowledgeGraphView({
               onMouseLeave={handleGraphMouseUp}
               className="w-full h-full cursor-grab active:cursor-grabbing"
             >
-              {edges.map((edge, idx) => {
+              <defs>
+                <marker
+                  id="arrow-supersedes"
+                  viewBox="0 0 10 10"
+                  refX="14"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--warn)" />
+                </marker>
+              </defs>
+
+              {visibleEdges.map((edge, idx) => {
                 const s = positions.get(edge.source);
                 const t = positions.get(edge.target);
                 if (!s || !t) return null;
@@ -935,18 +1412,25 @@ export function KnowledgeGraphView({
                     strokeWidth={lit ? 1.8 : 1}
                     strokeOpacity={lit ? 0.9 : 0.45}
                     strokeDasharray={isSup ? "4 3" : undefined}
+                    markerEnd={isSup ? "url(#arrow-supersedes)" : undefined}
                   />
                 );
               })}
 
-              {nodes.map((node: GraphNode) => {
+              {visibleNodes.map((node: GraphNode) => {
                 const p = positions.get(node.id);
                 if (!p) return null;
                 const isSel = selectedPath === node.id;
                 const isNeighbor = neighborIds.has(node.id);
                 const isRoot = node.category === "root";
-                const showLabel = isSel || hoveredNodeId === node.id || isRoot || isNeighbor;
-                const r = isRoot ? 6.5 : isSel ? 7 : 4.5;
+                const isSearchMatch = graphMatchSet ? graphMatchSet.has(node.id) : true;
+                const showLabel =
+                  isSel ||
+                  hoveredNodeId === node.id ||
+                  isRoot ||
+                  isNeighbor ||
+                  (graphMatchSet !== null && isSearchMatch);
+                const r = isRoot ? 6.5 : isSel ? 7 : 4.8;
                 const shortLabel = node.label.length > 26 ? `${node.label.slice(0, 24)}…` : node.label;
                 const catColor = CATEGORY_COLORS[node.category] ?? "var(--ink-3)";
 
@@ -954,7 +1438,10 @@ export function KnowledgeGraphView({
                   <g
                     key={node.id}
                     data-node="true"
-                    onClick={() => loadPath(node.rel_path)}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      nodeDragRef.current = { id: node.id, moved: false };
+                    }}
                     onMouseEnter={() => setHoveredNodeId(node.id)}
                     onMouseLeave={() => setHoveredNodeId(null)}
                     className="cursor-pointer"
@@ -966,8 +1453,16 @@ export function KnowledgeGraphView({
                       cx={p.x}
                       cy={p.y}
                       r={r}
-                      fill={isSel ? "var(--accent)" : isNeighbor || isRoot ? catColor : "var(--ink-3)"}
-                      fillOpacity={node.status === "superseded" ? 0.35 : isNeighbor || isRoot ? 0.95 : 0.55}
+                      fill={isSel ? "var(--accent)" : catColor}
+                      fillOpacity={
+                        !isSearchMatch
+                          ? 0.16
+                          : node.status === "superseded"
+                          ? 0.35
+                          : isNeighbor || isRoot
+                          ? 0.95
+                          : 0.65
+                      }
                     />
                     {showLabel && (
                       <text
@@ -975,6 +1470,7 @@ export function KnowledgeGraphView({
                         y={p.y + r + 13}
                         textAnchor="middle"
                         fill={isSel ? "var(--ink)" : "var(--ink-2)"}
+                        fillOpacity={!isSearchMatch ? 0.25 : 1}
                         fontWeight={isSel ? 600 : 450}
                         fontSize="10"
                       >
@@ -986,48 +1482,56 @@ export function KnowledgeGraphView({
               })}
             </svg>
 
-            {isGraphTransformed && (
-              <button
-                type="button"
-                onClick={() => setVb(DEFAULT_VIEWBOX)}
-                className="absolute top-4 right-5 h-7 px-2.5 rounded-lg border text-[11px] font-medium btn-subtle inline-flex items-center gap-1 cursor-pointer"
-                style={{ borderColor: "var(--hairline-strong)", backgroundColor: "var(--surface)" }}
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Reset view</span>
-              </button>
-            )}
-
-            <div className="absolute bottom-4 left-6 text-[11px]" style={{ color: "var(--ink-3)" }}>
-              Scroll to zoom · drag to pan · click any node to inspect
+            <div className="absolute bottom-4 left-5 text-[11px]" style={{ color: "var(--ink-3)" }}>
+              Scroll to zoom · drag canvas to pan · drag any node to reposition
             </div>
 
+            {/* Interactive Category Toggle Legend */}
             <div
-              className="absolute bottom-4 right-5 px-2.5 py-1.5 rounded-lg border flex items-center gap-3 text-[10.5px]"
+              className="absolute bottom-4 right-4 px-2 py-1 rounded-lg border flex flex-wrap items-center gap-1 text-[10.5px]"
               style={{
                 backgroundColor: "var(--surface)",
                 borderColor: "var(--hairline)",
                 color: "var(--ink-2)",
               }}
             >
-              {(["root", "decision", "fact", "lesson", "source"] as const).map((cat) => (
-                <span key={cat} className="inline-flex items-center gap-1 capitalize">
-                  <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: CATEGORY_COLORS[cat] }}
-                  />
-                  <span>{cat}</span>
-                </span>
-              ))}
+              {ALL_GRAPH_CATEGORIES.map((cat) => {
+                const active = visibleCategories.has(cat);
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setVisibleCategories((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(cat)) next.delete(cat);
+                        else next.add(cat);
+                        return next;
+                      });
+                    }}
+                    className="px-1.5 py-0.5 rounded inline-flex items-center gap-1 capitalize cursor-pointer transition-opacity"
+                    style={{
+                      opacity: active ? 1 : 0.38,
+                      backgroundColor: active ? "var(--surface-subtle)" : "transparent",
+                    }}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: CATEGORY_COLORS[cat] }}
+                    />
+                    <span>{cat}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <aside
-            className="w-[360px] shrink-0 border-l overflow-y-auto px-6 py-7 space-y-4"
+            className="w-[380px] shrink-0 border-l overflow-y-auto px-6 py-7 space-y-4"
             style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
           >
             {selectedPath ? (
-              renderNoteMetaAndLinks()
+              renderNoteMetaAndLinks(true)
             ) : (
               <div className="text-xs" style={{ color: "var(--ink-3)" }}>
                 Click a node to inspect it.
@@ -1037,6 +1541,7 @@ export function KnowledgeGraphView({
         </div>
       )}
 
+      {/* Frictionless New Memory Note Modal (Title-first with auto-derived slug) */}
       {showCreate && (
         <div
           data-modal="true"
@@ -1086,14 +1591,40 @@ export function KnowledgeGraphView({
                   </select>
                 </div>
                 <div className="col-span-2">
-                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Slug</label>
-                  <input autoFocus value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="attention-is-all-you-need" className="w-full h-8 px-2.5 rounded-md border font-mono" style={inputStyle} />
+                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Title</label>
+                  <input
+                    autoFocus
+                    required
+                    value={title}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setTitle(next);
+                      if (!slugTouched) setSlug(slugifyTitle(next));
+                    }}
+                    placeholder="Short clear title"
+                    className="w-full h-8 px-2.5 rounded-md border"
+                    style={inputStyle}
+                  />
                 </div>
               </div>
-              <div>
-                <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Title</label>
-                <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Short clear title" className="w-full h-8 px-2.5 rounded-md border" style={inputStyle} />
+
+              <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--ink-3)" }}>
+                <span className="shrink-0 font-mono">
+                  02_memory/{noteType}s/
+                </span>
+                <input
+                  value={effectiveSlugPreview}
+                  onChange={(e) => {
+                    setSlug(e.target.value);
+                    setSlugTouched(true);
+                  }}
+                  placeholder="auto-generated-slug"
+                  className="flex-1 h-6 px-2 rounded border font-mono text-[11px]"
+                  style={inputStyle}
+                />
+                <span className="shrink-0 font-mono">.md</span>
               </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Tags</label>
@@ -1113,7 +1644,7 @@ export function KnowledgeGraphView({
                     <option value="">None</option>
                     {activeNotesForSupersede.map((n) => (
                       <option key={n.rel_path} value={n.id || n.rel_path}>
-                        {n.id ? `${n.id} — ${n.title}` : n.title}
+                        {n.id ? `${n.id} (${n.title})` : n.title}
                       </option>
                     ))}
                   </select>
@@ -1121,11 +1652,19 @@ export function KnowledgeGraphView({
               </div>
               <div>
                 <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Body (Markdown supported)</label>
-                <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={5} className="w-full p-2.5 rounded-md border font-mono" style={inputStyle} />
+                <textarea
+                  required
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  rows={5}
+                  placeholder="Context, key facts, and [[wikilinks]] to related notes…"
+                  className="w-full p-2.5 rounded-md border font-mono"
+                  style={inputStyle}
+                />
               </div>
               <div className="pt-2 border-t flex justify-end gap-2" style={{ borderColor: "var(--hairline)" }}>
                 <button type="button" disabled={creating} onClick={() => setShowCreate(false)} className="h-8 px-3 rounded-md btn-subtle cursor-pointer">Cancel</button>
-                <button type="submit" disabled={creating} className="h-8 px-4 rounded-md btn-primary font-medium cursor-pointer disabled:opacity-50">
+                <button type="submit" disabled={creating || !effectiveSlugPreview} className="h-8 px-4 rounded-md btn-primary font-medium cursor-pointer disabled:opacity-50">
                   {creating ? "Saving…" : "Save note"}
                 </button>
               </div>

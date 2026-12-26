@@ -1,5 +1,10 @@
 export type MachineRole = "primary_historian" | "secondary_node";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface AppConfig {
   vault_path: string;
   repo_path: string;
@@ -8,6 +13,7 @@ export interface AppConfig {
   auto_snapshot_enabled: boolean;
   auto_snapshot_interval_minutes: number;
   syncthing_url: string;
+  pinned_paths?: string[];
 }
 
 export interface McpServerSpec {
@@ -247,6 +253,51 @@ export interface GitHistorianStatus {
   launch_agent_path: string;
 }
 
+export interface BrokenLink {
+  source_rel: string;
+  target_raw: string;
+}
+
+export interface VaultHealthReport {
+  broken_links: BrokenLink[];
+  orphan_notes: string[];
+  invalid_skills: string[];
+  stale_claims: string[];
+  total_issues: number;
+}
+
+export interface McpEventRecord {
+  ts: number;
+  tool: string;
+  mode: string;
+  target: string;
+  hits: number;
+  latency_ms: number;
+  chars_returned: number;
+}
+
+export interface McpTelemetrySummary {
+  total_calls: number;
+  avg_latency_ms: number;
+  total_chars_returned: number;
+  recent: McpEventRecord[];
+}
+
+export interface TraySnapshot {
+  vault_initialized: boolean;
+  agents: AgentHealthCard[];
+  unconnected_detected: AgentHealthCard[];
+  total_per_turn_tokens_est: number;
+  notes_count: number;
+}
+
+export interface UrlMetadata {
+  url: string;
+  title: string;
+  description: string;
+  suggested_slug: string;
+}
+
 export interface DashboardSnapshot {
   vault_initialized: boolean;
   config: AppConfig;
@@ -266,6 +317,8 @@ export interface DashboardSnapshot {
   conflicts: SyncConflict[];
   git: GitHistorianStatus;
   devices_count: number;
+  vault_health: VaultHealthReport;
+  mcp_telemetry: McpTelemetrySummary;
 }
 
 export interface SyncActionLog {

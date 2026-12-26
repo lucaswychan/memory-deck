@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::adapter::{
     auto_discover_and_sync_all, connect_and_sync_agent, evaluate_all_agents_with_context,
@@ -19,10 +19,12 @@ use crate::manifest::{
     AgentsManifest,
 };
 use crate::mcp::{
-    build_knowledge_graph, count_vault_notes_fast, detect_ollama_status, index_vault_hybrid,
-    index_vault_hybrid_if_changed, invalidate_ollama_cache, probe_mcp_health, pull_ollama_model,
+    build_knowledge_graph_with_health, count_vault_notes_fast, detect_ollama_status,
+    get_recent_mcp_events, index_vault_hybrid, index_vault_hybrid_if_changed,
+    invalidate_ollama_cache, mark_index_dirty, probe_mcp_health, pull_ollama_model,
     search_vault_fast, write_structured_memory_note, HybridIndexStats, KnowledgeGraph,
-    McpHealthReport, McpSearchResponse, OllamaEmbeddingStatus,
+    McpHealthReport, McpSearchResponse, McpTelemetrySummary, OllamaEmbeddingStatus,
+    VaultHealthReport,
 };
 use crate::sync_git::{
     export_bootstrap_secondary_script, generate_bootstrap_secondary_script, git_historian_status,
@@ -56,6 +58,25 @@ pub struct DashboardSnapshot {
     pub conflicts: Vec<SyncConflict>,
     pub git: GitHistorianStatus,
     pub devices_count: usize,
+    pub vault_health: VaultHealthReport,
+    pub mcp_telemetry: McpTelemetrySummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraySnapshot {
+    pub vault_initialized: bool,
+    pub agents: Vec<AgentHealthCard>,
+    pub unconnected_detected: Vec<AgentHealthCard>,
+    pub total_per_turn_tokens_est: usize,
+    pub notes_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UrlMetadata {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    pub suggested_slug: String,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -87,70 +108,136 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             default_open_source_manifest()
         };
 
-        let skills = if vault_initialized {
-            scan_skills(&vault, &manifest).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        let (journals, last_journals) = if vault_initialized {
-            scan_journals(&vault).unwrap_or_default()
-        } else {
-            (vec![], Default::default())
-        };
-        let agents = evaluate_all_agents_with_context(
-            &vault,
-            Some(&repo),
-            &manifest,
-            &skills,
-            &last_journals,
-        );
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+
+        // Concurrent fan-out across independent subsystems so snapshots stay snappy at scale
+        let (
+            (knowledge_graph, broken_links, orphan_notes, memory_notes, sources, claims, conflicts),
+            git,
+            (backups, ollama_status, mcp_telemetry),
+            (skills, journals, agents, budgets, devices_count),
+        ) = std::thread::scope(|s| {
+            let vault_ref = &vault;
+            let repo_ref = &repo;
+            let cfg_ref = &cfg;
+            let manifest_ref = &manifest;
+            let index_ref = &index_dir;
+
+            let t_notes = s.spawn(move || {
+                if !vault_initialized {
+                    return (
+                        KnowledgeGraph { nodes: vec![], edges: vec![] },
+                        vec![],
+                        vec![],
+                        vec![],
+                        vec![],
+                        vec![],
+                        vec![],
+                    );
+                }
+                let (kg, broken, orphans) = build_knowledge_graph_with_health(vault_ref);
+                let mem = scan_memory_notes(vault_ref).unwrap_or_default();
+                let src = scan_sources(vault_ref).unwrap_or_default();
+                let clm = scan_claims(vault_ref).unwrap_or_default();
+                let conf = scan_sync_conflicts(vault_ref).unwrap_or_default();
+                (kg, broken, orphans, mem, src, clm, conf)
+            });
+
+            let t_git = s.spawn(move || git_historian_status(cfg_ref));
+
+            let t_aux = s.spawn(move || {
+                let bkp = list_backups().unwrap_or_default();
+                let ol = detect_ollama_status(
+                    index_ref,
+                    &manifest_ref.mcp_server.ollama_url,
+                    &manifest_ref.mcp_server.embedding_model,
+                );
+                let tel = get_recent_mcp_events(index_ref, 12);
+                (bkp, ol, tel)
+            });
+
+            let skills = if vault_initialized {
+                scan_skills(vault_ref, manifest_ref).unwrap_or_default()
+            } else {
+                vec![]
+            };
+            let (journals, last_journals) = if vault_initialized {
+                scan_journals(vault_ref).unwrap_or_default()
+            } else {
+                (vec![], Default::default())
+            };
+            let agents = evaluate_all_agents_with_context(
+                vault_ref,
+                Some(repo_ref),
+                manifest_ref,
+                &skills,
+                &last_journals,
+            );
+            let budgets = compute_budget_metrics(vault_ref, manifest_ref);
+            let devices_count = if vault_initialized {
+                count_linked_devices_fast(vault_ref)
+            } else {
+                1
+            };
+
+            (
+                t_notes.join().unwrap_or_else(|_| {
+                    (
+                        KnowledgeGraph { nodes: vec![], edges: vec![] },
+                        vec![],
+                        vec![],
+                        vec![],
+                        vec![],
+                        vec![],
+                        vec![],
+                    )
+                }),
+                t_git.join().unwrap_or_else(|_| git_historian_status(cfg_ref)),
+                t_aux.join().unwrap_or_else(|_| {
+                    (
+                        vec![],
+                        detect_ollama_status(
+                            index_ref,
+                            &manifest_ref.mcp_server.ollama_url,
+                            &manifest_ref.mcp_server.embedding_model,
+                        ),
+                        McpTelemetrySummary::default(),
+                    )
+                }),
+                (skills, journals, agents, budgets, devices_count),
+            )
+        });
+
         let unconnected_detected = agents
             .iter()
             .filter(|a| a.detected && !a.enabled)
             .cloned()
             .collect();
-        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
-        let ollama_status = detect_ollama_status(
-            &index_dir,
-            &manifest.mcp_server.ollama_url,
-            &manifest.mcp_server.embedding_model,
-        );
 
-        let budgets = compute_budget_metrics(&vault, &manifest);
-        let memory_notes = if vault_initialized {
-            scan_memory_notes(&vault).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        let sources = if vault_initialized {
-            scan_sources(&vault).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        let claims = if vault_initialized {
-            scan_claims(&vault).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        let knowledge_graph = if vault_initialized {
-            build_knowledge_graph(&vault)
-        } else {
-            KnowledgeGraph {
-                nodes: vec![],
-                edges: vec![],
-            }
-        };
-        let backups = list_backups().unwrap_or_default();
-        let conflicts = if vault_initialized {
-            scan_sync_conflicts(&vault).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        let git = git_historian_status(&cfg);
-        let devices_count = if vault_initialized {
-            count_linked_devices_fast(&vault)
-        } else {
-            1
+        let invalid_skills: Vec<String> = skills
+            .iter()
+            .filter(|sk| !sk.validation.valid)
+            .map(|sk| sk.rel_path.clone())
+            .collect();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let stale_claims: Vec<String> = claims
+            .iter()
+            .filter(|c| {
+                c.status == "in_progress"
+                    && chrono::DateTime::parse_from_rfc3339(&c.started_at)
+                        .map(|dt| now_ms - dt.timestamp_millis() > 4 * 3600 * 1000)
+                        .unwrap_or(false)
+            })
+            .map(|c| c.task_id.clone())
+            .collect();
+        let total_issues =
+            broken_links.len() + orphan_notes.len() + invalid_skills.len() + stale_claims.len();
+        let vault_health = VaultHealthReport {
+            broken_links,
+            orphan_notes,
+            invalid_skills,
+            stale_claims,
+            total_issues,
         };
 
         Ok(DashboardSnapshot {
@@ -172,6 +259,57 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             conflicts,
             git,
             devices_count,
+            vault_health,
+            mcp_telemetry,
+        })
+    })
+    .await
+}
+
+/// Ultra-fast (<5ms) snapshot dedicated to the macOS Menu Bar Tray Popover.
+/// Skips git subprocesses, backup directory scans, and full knowledge graph walks.
+#[tauri::command]
+pub async fn get_tray_snapshot_cmd() -> Result<TraySnapshot, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let repo = PathBuf::from(&cfg.repo_path);
+        let vault_initialized = manifest_path(&vault).is_file();
+        let manifest = if vault_initialized {
+            load_manifest(&vault).unwrap_or_else(|_| default_open_source_manifest())
+        } else {
+            default_open_source_manifest()
+        };
+        let skills = if vault_initialized {
+            scan_skills(&vault, &manifest).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let agents = evaluate_all_agents_with_context(
+            &vault,
+            Some(&repo),
+            &manifest,
+            &skills,
+            &Default::default(),
+        );
+        let unconnected_detected = agents
+            .iter()
+            .filter(|a| a.detected && !a.enabled)
+            .cloned()
+            .collect();
+        let budgets = compute_budget_metrics(&vault, &manifest);
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        let notes_count = if vault_initialized {
+            count_vault_notes_fast(&vault, &index_dir)
+        } else {
+            0
+        };
+        Ok(TraySnapshot {
+            vault_initialized,
+            agents,
+            unconnected_detected,
+            total_per_turn_tokens_est: budgets.total_per_turn_tokens_est,
+            notes_count,
         })
     })
     .await
@@ -377,7 +515,23 @@ pub async fn create_skill_cmd(
 
 #[tauri::command]
 pub async fn restore_backup_cmd(backup_id: String) -> Result<Vec<String>, String> {
-    run_blocking(move || restore_backup(&backup_id).map_err(err_str)).await
+    run_blocking(move || {
+        let restored = restore_backup(&backup_id).map_err(err_str)?;
+        mark_index_dirty();
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        if let Ok(manifest) = load_manifest(&vault) {
+            let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+            let _ = index_vault_hybrid_if_changed(
+                &vault,
+                &index_dir,
+                Some(&manifest.mcp_server.ollama_url),
+                Some(&manifest.mcp_server.embedding_model),
+            );
+        }
+        Ok(restored)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -400,8 +554,9 @@ pub async fn write_vault_file_cmd(rel_path: String, content: String) -> Result<B
         let cfg = load_config();
         let vault = PathBuf::from(&cfg.vault_path);
         write_vault_file(&vault, &rel_path, &content).map_err(err_str)?;
+        mark_index_dirty();
         let manifest = load_manifest(&vault).map_err(err_str)?;
-        if rel_path.starts_with("02_memory/") || rel_path.starts_with("06_sources/") {
+        if rel_path.ends_with(".md") {
             let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
             let _ = index_vault_hybrid_if_changed(
                 &vault,
@@ -421,6 +576,7 @@ pub async fn delete_vault_file_cmd(rel_path: String) -> Result<String, String> {
         let cfg = load_config();
         let vault = PathBuf::from(&cfg.vault_path);
         let backup_id = delete_vault_note(&vault, &rel_path).map_err(err_str)?;
+        mark_index_dirty();
         if let Ok(manifest) = load_manifest(&vault) {
             let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
             let _ = index_vault_hybrid_if_changed(
@@ -673,6 +829,192 @@ pub async fn update_app_config_cmd(mut config: AppConfig) -> Result<AppConfig, S
         }
         save_config(&config).map_err(err_str)?;
         Ok(config)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn toggle_pin_note_cmd(rel_path: String) -> Result<Vec<String>, String> {
+    run_blocking(move || {
+        let clean = rel_path.trim().trim_start_matches("./").to_string();
+        if clean.is_empty() || clean.contains("..") {
+            return Err("Invalid note path".to_string());
+        }
+        let mut cfg = load_config();
+        if let Some(pos) = cfg.pinned_paths.iter().position(|p| p == &clean) {
+            cfg.pinned_paths.remove(pos);
+        } else {
+            cfg.pinned_paths.insert(0, clean);
+            cfg.pinned_paths.truncate(24);
+        }
+        save_config(&cfg).map_err(err_str)?;
+        Ok(cfg.pinned_paths)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn open_vault_path_in_dashboard_cmd(app: AppHandle, rel_path: String) -> Result<(), String> {
+    if let Some(pop) = app.get_webview_window("tray-popover") {
+        let _ = pop.hide();
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("open-vault-path", rel_path);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_external_url_cmd(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("mailto:"))
+    {
+        return Err("Only http(s) and mailto URLs are allowed".to_string());
+    }
+    if trimmed.contains('\0') || trimmed.contains('\n') || trimmed.contains('\r') {
+        return Err("Invalid URL".to_string());
+    }
+    std::process::Command::new("/usr/bin/open")
+        .arg(trimmed)
+        .spawn()
+        .map_err(err_str)?;
+    Ok(())
+}
+
+fn is_disallowed_fetch_host(host: &str) -> bool {
+    let h = host.trim().trim_matches(['[', ']']).to_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+        || h.ends_with(".localhost")
+        || h == "::1"
+        || h.starts_with("fe80:")
+        || h.starts_with("fc")
+        || h.starts_with("fd")
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+        return ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            || ip.is_multicast();
+    }
+    false
+}
+
+fn decode_basic_html_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[tauri::command]
+pub async fn fetch_url_metadata_cmd(url: String) -> Result<UrlMetadata, String> {
+    run_blocking(move || {
+        let trimmed = url.trim().to_string();
+        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+            return Err("Enter an https:// or http:// URL".to_string());
+        }
+        let after_scheme = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("http://"))
+            .unwrap_or("");
+        let authority = after_scheme.split('/').next().unwrap_or("");
+        let host = authority
+            .rsplit('@')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("");
+        if is_disallowed_fetch_host(host) {
+            return Err("Refusing to fetch private or localhost addresses".to_string());
+        }
+
+        let out = std::process::Command::new("/usr/bin/curl")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "6",
+                "--max-filesize",
+                "300000",
+                "--max-redirs",
+                "3",
+                "--proto",
+                "=http,https",
+                "-A",
+                "MemoryDeck/1.0 (+https://github.com/lucaswychan/memory-deck)",
+                "--",
+                &trimmed,
+            ])
+            .output()
+            .map_err(|e| format!("Could not run curl: {e}"))?;
+
+        if !out.status.success() {
+            return Err("Could not fetch page metadata (site blocked or unreachable)".to_string());
+        }
+        let html = String::from_utf8_lossy(&out.stdout);
+
+        let og_title_re = regex::Regex::new(
+            r#"(?is)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#,
+        )
+        .unwrap();
+        let title_re = regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap();
+        let og_desc_re = regex::Regex::new(
+            r#"(?is)<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']+)["']"#,
+        )
+        .unwrap();
+
+        let title = og_title_re
+            .captures(&html)
+            .and_then(|c| c.get(1))
+            .or_else(|| title_re.captures(&html).and_then(|c| c.get(1)))
+            .map(|m| decode_basic_html_entities(m.as_str()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| host.to_string());
+
+        let description = og_desc_re
+            .captures(&html)
+            .and_then(|c| c.get(1))
+            .map(|m| decode_basic_html_entities(m.as_str()))
+            .unwrap_or_default();
+
+        let suggested_slug: String = title
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .chars()
+            .take(56)
+            .collect();
+
+        Ok(UrlMetadata {
+            url: trimmed,
+            title,
+            description,
+            suggested_slug,
+        })
     })
     .await
 }

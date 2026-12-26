@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ChevronDown, Plus, Save, Wrench, X } from "lucide-react";
 import { api } from "../api";
-import type { DashboardSnapshot } from "../types";
+import type { DashboardSnapshot, ToastAction } from "../types";
 import { StatusDot } from "./AgentIcon";
-import { MarkdownView, resolveWikilinkPath } from "./MarkdownView";
+import { resolveWikilinkPath } from "./MarkdownView";
+import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
+import { toggleMarkdownCheckboxAtLine } from "../utils/slugify";
 
 interface SkillsRulesViewProps {
   snapshot: DashboardSnapshot;
@@ -11,10 +13,12 @@ interface SkillsRulesViewProps {
   onConsumeRequestedFile?: () => void;
   createSkillSignal?: number;
   paletteOpen?: boolean;
+  vaultRevision?: number;
+  lastChangedPaths?: string[];
   onDirtyChange?: (dirty: boolean) => void;
   onOpenVaultPath?: (relPath: string) => void;
   onRefresh: () => Promise<void>;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, action?: ToastAction) => void;
 }
 
 interface ClientFrontmatterLint {
@@ -157,6 +161,8 @@ export function SkillsRulesView({
   onConsumeRequestedFile,
   createSkillSignal,
   paletteOpen = false,
+  vaultRevision = 0,
+  lastChangedPaths = [],
   onDirtyChange,
   onOpenVaultPath,
   onRefresh,
@@ -167,8 +173,10 @@ export function SkillsRulesView({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showAgentMenu, setShowAgentMenu] = useState(false);
-  const [mode, setMode] = useState<"edit" | "preview">("edit");
+  const [mode, setMode] = useState<StudioMode>("edit");
   const [pendingFileSwitch, setPendingFileSwitch] = useState<string | null>(null);
+  const [diskChangedNotice, setDiskChangedNotice] = useState<string | null>(null);
+  const lastSelfSaveRef = useRef<number>(0);
 
   const [showNewSkill, setShowNewSkill] = useState(false);
   const [newSlug, setNewSlug] = useState("");
@@ -197,6 +205,7 @@ export function SkillsRulesView({
       setSelectedFile(relPath);
       setShowAgentMenu(false);
       setPendingFileSwitch(null);
+      setDiskChangedNotice(null);
       if (relPath.endsWith(".yaml") || relPath.endsWith(".yml")) {
         setMode("edit");
       }
@@ -241,12 +250,38 @@ export function SkillsRulesView({
     }
   }, [createSkillSignal]);
 
+  // Real-time external reload when an AI agent edits the open file on disk
+  useEffect(() => {
+    if (!vaultRevision || !selectedFile) return;
+    if (Date.now() - lastSelfSaveRef.current < 1600) return;
+    if (!lastChangedPaths.includes(selectedFile)) return;
+    let cancelled = false;
+    api
+      .readVaultFile(selectedFile)
+      .then((diskTxt) => {
+        if (cancelled) return;
+        if (diskTxt === content) return;
+        if (!dirty) {
+          setContent(diskTxt);
+          setDiskChangedNotice(null);
+        } else {
+          setDiskChangedNotice(diskTxt);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [vaultRevision, lastChangedPaths, selectedFile, dirty, content]);
+
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (!dirty || saving) return true;
     setSaving(true);
     try {
+      lastSelfSaveRef.current = Date.now();
       await api.writeVaultFile(selectedFile, content);
       updateDirty(false);
+      setDiskChangedNotice(null);
       await onRefresh();
       onNotify(`Saved ${selectedFile}`);
       return true;
@@ -258,10 +293,28 @@ export function SkillsRulesView({
     }
   }, [dirty, saving, selectedFile, content, updateDirty, onRefresh, onNotify]);
 
+  const handleToggleCheckbox = useCallback(
+    async (bodyLineIdx: number, nextChecked: boolean) => {
+      const updated = toggleMarkdownCheckboxAtLine(content, bodyLineIdx, nextChecked);
+      if (updated === content) return;
+      setContent(updated);
+      try {
+        lastSelfSaveRef.current = Date.now();
+        await api.writeVaultFile(selectedFile, updated);
+        updateDirty(false);
+        await onRefresh();
+      } catch (e) {
+        updateDirty(true);
+        onNotify(`Could not save checkbox: ${String(e)}`);
+      }
+    },
+    [content, selectedFile, updateDirty, onRefresh, onNotify]
+  );
+
   const isMarkdownFile = selectedFile.endsWith(".md");
   const isSkillFile = selectedFile.startsWith("03_skills/") && selectedFile.endsWith("/SKILL.md");
 
-  // VS Code shortcuts: ⌘S save, ⌘⇧V (and ⌘E alias) toggle Edit/Preview, Escape dismissal
+  // VS Code shortcuts: ⌘S save, ⌘⇧V (and ⌘E) toggle Edit/Read, ⌘⌥V toggle Live Split Preview, Esc dismiss
   useEffect(() => {
     if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -270,6 +323,9 @@ export function SkillsRulesView({
       if (mod && !e.shiftKey && !e.altKey && key === "s" && !showNewSkill) {
         e.preventDefault();
         void handleSave();
+      } else if (mod && e.altKey && !e.shiftKey && (key === "v" || e.code === "KeyV") && isMarkdownFile && !showNewSkill) {
+        e.preventDefault();
+        setMode((m) => (m === "split" ? "edit" : "split"));
       } else if (
         mod &&
         !e.altKey &&
@@ -278,7 +334,7 @@ export function SkillsRulesView({
         !showNewSkill
       ) {
         e.preventDefault();
-        setMode((m) => (m === "edit" ? "preview" : "edit"));
+        setMode((m) => (m === "edit" ? "read" : "edit"));
       } else if (e.key === "Escape") {
         if (showNewSkill && !creatingSkill) {
           e.preventDefault();
@@ -419,7 +475,14 @@ export function SkillsRulesView({
           <div className="px-2.5 pb-1.5 text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
             Core files
           </div>
-          {["AGENTS.md", "MEMORY.md", "USER.md", "registry/agents.manifest.yaml"].map((f) => {
+          {[
+            "AGENTS.md",
+            "MEMORY.md",
+            "USER.md",
+            "04_progress/active_context.md",
+            "01_context/system_patterns.md",
+            "registry/agents.manifest.yaml",
+          ].map((f) => {
             const sel = selectedFile === f;
             return (
               <button
@@ -521,21 +584,27 @@ export function SkillsRulesView({
               <div
                 className="inline-flex p-0.5 rounded-lg text-xs"
                 style={{ backgroundColor: "var(--surface-subtle)" }}
-                title="Toggle Edit / Preview (⌘⇧V)"
+                title="Edit / Split (⌘⌥V) / Preview (⌘⇧V)"
               >
-                {(["edit", "preview"] as const).map((m) => (
+                {(
+                  [
+                    { id: "edit", label: "Edit", hint: "Edit Markdown (⌘⇧V)" },
+                    { id: "split", label: "Split", hint: "Live side by side preview (⌘⌥V)" },
+                    { id: "read", label: "Preview", hint: "Preview Markdown (⌘⇧V)" },
+                  ] as const
+                ).map((m) => (
                   <button
-                    key={m}
-                    onClick={() => setMode(m)}
-                    title={m === "preview" ? "Preview Markdown (⌘⇧V)" : "Edit Markdown (⌘⇧V)"}
-                    className="h-6 px-2.5 rounded-md capitalize font-medium cursor-pointer"
+                    key={m.id}
+                    onClick={() => setMode(m.id)}
+                    title={m.hint}
+                    className="h-6 px-2.5 rounded-md font-medium cursor-pointer"
                     style={{
-                      backgroundColor: mode === m ? "var(--surface)" : "transparent",
-                      color: mode === m ? "var(--ink)" : "var(--ink-2)",
-                      boxShadow: mode === m ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                      backgroundColor: mode === m.id ? "var(--surface)" : "transparent",
+                      color: mode === m.id ? "var(--ink)" : "var(--ink-2)",
+                      boxShadow: mode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
                     }}
                   >
-                    {m}
+                    {m.label}
                   </button>
                 ))}
               </div>
@@ -634,7 +703,7 @@ export function SkillsRulesView({
                   <span>Quote description &amp; fix</span>
                 </button>
               )}
-              {mode === "preview" && (
+              {mode === "read" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -689,11 +758,56 @@ export function SkillsRulesView({
           </div>
         )}
 
-        {/* Single-Scroll Editorial Writing / Preview Surface */}
-        {mode === "preview" && isMarkdownFile ? (
-          <div className="flex-1 overflow-y-auto px-10 py-8">
-            <div className="max-w-[70ch] space-y-6">
-              {isSkillFile && liveLint && !liveLint.error && (
+        {/* External Disk Modification Guard when an agent edits an open dirty file */}
+        {diskChangedNotice !== null && (
+          <div
+            className="px-10 py-2.5 border-b flex items-center justify-between gap-3 text-xs shrink-0"
+            style={{ backgroundColor: "var(--accent-soft)", borderColor: "var(--hairline)" }}
+          >
+            <span style={{ color: "var(--accent)" }}>
+              <span className="font-mono font-medium">{selectedFile}</span> was updated on disk while you were editing.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDiskChangedNotice(null)}
+                className="h-7 px-2.5 rounded-md btn-subtle cursor-pointer"
+              >
+                Keep mine
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContent(diskChangedNotice);
+                  updateDirty(false);
+                  setDiskChangedNotice(null);
+                  onNotify(`Reloaded ${selectedFile} from disk`);
+                }}
+                className="h-7 px-2.5 rounded-md btn-primary cursor-pointer"
+              >
+                Reload from disk
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Shared Editorial Writing / Live Split / Preview Studio */}
+        {isMarkdownFile ? (
+          <MarkdownStudio
+            value={content}
+            onChange={(next) => {
+              setContent(next);
+              updateDirty(true);
+            }}
+            mode={mode}
+            nodes={snapshot.knowledge_graph.nodes}
+            knownPaths={knownPaths}
+            stripFrontmatter
+            fullBleed
+            editorRef={textareaRef}
+            onToggleCheckbox={handleToggleCheckbox}
+            previewHeader={
+              isSkillFile && liveLint && !liveLint.error ? (
                 <div
                   className="p-4 rounded-xl space-y-1.5 text-xs"
                   style={{ backgroundColor: "var(--surface-subtle)" }}
@@ -710,22 +824,17 @@ export function SkillsRulesView({
                     {liveLint.description}
                   </p>
                 </div>
-              )}
-
-              <MarkdownView
-                content={content}
-                stripFrontmatter
-                onOpenWikilink={(target) => {
-                  const resolved = resolveWikilinkPath(target, knownPaths);
-                  if (resolved && onOpenVaultPath) {
-                    onOpenVaultPath(resolved);
-                  } else {
-                    onNotify(`Linked note not found: ${target}`);
-                  }
-                }}
-              />
-            </div>
-          </div>
+              ) : undefined
+            }
+            onOpenWikilink={(target) => {
+              const resolved = resolveWikilinkPath(target, knownPaths);
+              if (resolved && onOpenVaultPath) {
+                onOpenVaultPath(resolved);
+              } else {
+                onNotify(`Linked note not found: ${target}`);
+              }
+            }}
+          />
         ) : (
           <textarea
             ref={textareaRef}
@@ -761,12 +870,12 @@ export function SkillsRulesView({
             <span>
               {dirty
                 ? isMarkdownFile
-                  ? "Unsaved · ⌘⇧V preview · ⌘S save"
+                  ? "Unsaved · ⌘⇧V preview · ⌘⌥V split · ⌘S save"
                   : "Unsaved · ⌘S to save"
-                : mode === "preview" && isMarkdownFile
-                ? "⌘⇧V to edit"
+                : mode === "read" && isMarkdownFile
+                ? "⌘⇧V edit · ⌘⌥V split"
                 : isMarkdownFile
-                ? "⌘⇧V preview · ⌘S save"
+                ? "[[ link · ⌘⇧V preview · ⌘⌥V split · ⌘S save"
                 : "⌘S to save"}
             </span>
           )}

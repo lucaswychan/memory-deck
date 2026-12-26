@@ -237,6 +237,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard_snapshot,
+            commands::get_tray_snapshot_cmd,
             commands::bootstrap_fresh_vault_cmd,
             commands::sync_all_cmd,
             commands::auto_discover_sync_all_cmd,
@@ -273,6 +274,10 @@ pub fn run() {
             commands::get_bootstrap_script_cmd,
             commands::export_bootstrap_script_cmd,
             commands::update_app_config_cmd,
+            commands::toggle_pin_note_cmd,
+            commands::open_vault_path_in_dashboard_cmd,
+            commands::open_external_url_cmd,
+            commands::fetch_url_metadata_cmd,
             commands::open_main_dashboard_cmd,
             commands::hide_tray_popover_cmd,
             commands::quit_app_cmd,

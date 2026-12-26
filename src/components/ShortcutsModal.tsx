@@ -28,6 +28,8 @@ const SECTIONS: { title: string; items: ShortcutRow[] }[] = [
     title: "Editing & Preview",
     items: [
       { label: "Toggle Edit / Preview (Playbooks, Memory, Sources)", keys: ["⌘", "⇧", "V"] },
+      { label: "Side by side Live Split Preview", keys: ["⌘", "⌥", "V"] },
+      { label: "Insert wikilink autocomplete inside editor", keys: ["[["] },
       { label: "Save current file or note", keys: ["⌘", "S"] },
       { label: "New note, source, or skill", keys: ["⌘", "N"] },
       { label: "Dismiss modal or prompt", keys: ["Esc"] },

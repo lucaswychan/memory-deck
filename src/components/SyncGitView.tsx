@@ -34,6 +34,7 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
 
   const [readingJournalPath, setReadingJournalPath] = useState<string | null>(null);
   const [readingJournalContent, setReadingJournalContent] = useState("");
+  const [showAllJournals, setShowAllJournals] = useState(false);
   const journalReqRef = useRef(0);
 
   const knownPaths = useMemo(
@@ -74,11 +75,13 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
     if (c) setMergedDraft(c.original_content || c.conflict_content);
   }, [snapshot.conflicts, safeConflictIdx]);
 
-  // Escape closes Journal Quick-Read Drawer
+  // Escape closes Journal Quick-Read Drawer (yielding to any upper modal)
   useEffect(() => {
     if (!readingJournalPath) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        const modals = document.querySelectorAll('[data-modal="true"]');
+        if (modals.length > 1) return;
         e.preventDefault();
         setReadingJournalPath(null);
       }
@@ -212,7 +215,7 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
 
   const isPrimary = snapshot.config.machine_role === "primary_historian";
   const activeConflict = snapshot.conflicts[safeConflictIdx];
-  const geminiCmd = `memorydeck-mcp --http --port 7842 --token "$(openssl rand -hex 24)"`;
+  const geminiCmd = `/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp --http --port 7842 --vault "${snapshot.config.vault_path}" --token "$(openssl rand -hex 24)"`;
 
   return (
     <div className="max-w-[820px] mx-auto px-12 pt-8 pb-16 space-y-10">
@@ -534,16 +537,28 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
       {/* Clickable Session Journals & Recent Commits */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-10">
         <div className="space-y-2.5">
-          <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-            Session journals ({snapshot.journals.length})
-          </h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+              Session journals ({snapshot.journals.length})
+            </h2>
+            {snapshot.journals.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setShowAllJournals((v) => !v)}
+                className="text-[11px] cursor-pointer"
+                style={{ color: "var(--accent)" }}
+              >
+                {showAllJournals ? "Show fewer" : `Show all (${snapshot.journals.length})`}
+              </button>
+            )}
+          </div>
           {snapshot.journals.length === 0 ? (
             <p className="text-xs" style={{ color: "var(--ink-3)" }}>
               Agent session logs will appear here.
             </p>
           ) : (
-            <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-              {snapshot.journals.slice(0, 6).map((j) => (
+            <div className="divide-y max-h-96 overflow-y-auto" style={{ borderColor: "var(--hairline)" }}>
+              {(showAllJournals ? snapshot.journals : snapshot.journals.slice(0, 6)).map((j) => (
                 <button
                   key={j.rel_path}
                   onClick={() => openJournal(j.rel_path)}
@@ -616,6 +631,7 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
       {/* Journal Quick-Read Drawer */}
       {readingJournalPath && (
         <div
+          data-modal="true"
           onClick={() => setReadingJournalPath(null)}
           className="fixed inset-0 z-40 bg-black/25 flex justify-end"
         >
@@ -661,6 +677,7 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
               <MarkdownView
                 content={readingJournalContent}
                 stripFrontmatter
+                knownPaths={knownPaths}
                 onOpenWikilink={(target) => {
                   const resolved = resolveWikilinkPath(target, knownPaths);
                   if (resolved && onOpenVaultPath) {
