@@ -40,6 +40,8 @@ pub struct AppConfig {
     pub auto_snapshot_interval_minutes: u32,
     #[serde(default)]
     pub auto_dream_enabled: bool,
+    #[serde(default)]
+    pub dream_agent: String,
     #[serde(default = "default_syncthing_url")]
     pub syncthing_url: String,
     #[serde(default)]
@@ -85,6 +87,7 @@ impl Default for AppConfig {
             auto_snapshot_enabled: false,
             auto_snapshot_interval_minutes: 30,
             auto_dream_enabled: false,
+            dream_agent: String::new(),
             syncthing_url: default_syncthing_url(),
             pinned_paths: Vec::new(),
             chat_app_profiles: BTreeMap::new(),

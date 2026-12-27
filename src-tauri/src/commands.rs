@@ -19,8 +19,8 @@ use crate::devices::{
 };
 use crate::dream::{
     apply_dream_hunks, apply_staged_proposal, build_dream_brief, count_pending_proposals,
-    dismiss_proposal_under, draft_dream_proposal_with_ollama, dream_state_root, set_auto_dream,
-    DreamApplyResult, DreamBrief, DreamHunk, DreamProposal,
+    dismiss_proposal_under, draft_dream_proposal_with_agent, draft_dream_proposal_with_ollama,
+    dream_state_root, set_auto_dream, DreamApplyResult, DreamBrief, DreamHunk, DreamProposal,
 };
 use crate::manifest::{
     builtin_agent_catalog, default_open_source_manifest, delete_agent, load_manifest,
@@ -1240,6 +1240,37 @@ pub async fn draft_dream_ollama_cmd(model: Option<String>) -> Result<DreamPropos
         let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
         draft_dream_proposal_with_ollama(&vault, &index_dir, &cfg, &manifest, model.as_deref())
             .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn draft_dream_with_agent_cmd(agent_id: Option<String>) -> Result<DreamProposal, String> {
+    run_blocking(move || {
+        let mut cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let manifest = load_manifest(&vault).map_err(err_str)?;
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        if let Some(ref aid) = agent_id {
+            let trimmed = aid.trim();
+            if !trimmed.is_empty() && cfg.dream_agent != trimmed {
+                cfg.dream_agent = trimmed.to_string();
+                let _ = save_config(&cfg);
+            }
+        }
+        draft_dream_proposal_with_agent(&vault, &index_dir, &cfg, &manifest, agent_id.as_deref())
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_dream_agent_cmd(agent_id: String) -> Result<String, String> {
+    run_blocking(move || {
+        let mut cfg = load_config();
+        cfg.dream_agent = agent_id.trim().to_string();
+        save_config(&cfg).map_err(err_str)?;
+        Ok(cfg.dream_agent)
     })
     .await
 }

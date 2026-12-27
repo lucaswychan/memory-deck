@@ -282,6 +282,8 @@ pub fn run() {
             commands::apply_staged_proposal_cmd,
             commands::dismiss_staged_proposal_cmd,
             commands::draft_dream_ollama_cmd,
+            commands::draft_dream_with_agent_cmd,
+            commands::set_dream_agent_cmd,
             commands::toggle_auto_dream_cmd,
             commands::get_bootstrap_script_cmd,
             commands::export_bootstrap_script_cmd,

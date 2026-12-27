@@ -131,6 +131,10 @@ export const api = {
     invoke<void>("dismiss_staged_proposal_cmd", { proposalId }),
   draftDreamOllama: (model?: string | null) =>
     invoke<DreamProposal>("draft_dream_ollama_cmd", { model: model ?? null }),
+  draftDreamWithAgent: (agentId?: string | null) =>
+    invoke<DreamProposal>("draft_dream_with_agent_cmd", { agentId: agentId ?? null }),
+  setDreamAgent: (agentId: string) =>
+    invoke<string>("set_dream_agent_cmd", { agentId }),
   toggleAutoDream: (enabled: boolean) =>
     invoke<boolean>("toggle_auto_dream_cmd", { enabled }),
   getBootstrapScript: () => invoke<string>("get_bootstrap_script_cmd"),

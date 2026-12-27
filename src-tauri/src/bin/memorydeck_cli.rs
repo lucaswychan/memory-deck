@@ -3,7 +3,9 @@ use memorydeck_lib::{
     adapter::{auto_discover_and_sync_all, evaluate_all_agents, sync_agents},
     backup::list_backups,
     config::{expand_path, load_config, load_config_readonly, MachineRole},
-    dream::{build_dream_brief, stage_deterministic_dream_proposal},
+    dream::{
+        build_dream_brief, draft_dream_proposal_with_agent, stage_deterministic_dream_proposal,
+    },
     manifest::{load_manifest, manifest_path},
     mcp::{index_vault_hybrid, live_mcp_search, probe_mcp_health},
     sync_git::{export_bootstrap_secondary_script, run_git_snapshot},
@@ -24,7 +26,7 @@ fn print_help() {
            memorydeck reindex                   Rebuild local search index\n\
            memorydeck health-check              Probe local live memory server handshake\n\
            memorydeck snapshot [--message msg]  Create a Git snapshot on Primary Mac\n\
-           memorydeck dream [--stage]           Inspect or stage zero-token consolidation check\n\
+           memorydeck dream [--stage | --agent <id>]  Inspect or stage consolidation via any agent\n\
            memorydeck export-bootstrap          Export Companion Mac setup script\n\
            memorydeck backups                   List automatic configuration & note backups\n\
            memorydeck --help                    Show this help message"
@@ -226,7 +228,26 @@ fn main() -> Result<()> {
         "dream" => {
             let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
             let stage = args.iter().any(|a| a == "--stage");
-            if stage {
+            let agent_arg = args
+                .windows(2)
+                .find(|w| w[0] == "--agent")
+                .map(|w| w[1].clone());
+            if let Some(agent_id) = agent_arg {
+                let prop = draft_dream_proposal_with_agent(
+                    &vault,
+                    &index_dir,
+                    &cfg,
+                    &manifest,
+                    Some(&agent_id),
+                )?;
+                println!(
+                    "Staged {} via {} ({} hunk(s)): {}",
+                    prop.id,
+                    prop.generator,
+                    prop.hunks.len(),
+                    prop.summary
+                );
+            } else if stage {
                 match stage_deterministic_dream_proposal(&vault, &index_dir, &cfg, &manifest)? {
                     Some(prop) => println!("Staged {} ({} hunk(s))", prop.id, prop.hunks.len()),
                     None => println!("Memory consolidation check clean (0 auto-fix hunks staged)"),

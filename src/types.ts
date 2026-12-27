@@ -13,6 +13,7 @@ export interface AppConfig {
   auto_snapshot_enabled: boolean;
   auto_snapshot_interval_minutes: number;
   auto_dream_enabled?: boolean;
+  dream_agent?: string;
   syncthing_url: string;
   pinned_paths?: string[];
   keybindings?: Record<string, string>;
@@ -315,6 +316,13 @@ export interface DreamProposal {
   hunks: DreamHunk[];
 }
 
+export interface DreamAgentOption {
+  id: string;
+  label: string;
+  kind: "cli" | "ollama" | string;
+  detail: string;
+}
+
 export interface DreamBrief {
   generated_at_hkt: string;
   last_run_at?: string | null;
@@ -328,6 +336,8 @@ export interface DreamBrief {
   pending_proposals: DreamProposal[];
   ollama_available: boolean;
   ollama_chat_models: string[];
+  available_dream_agents?: DreamAgentOption[];
+  preferred_dream_agent?: string;
   auto_dream_enabled: boolean;
   is_primary_mac: boolean;
 }

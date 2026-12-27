@@ -35,7 +35,7 @@ export function ConsolidateDrawer({
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [drafting, setDrafting] = useState(false);
-  const [selectedModel, setSelectedModel] = useState("");
+  const [selectedAgent, setSelectedAgent] = useState("");
   const [expandedHunk, setExpandedHunk] = useState<string | null>(null);
 
   const loadBrief = useCallback(async () => {
@@ -43,8 +43,17 @@ export function ConsolidateDrawer({
     try {
       const b = await api.getDreamBrief();
       setBrief(b);
-      if (b.ollama_chat_models.length > 0) {
-        setSelectedModel((prev) => prev || b.ollama_chat_models[0]);
+      const agents = b.available_dream_agents ?? [];
+      if (agents.length > 0) {
+        setSelectedAgent((prev) => {
+          if (prev && agents.some((a) => a.id === prev)) return prev;
+          if (b.preferred_dream_agent && agents.some((a) => a.id === b.preferred_dream_agent)) {
+            return b.preferred_dream_agent;
+          }
+          return agents[0].id;
+        });
+      } else {
+        setSelectedAgent("");
       }
     } catch (e) {
       onNotify(`Could not load consolidation brief: ${String(e)}`);
@@ -159,17 +168,30 @@ export function ConsolidateDrawer({
     }
   };
 
-  const handleDraftOllama = async () => {
-    if (drafting) return;
-    setDrafting(true);
+  const handleSelectAgent = async (agentId: string) => {
+    setSelectedAgent(agentId);
     try {
-      const prop = await api.draftDreamOllama(selectedModel || null);
+      await api.setDreamAgent(agentId);
+    } catch {
+      // ignore non-critical preference save error
+    }
+  };
+
+  const handleDraftWithAgent = async () => {
+    if (drafting || !selectedAgent) return;
+    setDrafting(true);
+    const label =
+      brief?.available_dream_agents?.find((a) => a.id === selectedAgent)?.label ?? selectedAgent;
+    try {
+      const prop = await api.draftDreamWithAgent(selectedAgent);
       await onRefresh();
       await loadBrief();
       if (prop.hunks.length > 0) {
-        onNotify(`Staged ${prop.hunks.length} draft change${prop.hunks.length === 1 ? "" : "s"} for review`);
+        onNotify(
+          `${label} staged ${prop.hunks.length} draft change${prop.hunks.length === 1 ? "" : "s"} for review`
+        );
       } else {
-        onNotify("Ollama found no edits needed");
+        onNotify(`${label}: ${prop.summary || "No edits needed"}`);
       }
     } catch (e) {
       onNotify(String(e));
@@ -237,49 +259,76 @@ export function ConsolidateDrawer({
           </div>
         </div>
 
-        {/* Quiet Action Strip */}
-        {brief && (
-          <div
-            className="px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs"
-            style={{ borderColor: "var(--hairline)", backgroundColor: "var(--canvas)" }}
-          >
-            <button
-              type="button"
-              onClick={handleCopyPrompt}
-              className="h-7 px-2.5 rounded-md btn-subtle font-medium inline-flex items-center gap-1.5 cursor-pointer"
+        {/* Quiet Action Strip — Choose any installed CLI agent or local Ollama model */}
+        {brief && (() => {
+          const agents = brief.available_dream_agents ?? [];
+          const activeAgent = agents.find((a) => a.id === selectedAgent) ?? agents[0] ?? null;
+          return (
+            <div
+              className="px-6 py-3 border-b space-y-2 text-xs"
+              style={{ borderColor: "var(--hairline)", backgroundColor: "var(--canvas)" }}
             >
-              <ClipboardCopy className="w-3.5 h-3.5" />
-              <span>Copy Dream prompt</span>
-            </button>
-
-            {brief.ollama_available && brief.ollama_chat_models.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                {brief.ollama_chat_models.length > 1 && (
-                  <select
-                    value={selectedModel}
-                    onChange={(e) => setSelectedModel(e.target.value)}
-                    className="h-7 px-2 rounded-md btn-subtle text-[11px] font-mono cursor-pointer"
-                  >
-                    {brief.ollama_chat_models.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {agents.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <label
+                      htmlFor="dream-agent-select"
+                      className="text-[11px] font-medium shrink-0"
+                      style={{ color: "var(--ink-3)" }}
+                    >
+                      Dream agent
+                    </label>
+                    <select
+                      id="dream-agent-select"
+                      value={activeAgent?.id ?? ""}
+                      onChange={(e) => void handleSelectAgent(e.target.value)}
+                      disabled={drafting}
+                      className="h-7 px-2 rounded-md border text-[11.5px] font-medium cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--surface)",
+                        borderColor: "var(--hairline-strong)",
+                        color: "var(--ink)",
+                      }}
+                    >
+                      {agents.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void handleDraftWithAgent()}
+                      disabled={drafting || !activeAgent}
+                      className="h-7 px-2.5 rounded-md btn-primary font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{drafting ? "Drafting…" : "Draft review"}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-[11.5px]" style={{ color: "var(--ink-3)" }}>
+                    No local CLI or Ollama chat model detected. Copy the prompt into any chat app.
+                  </span>
                 )}
+
                 <button
                   type="button"
-                  onClick={handleDraftOllama}
-                  disabled={drafting}
-                  className="h-7 px-2.5 rounded-md btn-primary font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  onClick={handleCopyPrompt}
+                  className="h-7 px-2.5 rounded-md btn-subtle font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>{drafting ? "Drafting…" : "Draft with Ollama"}</span>
+                  <ClipboardCopy className="w-3.5 h-3.5" />
+                  <span>Copy Dream prompt</span>
                 </button>
               </div>
-            )}
-          </div>
-        )}
+              {activeAgent && (
+                <div className="text-[11px]" style={{ color: "var(--ink-3)" }}>
+                  {activeAgent.detail} · Stages diffs for approval without editing files directly.
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6 text-xs">
           {loading && !brief ? (

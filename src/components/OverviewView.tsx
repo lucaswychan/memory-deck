@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -352,6 +353,15 @@ export function OverviewView({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenConsolidate}
+            title="Consolidate memory (Dream)"
+            className="h-8 px-2.5 rounded-lg text-xs font-medium btn-ghost inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Dream</span>
+          </button>
           <button
             onClick={onNewMemoryNote}
             title={`New memory note${kb.compact("new_item") ? ` (${kb.compact("new_item")})` : ""}`}
