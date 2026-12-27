@@ -8,7 +8,7 @@
 
 An 11.5 MB native macOS app, iPhone companion, and 2.6 MB Rust search server that keeps your shared memory, rules & skills, and organized research sources in one plain Markdown folder, synced across **Claude Desktop**, **Gemini App**, **ChatGPT**, **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **Hermes**, **Pi**, and **Zed**.
 
-[Demo Video (45s)](docs/assets/memorydeck-demo.mp4) · [Illustrated Guide (PDF)](docs/assets/memorydeck-intro.pdf) · [Product Page](https://lucaswychan.github.io/memory-deck/) · [Full Reference](docs/reference.md)
+[Demo Video (45s)](#walkthrough--guide) · [Illustrated Guide (PDF)](docs/assets/memorydeck-intro.pdf) · [Product Page](https://lucaswychan.github.io/memory-deck/) · [Full Reference](docs/reference.md)
 
 </div>
 
@@ -41,16 +41,11 @@ npx github:lucaswychan/memory-deck install
 
 ## Walkthrough & Guide
 
-<div align="center">
-  <a href="docs/assets/memorydeck-demo.mp4">
-    <img src="docs/assets/demo-poster.png" alt="Watch the 45-second MemoryDeck product walkthrough" width="88%" />
-  </a>
-  <p>
-    <a href="docs/assets/memorydeck-demo.mp4"><strong>Watch 45s Walkthrough (MP4)</strong></a>
-    &nbsp;·&nbsp;
-    <a href="docs/assets/memorydeck-intro.pdf"><strong>Read 4-Page Illustrated Introduction (PDF)</strong></a>
-  </p>
-</div>
+https://github.com/user-attachments/assets/ec1ea12e-8196-47d1-8b72-50055521d3dc
+
+<p align="center">
+  <a href="docs/assets/memorydeck-intro.pdf"><strong>Read 4-Page Illustrated Introduction (PDF)</strong></a>
+</p>
 
 ---
 
