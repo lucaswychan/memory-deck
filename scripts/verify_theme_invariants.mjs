@@ -168,29 +168,46 @@ for (const file of walk(path.join(ROOT, "src"))) {
 }
 
 // 5: Banished UI copy & zero-legacy folder/skill guard across the entire repository
-const dreamUi = fs.readFileSync(path.join(ROOT, "src/components/ConsolidateDrawer.tsx"), "utf8");
-for (const [idx, line] of dreamUi.split("\n").entries()) {
-  if (/^\s*(import|export|interface|type|const|onOpenVaultPath)/.test(line)) continue;
-  const textMatches = line.match(/>([^<>{]*\bvault\b[^<>{]*)</i);
-  assertCheck(
-    !textMatches,
-    `src/components/ConsolidateDrawer.tsx:${idx + 1} contains banished user-facing 'vault' wording: ${line.trim()}`
-  );
-}
-
-const legacyForbiddenRe = /agent_vault|vault-hygiene|--vault\b|MEMORYDECK_VAULT_PATH|<VAULT_PATH>|VAULT_MEMORY_POINTER/i;
 function walkAllText(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (["node_modules", "target", "dist", ".git", "assets"].includes(entry.name)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walkAllText(full, out);
-    else if (/\.(tsx|ts|css|rs|md|html|mjs|sh)$/.test(entry.name)) out.push(full);
+    else if (/\.(tsx|ts|css|rs|md|html|mjs|sh|rb)$/.test(entry.name)) out.push(full);
   }
   return out;
 }
-for (const target of ["src", "src-tauri/src", "skills", "docs", "README.md"]) {
+
+for (const file of walkAllText(path.join(ROOT, "src")).filter((f) => f.endsWith(".tsx"))) {
+  const rel = path.relative(ROOT, file);
+  const content = fs.readFileSync(file, "utf8");
+  for (const [idx, line] of content.split("\n").entries()) {
+    if (/^\s*(import|export|interface|type|const|onOpenVaultPath|\/\/|\*)/.test(line)) continue;
+    const textMatches = line.match(/>([^<>{]*\bvault\b[^<>{]*)</i);
+    assertCheck(
+      !textMatches,
+      `${rel}:${idx + 1} contains banished user-facing 'vault' wording: ${line.trim()}`
+    );
+  }
+}
+
+const legacyForbiddenRe =
+  /agent_vault|vault-hygiene|vault_hygiene|--vault\b|MEMORYDECK_VAULT_PATH|<VAULT_PATH>|VAULT_MEMORY_POINTER|vault:read|vault:write|\bvault_(find|read|write|claim)\b/i;
+
+for (const target of [
+  "src",
+  "src-tauri/src",
+  "skills",
+  "docs",
+  "Casks",
+  "README.md",
+  "CONTRIBUTING.md",
+  "install.sh",
+  "bin",
+]) {
   const fullTarget = path.join(ROOT, target);
+  if (!fs.existsSync(fullTarget)) continue;
   const files = fs.statSync(fullTarget).isDirectory() ? walkAllText(fullTarget) : [fullTarget];
   for (const file of files) {
     const rel = path.relative(ROOT, file);

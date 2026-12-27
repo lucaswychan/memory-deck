@@ -62,10 +62,10 @@ pub fn canonical_content_hash(raw: &str) -> String {
 pub fn validate_mobile_vault_path(vault: &Path, rel_path: &str, for_write: bool) -> Result<PathBuf> {
     let clean = rel_path.trim().trim_start_matches("./");
     if clean.is_empty() || clean.contains('\0') || clean.contains('\\') {
-        anyhow::bail!("Invalid vault path");
+        anyhow::bail!("Invalid memory path");
     }
     if !clean.ends_with(".md") {
-        anyhow::bail!("Only Markdown (.md) vault notes are accessible from mobile");
+        anyhow::bail!("Only Markdown (.md) notes are accessible from mobile");
     }
 
     let rel = Path::new(clean);
@@ -87,16 +87,16 @@ pub fn validate_mobile_vault_path(vault: &Path, rel_path: &str, for_write: bool)
         READ_ROOT_FILES.contains(&clean) || READ_PREFIXES.iter().any(|p| clean.starts_with(p))
     };
     if !allowed {
-        anyhow::bail!("Path '{clean}' is outside the mobile vault allowlist");
+        anyhow::bail!("Path '{clean}' is outside the mobile memory allowlist");
     }
 
     let joined = vault.join(rel);
     if vault.exists() {
-        let canon_vault = fs::canonicalize(vault).context("Failed to canonicalize vault root")?;
+        let canon_vault = fs::canonicalize(vault).context("Failed to canonicalize memory root")?;
         if joined.exists() {
             let canon_target = fs::canonicalize(&joined).context("Failed to canonicalize target")?;
             if !canon_target.starts_with(&canon_vault) {
-                anyhow::bail!("Symlink escape outside vault is not allowed");
+                anyhow::bail!("Symlink escape outside memory folder is not allowed");
             }
         } else {
             // Check nearest existing ancestor to guard against symlinked parent dirs
@@ -105,7 +105,7 @@ pub fn validate_mobile_vault_path(vault: &Path, rel_path: &str, for_write: bool)
                 if p.exists() {
                     let canon_parent = fs::canonicalize(p).context("Failed to canonicalize parent")?;
                     if !canon_parent.starts_with(&canon_vault) {
-                        anyhow::bail!("Parent symlink escapes vault root");
+                        anyhow::bail!("Parent symlink escapes memory root");
                     }
                     break;
                 }
@@ -291,7 +291,7 @@ fn read_oauth_clients_summary(oauth_path: &Path) -> Vec<MobileOAuthClientSummary
             let scope = tok
                 .get("scope")
                 .and_then(|v| v.as_str())
-                .unwrap_or("vault:read vault:write")
+                .unwrap_or("memory:read memory:write")
                 .to_string();
             let cname = clients
                 .and_then(|c| c.get(cid))

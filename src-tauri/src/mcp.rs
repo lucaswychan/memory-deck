@@ -1725,7 +1725,7 @@ pub fn ensure_mcp_index_ready(
     let index_dir = PathBuf::from(&resolved.index_dir);
     if index_dir.starts_with(vault_path) {
         anyhow::bail!(
-            "Safety violation: MCP index dir {} MUST be outside synced vault {}",
+            "Safety violation: MCP index dir {} MUST be outside synced memory folder {}",
             index_dir.display(),
             vault_path.display()
         );
@@ -2001,7 +2001,7 @@ pub fn append_to_vault_note_with_meta(
     for c in Path::new(clean).components() {
         match c {
             std::path::Component::Normal(seg) if !seg.to_string_lossy().starts_with('.') => {}
-            _ => anyhow::bail!("Illegal vault relative path: {clean}"),
+            _ => anyhow::bail!("Illegal memory relative path: {clean}"),
         }
     }
     let allowed = matches!(
@@ -2021,7 +2021,7 @@ pub fn append_to_vault_note_with_meta(
     let canon_vault = fs::canonicalize(vault_path)?;
     let canon_target = fs::canonicalize(&full)?;
     if !canon_target.starts_with(&canon_vault) {
-        anyhow::bail!("Target escapes vault root");
+        anyhow::bail!("Target escapes memory root");
     }
 
     let existing = fs::read_to_string(&full)?;
@@ -2928,7 +2928,7 @@ mod tests {
         // Second call is a no-op
         assert!(!bootstrap_fresh_vault(&vault, "test-mac").unwrap());
 
-        // Write a new decision that supersedes ADR-001-unified-memory-vault
+        // Write a new decision that supersedes ADR-001-unified-agent-memory
         let rel = write_structured_memory_note(
             &vault,
             "decision",
@@ -2937,14 +2937,14 @@ mod tests {
             "Replaces external Python indexer with [[01_context/system_patterns]] FTS5 + Ollama RRF.",
             "codex",
             &["rust".to_string(), "mcp".to_string()],
-            Some("ADR-001-unified-memory-vault"),
+            Some("ADR-001-unified-agent-memory"),
         )
         .unwrap();
         assert_eq!(rel, "02_memory/decisions/002-rust-hybrid-mcp.md");
 
         // Verify atomic supersession
         let old_raw =
-            fs::read_to_string(vault.join("02_memory/decisions/ADR-001-unified-memory-vault.md"))
+            fs::read_to_string(vault.join("02_memory/decisions/ADR-001-unified-agent-memory.md"))
                 .unwrap();
         assert!(old_raw.contains("status: \"superseded\""));
         assert!(old_raw.contains("superseded_by: \"ADR-002-rust-hybrid-mcp\""));
@@ -2959,7 +2959,7 @@ mod tests {
         assert!(bl
             .supersedes
             .iter()
-            .any(|s| s.contains("ADR-001-unified-memory-vault")));
+            .any(|s| s.contains("ADR-001-unified-agent-memory")));
         assert!(bl
             .outgoing
             .iter()
@@ -3226,7 +3226,7 @@ mod tests {
         .unwrap();
         let sliced_sup = crate::vault::read_vault_section_or_lines(
             &vault,
-            "02_memory/decisions/ADR-001-unified-memory-vault.md",
+            "02_memory/decisions/ADR-001-unified-agent-memory.md",
             Some("ADR-001"),
             None,
             2400,

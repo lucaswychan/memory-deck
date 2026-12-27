@@ -73,8 +73,7 @@ fn clean_markdown_to_plain_lines(raw: &str) -> Vec<String> {
         }
         if let Some(h) = t.strip_prefix("## ") {
             if h.eq_ignore_ascii_case("Hermes Compact Summary")
-                || h.eq_ignore_ascii_case("Deeper Vault Pointers")
-                || h.eq_ignore_ascii_case("Deeper Knowledge Pointers")
+                || h.eq_ignore_ascii_case("Deeper Memory Pointers")
                 || h.eq_ignore_ascii_case("Deeper Knowledge Pointers")
             {
                 continue;

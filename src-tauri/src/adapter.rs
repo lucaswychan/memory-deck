@@ -194,7 +194,7 @@ fn evaluate_agent(
                     format!("Partially symlinked ({ok_count}/{})", rules_targets.len()),
                 )
             } else {
-                ("error".to_string(), "Not linked to vault AGENTS.md".to_string())
+                ("error".to_string(), "Not linked to shared AGENTS.md".to_string())
             }
         }
         "copy" => {
@@ -264,7 +264,7 @@ fn evaluate_agent(
                         format!("Partial skill links ({total_linked}/{total_expected})"),
                     )
                 } else {
-                    ("error".to_string(), "Vault skills not linked yet".to_string())
+                    ("error".to_string(), "Shared skills not linked yet".to_string())
                 }
             }
         }
@@ -324,7 +324,7 @@ fn evaluate_agent(
 
     // 3. Memory mapping check
     let (memory_status, memory_detail) = match agent.memory_mapping.mode.as_str() {
-        "" | "none" => ("na".to_string(), "Uses shared MCP + vault directly".to_string()),
+        "" | "none" => ("na".to_string(), "Uses shared MCP + memory directly".to_string()),
         "hermes_compact" => {
             let mem_raw = fs::read_to_string(vault_path.join("MEMORY.md")).unwrap_or_default();
             let usr_raw = fs::read_to_string(vault_path.join("USER.md")).unwrap_or_default();
@@ -377,7 +377,7 @@ fn evaluate_agent(
                         ),
                     )
                 } else {
-                    ("warn".to_string(), "Hermes memories out of sync with vault".to_string())
+                    ("warn".to_string(), "Hermes memories out of sync with shared memory".to_string())
                 }
             }
         }
@@ -692,7 +692,7 @@ pub fn sync_agents(
                         category: "skills".to_string(),
                         status: "ok".to_string(),
                         message: format!(
-                            "Synced {} active vault skill(s) in {} ({} updated)",
+                            "Synced {} active skill(s) in {} ({} updated)",
                             active_skills.len(),
                             dir.display(),
                             linked_now
@@ -855,9 +855,9 @@ pub fn sync_agents(
                         let _ = fs::create_dir_all(parent);
                     }
                     let content = format!(
-                        "# Shared Obsidian Memory Vault Pointer\n\n\
-                         - **Canonical Vault:** `{}`\n\
-                         - **Search First:** Query the `{}` MCP server before reading raw vault notes.\n\
+                        "# Shared MemoryDeck Pointer\n\n\
+                         - **Shared Memory Folder:** `{}`\n\
+                         - **Search First:** Query the `{}` MCP server before reading raw notes.\n\
                          - **Root Facts & Profile:** `MEMORY.md`, `USER.md`, `04_progress/active_context.md`\n\
                          - **Atomic Claims:** `04_progress/claims/<task_id>.md`\n\
                          - **Session Journals:** `05_journals/<hostname>/{}/YYYY_MM_DD_<topic>.md`\n",

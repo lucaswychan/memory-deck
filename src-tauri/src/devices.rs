@@ -30,7 +30,7 @@ use crate::sync_git::{
 use crate::vault::{ensure_vault_ignore_rules, prepare_companion_vault_dir};
 use url::Url;
 
-const VAULT_SYNCTHING_FOLDER_ID: &str = "memorydeck-vault";
+const VAULT_SYNCTHING_FOLDER_ID: &str = "memorydeck-memory";
 const HEARTBEAT_TTL_SECS: i64 = 600; // 10 minutes
 const GIT_CMD_TIMEOUT_SECS: u64 = 30;
 const HTTP_FAST_TIMEOUT: Duration = Duration::from_millis(900);
@@ -1429,7 +1429,7 @@ pub fn pair_syncthing_device(
     }
     let put_f = local_http::put_json(&folder_url, &headers, &folder_cfg, HTTP_STD_TIMEOUT, true)?;
     if !put_f.is_success() {
-        anyhow::bail!("Could not attach peer to vault folder (HTTP {})", put_f.status);
+        anyhow::bail!("Could not attach peer to shared memory folder (HTTP {})", put_f.status);
     }
 
     Ok(format!(
@@ -1595,7 +1595,7 @@ pub fn set_vault_git_remote(cfg: &AppConfig, remote_url: &str) -> Result<String>
                 .args(["remote", "remove", "origin"])
                 .status()?;
         }
-        return Ok("Disconnected vault Git remote".to_string());
+        return Ok("Disconnected memory Git remote".to_string());
     }
 
     let args = if has_origin {
@@ -1611,7 +1611,7 @@ pub fn set_vault_git_remote(cfg: &AppConfig, remote_url: &str) -> Result<String>
         );
     }
     Ok(format!(
-        "Configured vault Git remote: {}",
+        "Configured memory Git remote: {}",
         redact_git_remote_url(&validated)
     ))
 }
@@ -1746,13 +1746,13 @@ mod tests {
                 "md_at_secret_token": {
                     "access_token": "md_at_secret_token",
                     "client_id": "c1",
-                    "scope": "vault:read vault:write",
+                    "scope": "memory:read memory:write",
                     "expires_at": future_exp
                 },
                 "md_at_other_token": {
                     "access_token": "md_at_other_token",
                     "client_id": "c3",
-                    "scope": "vault:read",
+                    "scope": "memory:read",
                     "expires_at": future_exp
                 }
             }

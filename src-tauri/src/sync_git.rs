@@ -175,7 +175,7 @@ pub fn query_syncthing_status_for_vault(
                         let should_query_db = match &vault_canon {
                             None => true,
                             Some(vc) => {
-                                if fid == "memorydeck-vault" {
+                                if fid == "memorydeck-memory" {
                                     true
                                 } else if !fpath.is_empty() {
                                     let exp = crate::config::expand_path(&fpath, None);
@@ -515,7 +515,7 @@ pub(crate) fn run_git_commit_if_dirty(
         .output()?;
     let dirty = String::from_utf8_lossy(&status_out.stdout);
     if dirty.trim().is_empty() {
-        return Ok("Vault working tree is already clean; nothing to commit.".to_string());
+        return Ok("Shared memory working tree is already clean; nothing to commit.".to_string());
     }
 
     let add_status = Command::new(&git)
@@ -532,7 +532,7 @@ pub(crate) fn run_git_commit_if_dirty(
         .map(|s| s.to_string())
         .unwrap_or_else(|| {
             format!(
-                "automated vault snapshot ({})",
+                "automated memory snapshot ({})",
                 chrono::Local::now().format("%Y-%m-%d %H:%M HKT")
             )
         });

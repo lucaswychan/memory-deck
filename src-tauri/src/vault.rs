@@ -714,7 +714,7 @@ pub fn safe_vault_join(vault_path: &Path, rel_path: &str) -> Result<PathBuf> {
     let rel = Path::new(rel_path);
     for c in rel.components() {
         if matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
-            anyhow::bail!("Illegal vault relative path: {rel_path}");
+            anyhow::bail!("Illegal memory relative path: {rel_path}");
         }
     }
     Ok(vault_path.join(rel))
@@ -884,7 +884,7 @@ pub fn delete_vault_note_with_backup_root(
 ) -> Result<String> {
     let clean = rel_path.trim().trim_start_matches("./");
     if clean.is_empty() || clean.contains('\0') || clean.contains('\\') {
-        anyhow::bail!("Invalid vault path");
+        anyhow::bail!("Invalid memory path");
     }
     if !clean.ends_with(".md") {
         anyhow::bail!("Only Markdown (.md) notes can be deleted");
@@ -896,7 +896,7 @@ pub fn delete_vault_note_with_backup_root(
                     anyhow::bail!("Hidden files cannot be deleted");
                 }
             }
-            _ => anyhow::bail!("Illegal vault relative path: {clean}"),
+            _ => anyhow::bail!("Illegal memory relative path: {clean}"),
         }
     }
 
@@ -919,10 +919,10 @@ pub fn delete_vault_note_with_backup_root(
         anyhow::bail!("Target '{clean}' is not a regular file");
     }
 
-    let canon_vault = fs::canonicalize(vault_path).context("Failed to canonicalize vault root")?;
+    let canon_vault = fs::canonicalize(vault_path).context("Failed to canonicalize memory root")?;
     let canon_target = fs::canonicalize(&full).context("Failed to canonicalize target note")?;
     if !canon_target.starts_with(&canon_vault) {
-        anyhow::bail!("Target escapes vault root");
+        anyhow::bail!("Target escapes memory root");
     }
 
     let stem = full
@@ -1009,7 +1009,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
          Query `memorydeck-memory` MCP (`memorydeck_find`) first. Store durable notes in `02_memory/`, reference sources in `06_sources/`, and scoped logs in `05_journals/<hostname>/<agent>/`.\n\n\
          ## Deeper Knowledge Pointers\n\n\
          - [[01_context/system_patterns]]\n\
-         - [[02_memory/decisions/ADR-001-unified-memory-vault]]\n\
+         - [[02_memory/decisions/ADR-001-unified-agent-memory]]\n\
          - [[04_progress/active_context]]\n",
     )?;
 
@@ -1036,9 +1036,9 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
     )?;
 
     write_if_missing(
-        "02_memory/decisions/ADR-001-unified-memory-vault.md",
+        "02_memory/decisions/ADR-001-unified-agent-memory.md",
         &format!(
-            "---\nid: \"ADR-001-unified-memory-vault\"\ntitle: \"Adopt MemoryDeck Unified Local Memory\"\ntype: \"decision\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"memorydeck\"\nmachine: \"{hostname}\"\ntags:\n  - architecture\n  - memorydeck\n---\n\n# ADR-001: Adopt MemoryDeck Unified Local Memory\n\nUnified rules, skills, memory notes, atomic claims, and native Rust Hybrid MCP search across all local AI coding agents and chat apps via [[01_context/system_patterns]].\n"
+            "---\nid: \"ADR-001-unified-agent-memory\"\ntitle: \"Adopt MemoryDeck Unified Local Memory\"\ntype: \"decision\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"memorydeck\"\nmachine: \"{hostname}\"\ntags:\n  - architecture\n  - memorydeck\n---\n\n# ADR-001: Adopt MemoryDeck Unified Local Memory\n\nUnified rules, skills, memory notes, atomic claims, and native Rust Hybrid MCP search across all local AI coding agents and chat apps via [[01_context/system_patterns]].\n"
         ),
     )?;
 
@@ -1294,7 +1294,7 @@ mod tests {
         assert!(delete_vault_note_with_backup_root(&vault, "../outside.md", &backups).is_err());
 
         // Allowed memory note deletes cleanly after creating a restorable backup
-        let note_rel = "02_memory/decisions/ADR-001-unified-memory-vault.md";
+        let note_rel = "02_memory/decisions/ADR-001-unified-agent-memory.md";
         let orig = fs::read_to_string(vault.join(note_rel)).unwrap();
         let backup_id = delete_vault_note_with_backup_root(&vault, note_rel, &backups).unwrap();
         assert!(!vault.join(note_rel).exists());

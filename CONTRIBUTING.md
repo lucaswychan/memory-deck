@@ -49,5 +49,5 @@ cd src-tauri && cargo test --lib
 
 ## Guidelines
 - Never break comment/key preservation in `config_merge.rs`; add a unit test for every new config format or entry style.
-- Keep `AGENTS.md` templates lean (< 100 lines) and never write machine-local SQLite files inside `~/agent_vault`.
+- Keep `AGENTS.md` templates lean (< 100 lines) and never write machine-local SQLite files inside `~/agent_memory`.
 - Always create a backup via `BackupSession` before mutating or symlinking user dotfiles.

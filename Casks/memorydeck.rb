@@ -29,7 +29,7 @@ cask "memorydeck" do
   ]
 
   caveats <<~EOS
-    MemoryDeck keeps your Markdown vault (`~/agent_vault`) untouched on uninstall.
+    MemoryDeck keeps your Markdown memory folder (`~/agent_memory`) untouched on uninstall.
 
     Quick start:
       1. Open MemoryDeck from Applications (or run `memorydeck auto-sync`)
