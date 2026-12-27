@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -39,6 +40,7 @@ interface CommandPaletteProps {
   onToggleTheme: () => void;
   onToggleSidebar: () => void;
   onOpenShortcuts: () => void;
+  onOpenConsolidate: () => void;
   onAutoDiscoverSyncAll: () => void;
   onSyncAllDevices: () => void;
   onConnectAgent: (agentId: string) => void;
@@ -70,6 +72,7 @@ export function CommandPalette({
   onToggleTheme,
   onToggleSidebar,
   onOpenShortcuts,
+  onOpenConsolidate,
   onAutoDiscoverSyncAll,
   onSyncAllDevices,
   onConnectAgent,
@@ -152,6 +155,17 @@ export function CommandPalette({
         run: () => {
           onNewSkill();
           onClose();
+        },
+      },
+      {
+        id: "consolidate-memory",
+        group: "command",
+        label: "Consolidate memory (Dream)",
+        subtitle: "Repair broken links, verify high drift notes, and review staged diffs",
+        icon: <Sparkles className="w-3.5 h-3.5" />,
+        run: () => {
+          onClose();
+          onOpenConsolidate();
         },
       },
       {

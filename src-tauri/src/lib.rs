@@ -6,6 +6,7 @@ pub mod commands;
 pub mod config;
 pub mod config_merge;
 pub mod devices;
+pub mod dream;
 pub mod local_http;
 pub mod manifest;
 pub mod mcp;
@@ -74,7 +75,7 @@ pub fn run() {
             let snapshot_item = MenuItem::with_id(
                 app,
                 "git_snapshot",
-                "Snapshot Vault (Git)",
+                "Snapshot Memory (Git)",
                 snapshot_enabled,
                 None::<&str>,
             )?;
@@ -276,6 +277,12 @@ pub fn run() {
             commands::resolve_conflict_cmd,
             commands::git_snapshot_cmd,
             commands::toggle_auto_snapshot_cmd,
+            commands::get_dream_brief_cmd,
+            commands::apply_dream_hunks_cmd,
+            commands::apply_staged_proposal_cmd,
+            commands::dismiss_staged_proposal_cmd,
+            commands::draft_dream_ollama_cmd,
+            commands::toggle_auto_dream_cmd,
             commands::get_bootstrap_script_cmd,
             commands::export_bootstrap_script_cmd,
             commands::update_app_config_cmd,

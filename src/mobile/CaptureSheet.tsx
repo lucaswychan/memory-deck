@@ -26,6 +26,7 @@ export function CaptureSheet({
   const [kind, setKind] = useState<"fact" | "decision" | "lesson" | "source">(defaultKind);
   const [title, setTitle] = useState("");
   const [tags, setTags] = useState(defaultKind === "source" ? "reading" : "");
+  const [isHypothesis, setIsHypothesis] = useState(false);
   const [body, setBody] = useState(initialBody);
   const [saving, setSaving] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -120,6 +121,7 @@ export function CaptureSheet({
               .split(",")
               .map((t) => t.trim().replace(/^#/, ""))
               .filter(Boolean),
+            confidence: kind !== "source" && isHypothesis ? "hypothesis" : null,
           };
       const outcome = await onSave(req);
       if (!outcome.ok && outcome.conflict) {
@@ -268,6 +270,21 @@ export function CaptureSheet({
                   color: "var(--ink)",
                 }}
               />
+
+              {kind !== "source" && (
+                <button
+                  type="button"
+                  onClick={() => setIsHypothesis((v) => !v)}
+                  className="mobile-press h-8 px-3 rounded-full text-[12.5px] font-medium inline-flex items-center gap-1.5 border cursor-pointer"
+                  style={{
+                    backgroundColor: isHypothesis ? "var(--warn-soft)" : "var(--surface)",
+                    borderColor: isHypothesis ? "var(--warn)" : "var(--hairline-strong)",
+                    color: isHypothesis ? "var(--warn)" : "var(--ink-2)",
+                  }}
+                >
+                  <span>{isHypothesis ? "✓ Unverified hypothesis" : "Mark as unverified hypothesis"}</span>
+                </button>
+              )}
             </>
           )}
 

@@ -18,7 +18,7 @@ use crate::config::{detect_hostname, state_dir};
 use crate::manifest::load_manifest;
 use crate::mcp::{
     detect_ollama_status, find_backlinks, index_vault_hybrid_if_changed, search_vault_hybrid,
-    write_structured_memory_note, BacklinksReport, OllamaEmbeddingStatus, VaultSearchHit,
+    write_structured_memory_note_with_meta, BacklinksReport, OllamaEmbeddingStatus, VaultSearchHit,
 };
 use crate::oauth::{random_hex, sha256};
 use crate::vault::{
@@ -147,6 +147,10 @@ pub struct MobileNoteSummary {
     pub note_type: String,
     pub status: String,
     pub superseded_by: String,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub evidence: String,
     pub tags: Vec<String>,
     pub updated_at: String,
     pub mtime_unix: u64,
@@ -225,6 +229,10 @@ pub struct MobileSaveRequest {
     pub expected_hash: Option<String>,
     #[serde(default)]
     pub on_conflict: Option<String>, // "reject" | "preserve_both"
+    #[serde(default)]
+    pub confidence: Option<String>,
+    #[serde(default)]
+    pub evidence: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +420,8 @@ pub fn build_mobile_snapshot(
                     note_type: "root".to_string(),
                     status: "active".to_string(),
                     superseded_by: String::new(),
+                    confidence: String::new(),
+                    evidence: String::new(),
                     tags: vec!["root".to_string()],
                     updated_at: chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0)
                         .map(|dt| dt.with_timezone(&Local).to_rfc3339())
@@ -445,6 +455,8 @@ pub fn build_mobile_snapshot(
             note_type: n.note_type,
             status: n.status,
             superseded_by: n.superseded_by,
+            confidence: n.confidence,
+            evidence: n.evidence,
             tags: n.tags,
             updated_at: n.updated_at,
             mtime_unix: mtime,
@@ -471,6 +483,8 @@ pub fn build_mobile_snapshot(
             note_type: "source".to_string(),
             status: s.status,
             superseded_by: s.superseded_by,
+            confidence: s.confidence,
+            evidence: s.evidence,
             tags: s.tags,
             updated_at: s.updated_at,
             mtime_unix: mtime,
@@ -498,6 +512,8 @@ pub fn build_mobile_snapshot(
                 note_type: "skill".to_string(),
                 status: if sk.validation.valid { "active" } else { "invalid" }.to_string(),
                 superseded_by: String::new(),
+                confidence: String::new(),
+                evidence: String::new(),
                 tags: vec!["skill".to_string()],
                 updated_at: chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0)
                     .map(|dt| dt.with_timezone(&Local).to_rfc3339())
@@ -568,6 +584,8 @@ pub fn build_mobile_snapshot(
                     .to_string(),
                     status: "active".to_string(),
                     superseded_by: String::new(),
+                    confidence: String::new(),
+                    evidence: String::new(),
                     tags: if is_conflict { vec!["conflict".to_string()] } else { vec![] },
                     updated_at: chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0)
                         .map(|dt| dt.with_timezone(&Local).to_rfc3339())
@@ -773,7 +791,7 @@ pub fn save_mobile_note(
                 slug = format!("{base_slug}-{}", random_hex(3));
             }
         }
-        let rel_path = write_structured_memory_note(
+        let rel_path = write_structured_memory_note_with_meta(
             vault,
             kind,
             &slug,
@@ -782,6 +800,8 @@ pub fn save_mobile_note(
             agent_tag,
             &req.tags,
             None,
+            req.confidence.as_deref(),
+            req.evidence.as_deref(),
         )?;
         let full = vault.join(&rel_path);
         let written = fs::read_to_string(&full).unwrap_or_default();
@@ -1309,6 +1329,8 @@ mod tests {
                 content: "# Demo\niPhone offline edit".into(),
                 expected_hash: Some("stale_hash".into()),
                 on_conflict: Some("reject".into()),
+                confidence: None,
+                evidence: None,
             },
             "ios",
         )
@@ -1334,6 +1356,8 @@ mod tests {
                 content: "# Demo\niPhone offline edit".into(),
                 expected_hash: Some("stale_hash".into()),
                 on_conflict: Some("preserve_both".into()),
+                confidence: None,
+                evidence: None,
             },
             "ios",
         )

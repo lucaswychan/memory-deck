@@ -17,6 +17,11 @@ use crate::devices::{
     prepare_companion_mac, revoke_cloud_client, set_vault_git_remote, sync_all_devices,
     unpair_device, DevicesOverview, SyncAllDevicesReport,
 };
+use crate::dream::{
+    apply_dream_hunks, apply_staged_proposal, build_dream_brief, count_pending_proposals,
+    dismiss_proposal_under, draft_dream_proposal_with_ollama, dream_state_root, set_auto_dream,
+    DreamApplyResult, DreamBrief, DreamHunk, DreamProposal,
+};
 use crate::manifest::{
     builtin_agent_catalog, default_open_source_manifest, delete_agent, load_manifest,
     manifest_path, save_manifest, set_agent_enabled, set_skill_toggle, upsert_agent, AgentAdapter,
@@ -24,11 +29,11 @@ use crate::manifest::{
 };
 use crate::mcp::{
     build_knowledge_graph_with_health, count_vault_notes_fast, detect_ollama_status,
-    get_recent_mcp_events, index_vault_hybrid, index_vault_hybrid_if_changed,
-    invalidate_ollama_cache, mark_index_dirty, probe_mcp_health, pull_ollama_model,
-    search_vault_fast, write_structured_memory_note, HybridIndexStats, KnowledgeGraph,
-    McpHealthReport, McpSearchResponse, McpTelemetrySummary, OllamaEmbeddingStatus,
-    VaultHealthReport,
+    evaluate_extended_health, get_recent_mcp_events, index_vault_hybrid,
+    index_vault_hybrid_if_changed, invalidate_ollama_cache, mark_index_dirty, probe_mcp_health,
+    pull_ollama_model, search_vault_fast, write_structured_memory_note_with_meta,
+    HybridIndexStats, KnowledgeGraph, McpHealthReport, McpSearchResponse, McpTelemetrySummary,
+    OllamaEmbeddingStatus, VaultHealthReport,
 };
 use crate::sync_git::{
     export_bootstrap_secondary_script, generate_bootstrap_secondary_script, git_historian_status,
@@ -65,6 +70,8 @@ pub struct DashboardSnapshot {
     pub vault_health: VaultHealthReport,
     pub mcp_telemetry: McpTelemetrySummary,
     pub chat_apps: Vec<ChatAppCard>,
+    #[serde(default)]
+    pub pending_dream_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,7 +124,7 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
 
         // Concurrent fan-out across independent subsystems so snapshots stay snappy at scale
         let (
-            (knowledge_graph, broken_links, orphan_notes, memory_notes, sources, claims, conflicts),
+            (knowledge_graph, broken_links, orphan_notes, mut memory_notes, mut sources, claims, conflicts),
             git,
             (backups, ollama_status, mcp_telemetry),
             (skills, journals, agents, budgets, devices_count),
@@ -235,17 +242,53 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             })
             .map(|c| c.task_id.clone())
             .collect();
-        let total_issues =
-            broken_links.len() + orphan_notes.len() + invalid_skills.len() + stale_claims.len();
+        let (bloated_notes, high_drift_notes, cold_memory_pointers, creation_spike_warning, access_stats) =
+            if vault_initialized {
+                evaluate_extended_health(
+                    &vault,
+                    &index_dir,
+                    &knowledge_graph,
+                    &memory_notes,
+                    &sources,
+                    &budgets,
+                )
+            } else {
+                (vec![], vec![], vec![], None, Default::default())
+            };
+
+        for note in &mut memory_notes {
+            if let Some(st) = access_stats.get(&note.rel_path) {
+                note.read_count = st.read_count;
+                note.last_read_at = st.last_read_at;
+            }
+        }
+        for src in &mut sources {
+            if let Some(st) = access_stats.get(&src.rel_path) {
+                src.read_count = st.read_count;
+                src.last_read_at = st.last_read_at;
+            }
+        }
+
+        let total_issues = broken_links.len()
+            + orphan_notes.len()
+            + invalid_skills.len()
+            + stale_claims.len()
+            + bloated_notes.len()
+            + high_drift_notes.len();
         let vault_health = VaultHealthReport {
             broken_links,
             orphan_notes,
             invalid_skills,
             stale_claims,
+            bloated_notes,
+            high_drift_notes,
+            cold_memory_pointers,
+            creation_spike_warning,
             total_issues,
         };
 
         let chat_apps = build_chat_app_cards(&vault, &cfg, &agents);
+        let pending_dream_count = count_pending_proposals();
 
         Ok(DashboardSnapshot {
             vault_initialized,
@@ -269,6 +312,7 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
             vault_health,
             mcp_telemetry,
             chat_apps,
+            pending_dream_count,
         })
     })
     .await
@@ -699,11 +743,13 @@ pub async fn write_memory_note_cmd(
     agent_id: String,
     tags: Vec<String>,
     supersedes_id: Option<String>,
+    confidence: Option<String>,
+    evidence: Option<String>,
 ) -> Result<String, String> {
     run_blocking(move || {
         let cfg = load_config();
         let vault = PathBuf::from(&cfg.vault_path);
-        let rel = write_structured_memory_note(
+        let rel = write_structured_memory_note_with_meta(
             &vault,
             &note_type,
             &slug,
@@ -712,6 +758,8 @@ pub async fn write_memory_note_cmd(
             &agent_id,
             &tags,
             supersedes_id.as_deref(),
+            confidence.as_deref(),
+            evidence.as_deref(),
         )
         .map_err(err_str)?;
         if let Ok(manifest) = load_manifest(&vault) {
@@ -1114,6 +1162,93 @@ pub async fn fetch_url_metadata_cmd(url: String) -> Result<UrlMetadata, String> 
             description,
             suggested_slug,
         })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_dream_brief_cmd() -> Result<DreamBrief, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let manifest = load_manifest(&vault).unwrap_or_else(|_| default_open_source_manifest());
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        Ok(build_dream_brief(&vault, &index_dir, &cfg, &manifest))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn apply_dream_hunks_cmd(hunks: Vec<DreamHunk>) -> Result<DreamApplyResult, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let res = apply_dream_hunks(&vault, &hunks).map_err(err_str)?;
+        if res.applied > 0 {
+            if let Ok(manifest) = load_manifest(&vault) {
+                let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+                let _ = index_vault_hybrid_if_changed(
+                    &vault,
+                    &index_dir,
+                    Some(&manifest.mcp_server.ollama_url),
+                    Some(&manifest.mcp_server.embedding_model),
+                );
+            }
+        }
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn apply_staged_proposal_cmd(
+    proposal_id: String,
+    hunk_ids: Option<Vec<String>>,
+) -> Result<DreamApplyResult, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let res = apply_staged_proposal(&vault, &proposal_id, hunk_ids.as_deref()).map_err(err_str)?;
+        if res.applied > 0 {
+            if let Ok(manifest) = load_manifest(&vault) {
+                let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+                let _ = index_vault_hybrid_if_changed(
+                    &vault,
+                    &index_dir,
+                    Some(&manifest.mcp_server.ollama_url),
+                    Some(&manifest.mcp_server.embedding_model),
+                );
+            }
+        }
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn dismiss_staged_proposal_cmd(proposal_id: String) -> Result<(), String> {
+    run_blocking(move || dismiss_proposal_under(&dream_state_root(), &proposal_id).map_err(err_str))
+        .await
+}
+
+#[tauri::command]
+pub async fn draft_dream_ollama_cmd(model: Option<String>) -> Result<DreamProposal, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let manifest = load_manifest(&vault).map_err(err_str)?;
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        draft_dream_proposal_with_ollama(&vault, &index_dir, &cfg, &manifest, model.as_deref())
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn toggle_auto_dream_cmd(enabled: bool) -> Result<bool, String> {
+    run_blocking(move || {
+        let mut cfg = load_config();
+        set_auto_dream(&mut cfg, enabled).map_err(err_str)
     })
     .await
 }

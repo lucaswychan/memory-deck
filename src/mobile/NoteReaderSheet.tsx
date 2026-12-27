@@ -244,6 +244,22 @@ export function NoteReaderSheet({
                     Superseded
                   </span>
                 )}
+                {parsed.meta.confidence === "confirmed" && (
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                    style={{ backgroundColor: "var(--ok-soft)", color: "var(--ok)" }}
+                  >
+                    Confirmed
+                  </span>
+                )}
+                {parsed.meta.confidence === "hypothesis" && (
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                    style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
+                  >
+                    Hypothesis
+                  </span>
+                )}
                 {note.mtime_unix > 0 && (
                   <>
                     <span>·</span>
@@ -270,6 +286,18 @@ export function NoteReaderSheet({
                       #{t}
                     </span>
                   ))}
+                </div>
+              )}
+
+              {parsed.meta.evidence && (
+                <div
+                  className="text-[12px] leading-snug px-3 py-2 rounded-xl"
+                  style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+                >
+                  <span className="font-medium" style={{ color: "var(--ink)" }}>
+                    Verified:{" "}
+                  </span>
+                  {parsed.meta.evidence}
                 </div>
               )}
 

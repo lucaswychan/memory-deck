@@ -29,6 +29,7 @@ interface OverviewViewProps {
   onAutoDiscoverSyncAll: () => void;
   onConnectAgent: (agentId: string) => void;
   onReindex: () => void;
+  onOpenConsolidate: () => void;
   onNotify: (msg: string, action?: ToastAction) => void;
   syncing: boolean;
 }
@@ -43,6 +44,7 @@ export function OverviewView({
   onAutoDiscoverSyncAll,
   onConnectAgent,
   onReindex,
+  onOpenConsolidate,
   onNotify,
   syncing,
 }: OverviewViewProps) {
@@ -369,43 +371,119 @@ export function OverviewView({
         </div>
       </header>
 
-      {/* Quiet Vault Hygiene Bar — ONLY renders when broken links, orphans, invalid skills, or stale claims exist */}
-      {vh && vh.total_issues > 0 && (
+      {/* Quiet Knowledge Hygiene Bar — ONLY renders when issues or staged proposals exist */}
+      {((vh && vh.total_issues > 0) || (snapshot.pending_dream_count ?? 0) > 0) && (
         <section
           className="rounded-xl border overflow-hidden"
           style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
         >
-          <button
-            type="button"
-            onClick={() => setShowHygiene((v) => !v)}
-            className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-xs cursor-pointer row-interactive"
-          >
-            <span className="flex items-center gap-2 min-w-0">
+          <div className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowHygiene((v) => !v)}
+              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+            >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--warn)" }} />
               <span className="font-medium truncate" style={{ color: "var(--ink)" }}>
                 Knowledge hygiene:{" "}
                 <span style={{ color: "var(--ink-2)", fontWeight: 400 }}>
                   {[
-                    vh.broken_links.length > 0 ? `${vh.broken_links.length} broken link${vh.broken_links.length === 1 ? "" : "s"}` : null,
-                    vh.orphan_notes.length > 0 ? `${vh.orphan_notes.length} unlinked note${vh.orphan_notes.length === 1 ? "" : "s"}` : null,
-                    vh.invalid_skills.length > 0 ? `${vh.invalid_skills.length} skill error${vh.invalid_skills.length === 1 ? "" : "s"}` : null,
-                    vh.stale_claims.length > 0 ? `${vh.stale_claims.length} stale lock${vh.stale_claims.length === 1 ? "" : "s"}` : null,
+                    (snapshot.pending_dream_count ?? 0) > 0
+                      ? `${snapshot.pending_dream_count} staged proposal${snapshot.pending_dream_count === 1 ? "" : "s"}`
+                      : null,
+                    (vh?.high_drift_notes?.length ?? 0) > 0
+                      ? `${vh!.high_drift_notes!.length} high drift`
+                      : null,
+                    (vh?.bloated_notes?.length ?? 0) > 0
+                      ? `${vh!.bloated_notes!.length} oversized`
+                      : null,
+                    vh && vh.broken_links.length > 0
+                      ? `${vh.broken_links.length} broken link${vh.broken_links.length === 1 ? "" : "s"}`
+                      : null,
+                    vh && vh.orphan_notes.length > 0
+                      ? `${vh.orphan_notes.length} unlinked note${vh.orphan_notes.length === 1 ? "" : "s"}`
+                      : null,
+                    vh && vh.invalid_skills.length > 0
+                      ? `${vh.invalid_skills.length} skill error${vh.invalid_skills.length === 1 ? "" : "s"}`
+                      : null,
+                    vh && vh.stale_claims.length > 0
+                      ? `${vh.stale_claims.length} stale lock${vh.stale_claims.length === 1 ? "" : "s"}`
+                      : null,
                   ]
                     .filter(Boolean)
                     .join(", ")}
                 </span>
               </span>
-            </span>
-            <span className="text-[11px] shrink-0" style={{ color: "var(--accent)" }}>
-              {showHygiene ? "Hide" : "Inspect"}
-            </span>
-          </button>
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenConsolidate}
+                className="h-6 px-2 rounded-md btn-subtle text-[11px] font-medium cursor-pointer"
+                style={{ color: "var(--accent)" }}
+              >
+                Consolidate…
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowHygiene((v) => !v)}
+                className="text-[11px] cursor-pointer"
+                style={{ color: "var(--ink-3)" }}
+              >
+                {showHygiene ? "Hide" : "Inspect"}
+              </button>
+            </div>
+          </div>
 
-          {showHygiene && (
+          {showHygiene && vh && (
             <div
               className="px-4 py-3 border-t space-y-2.5 text-xs"
               style={{ borderColor: "var(--hairline)", backgroundColor: "var(--canvas)" }}
             >
+              {(vh.high_drift_notes?.length ?? 0) > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
+                    High drift notes (read frequently by agents)
+                  </div>
+                  {vh.high_drift_notes!.slice(0, 5).map((hd) => (
+                    <button
+                      key={hd.rel_path}
+                      type="button"
+                      onClick={() => onOpenVaultPath(hd.rel_path)}
+                      className="row-interactive w-full text-left px-2 py-1 rounded-md flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-[11.5px] truncate" style={{ color: "var(--ink)" }}>
+                        {hd.title}
+                      </span>
+                      <span className="font-mono text-[11px] shrink-0" style={{ color: "var(--warn)" }}>
+                        Read {hd.read_count}× · {hd.reason === "frequently_read_hypothesis" ? "Hypothesis" : `${hd.age_days}d`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(vh.bloated_notes?.length ?? 0) > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
+                    Oversized notes (consider trimming under 6,000 chars)
+                  </div>
+                  {vh.bloated_notes!.slice(0, 5).map((bn) => (
+                    <button
+                      key={bn.rel_path}
+                      type="button"
+                      onClick={() => onOpenVaultPath(bn.rel_path)}
+                      className="row-interactive w-full text-left px-2 py-1 rounded-md flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="font-mono text-[11px] truncate" style={{ color: "var(--ink)" }}>
+                        {bn.rel_path}
+                      </span>
+                      <span className="font-mono text-[11px] shrink-0" style={{ color: "var(--warn)" }}>
+                        {bn.char_count.toLocaleString()} chars
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
               {vh.broken_links.length > 0 && (
                 <div className="space-y-1">
                   <div className="text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>

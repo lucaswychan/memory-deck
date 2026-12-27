@@ -1636,6 +1636,7 @@ mod tests {
             hostname: "Mac-mini-Pro.local".to_string(),
             auto_snapshot_enabled: false,
             auto_snapshot_interval_minutes: 30,
+            auto_dream_enabled: false,
             syncthing_url: "http://127.0.0.1:1".to_string(),
             pinned_paths: Vec::new(),
             chat_app_profiles: BTreeMap::new(),

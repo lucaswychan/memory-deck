@@ -40,6 +40,9 @@ const CommandPalette = lazy(() =>
 const ShortcutsModal = lazy(() =>
   import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal }))
 );
+const ConsolidateDrawer = lazy(() =>
+  import("./components/ConsolidateDrawer").then((m) => ({ default: m.ConsolidateDrawer }))
+);
 
 const TAB_ORDER: NavTab[] = ["home", "agents", "playbooks", "memory", "sources", "devices", "sync"];
 
@@ -114,6 +117,7 @@ function DashboardApp() {
   const [createNoteSignal, setCreateNoteSignal] = useState(0);
   const [createSourceSignal, setCreateSourceSignal] = useState(0);
   const [createSkillSignal, setCreateSkillSignal] = useState(0);
+  const [showConsolidate, setShowConsolidate] = useState(false);
   const [playbooksDirty, setPlaybooksDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [sourcesDirty, setSourcesDirty] = useState(false);
@@ -788,6 +792,7 @@ function DashboardApp() {
                 onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
                 onConnectAgent={handleConnectAgent}
                 onReindex={handleReindex}
+                onOpenConsolidate={() => setShowConsolidate(true)}
                 onNotify={notify}
                 syncing={syncing}
               />
@@ -853,6 +858,7 @@ function DashboardApp() {
             onToggleTheme={() => setDark((d) => !d)}
             onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
             onOpenShortcuts={() => setShowShortcuts(true)}
+            onOpenConsolidate={() => setShowConsolidate(true)}
             onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
             onSyncAllDevices={handleSyncAllDevices}
             onConnectAgent={handleConnectAgent}
@@ -867,6 +873,17 @@ function DashboardApp() {
           <ShortcutsModal
             onClose={() => setShowShortcuts(false)}
             onSaveKeybindings={handleSaveKeybindings}
+          />
+        </Suspense>
+      )}
+
+      {showConsolidate && snapshot && (
+        <Suspense fallback={null}>
+          <ConsolidateDrawer
+            onClose={() => setShowConsolidate(false)}
+            onOpenVaultPath={handleOpenVaultPath}
+            onRefresh={refresh}
+            onNotify={notify}
           />
         </Suspense>
       )}

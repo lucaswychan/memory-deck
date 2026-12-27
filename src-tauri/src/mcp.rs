@@ -62,6 +62,8 @@ pub struct VaultSearchHit {
     pub score: f64,
     pub match_mode: String, // "hybrid" | "fts5" | "semantic"
     pub semantic_sim: Option<f32>,
+    #[serde(default)]
+    pub confidence: String, // "" | "confirmed" | "hypothesis"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,12 +122,154 @@ pub struct BrokenLink {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BloatedNote {
+    pub rel_path: String,
+    pub char_count: usize,
+    pub reason: String, // "exceeds_6k_embed_window" | "oversized_source_card" | "larger_than_linked_sources" | "root_budget"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HighDriftNote {
+    pub rel_path: String,
+    pub title: String,
+    pub read_count: usize,
+    pub age_days: i64,
+    pub confidence: String,
+    pub reason: String, // "frequently_read_hypothesis" | "hot_and_stale"
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NoteAccessStat {
+    pub rel_path: String,
+    pub read_count: usize,
+    pub find_hit_count: usize,
+    pub first_seen_at: i64,
+    pub last_read_at: i64,
+    pub last_hit_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultHealthReport {
     pub broken_links: Vec<BrokenLink>,
     pub orphan_notes: Vec<String>,
     pub invalid_skills: Vec<String>,
     pub stale_claims: Vec<String>,
+    #[serde(default)]
+    pub bloated_notes: Vec<BloatedNote>,
+    #[serde(default)]
+    pub high_drift_notes: Vec<HighDriftNote>,
+    #[serde(default)]
+    pub cold_memory_pointers: Vec<String>,
+    #[serde(default)]
+    pub creation_spike_warning: Option<String>,
     pub total_issues: usize,
+}
+
+pub const MCP_INSTRUCTIONS: &str = "MemoryDeck shared memory: call memorydeck_find first; memorydeck_read(section|lines) for excerpts; memorydeck_write(confidence,evidence) and memorydeck_claim to persist.";
+
+pub fn mcp_tool_definitions() -> JsonValue {
+    json!([
+        {
+            "name": "memorydeck_find",
+            "description": "Search or inspect shared memory. mode: search(default)|list|backlinks|status.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "q": { "type": "string", "description": "Query or path" },
+                    "mode": { "type": "string", "enum": ["search", "list", "backlinks", "status"] },
+                    "k": { "type": "integer", "description": "Max hits (default 5)" },
+                    "folder": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "superseded"] }
+                }
+            }
+        },
+        {
+            "name": "memorydeck_read",
+            "description": "Read a note by path with optional section or line range (cap 2400 chars).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "section": { "type": "string", "description": "Heading substring" },
+                    "lines": { "type": "string", "description": "Line range e.g. 1-45" },
+                    "max_chars": { "type": "integer" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "memorydeck_write",
+            "description": "Create (decision|fact|lesson -> 02_memory/, source -> 06_sources/, journal) or append (mode=append, path) a note.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["decision", "fact", "lesson", "source", "journal"] },
+                    "mode": { "type": "string", "enum": ["create", "append"] },
+                    "path": { "type": "string", "description": "Target path for append" },
+                    "slug": { "type": "string" },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "supersedes": { "type": "string" },
+                    "confidence": { "type": "string", "enum": ["confirmed", "hypothesis"] },
+                    "evidence": { "type": "string" }
+                },
+                "required": ["body"]
+            }
+        },
+        {
+            "name": "memorydeck_claim",
+            "description": "Atomic task locks in 04_progress/claims/. op: list|lock|release|rm.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": { "type": "string", "enum": ["list", "lock", "release", "rm"] },
+                    "id": { "type": "string" },
+                    "agent": { "type": "string" },
+                    "branch": { "type": "string" },
+                    "note": { "type": "string" }
+                },
+                "required": ["op"]
+            }
+        }
+    ])
+}
+
+/// Compact JSON payload size of our 4 MCP tool schemas plus initialize instructions.
+pub fn builtin_mcp_schema_bytes() -> usize {
+    let tools_json = serde_json::to_string(&mcp_tool_definitions()).unwrap_or_default();
+    tools_json.len() + MCP_INSTRUCTIONS.len()
+}
+
+/// Live measured BPE token estimate for our 4 multiplexed MCP tools (calibrated: 2,462B ≈ 476 tok).
+pub fn builtin_mcp_schema_tokens_est() -> usize {
+    let bytes = builtin_mcp_schema_bytes();
+    (bytes * 100 + 516) / 517
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +450,7 @@ pub fn resolve_mcp_command(
 fn open_sqlite_conn(db_path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(db_path)?;
     let _ = conn.busy_timeout(Duration::from_millis(2500));
+    let _ = conn.execute_batch("PRAGMA synchronous = NORMAL;");
     Ok(conn)
 }
 
@@ -556,9 +701,18 @@ pub fn pull_ollama_model(model: &str) -> Result<String> {
     Ok(format!("Pulled local embedding model '{model}' successfully"))
 }
 
+const SQLITE_SCHEMA_VERSION: i64 = 3;
+
 fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
+    let cur_ver: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if cur_ver >= SQLITE_SCHEMA_VERSION {
+        return Ok(());
+    }
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
          CREATE TABLE IF NOT EXISTS notes_meta (
              rel_path TEXT PRIMARY KEY,
              title TEXT NOT NULL,
@@ -566,7 +720,8 @@ fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
              file_size INTEGER NOT NULL DEFAULT 0,
              content_hash TEXT NOT NULL DEFAULT '',
              note_type TEXT NOT NULL DEFAULT '',
-             status TEXT NOT NULL DEFAULT 'active'
+             status TEXT NOT NULL DEFAULT 'active',
+             confidence TEXT NOT NULL DEFAULT ''
          );
          CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
              rel_path,
@@ -600,6 +755,14 @@ fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
              hits INTEGER NOT NULL DEFAULT 0,
              latency_ms INTEGER NOT NULL DEFAULT 0,
              chars_returned INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS note_access_stats (
+             rel_path TEXT PRIMARY KEY,
+             read_count INTEGER NOT NULL DEFAULT 0,
+             find_hit_count INTEGER NOT NULL DEFAULT 0,
+             first_seen_at INTEGER NOT NULL DEFAULT 0,
+             last_read_at INTEGER NOT NULL DEFAULT 0,
+             last_hit_at INTEGER NOT NULL DEFAULT 0
          );",
     )?;
     // Upgrade older tables safely if columns are missing
@@ -607,12 +770,15 @@ fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN note_type TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN status TEXT NOT NULL DEFAULT 'active'", []);
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN confidence TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE query_embed_cache ADD COLUMN used_at INTEGER NOT NULL DEFAULT 0", []);
+    conn.execute_batch(&format!("PRAGMA user_version = {SQLITE_SCHEMA_VERSION};"))?;
     Ok(())
 }
 
-/// Record a lightweight MCP tool telemetry row (capped to last 200 calls; <0.2ms).
-pub fn record_mcp_event(
+/// Record a lightweight MCP tool telemetry row and optional per-note access counters
+/// in a single bounded transaction (<0.2ms). Never called by desktop UI keystroke searches.
+pub fn record_mcp_event_with_paths(
     index_dir: &Path,
     tool: &str,
     mode: &str,
@@ -620,10 +786,12 @@ pub fn record_mcp_event(
     hits: usize,
     latency_ms: u64,
     chars_returned: usize,
+    read_path: Option<&str>,
+    hit_paths: &[String],
 ) {
     let db_path = index_dir.join("memorydeck_fts5.db");
     let _ = fs::create_dir_all(index_dir);
-    let Ok(conn) = open_sqlite_conn(&db_path) else {
+    let Ok(mut conn) = open_sqlite_conn(&db_path) else {
         return;
     };
     if ensure_sqlite_schema(&conn).is_err() {
@@ -634,7 +802,11 @@ pub fn record_mcp_event(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let safe_target: String = target.chars().take(120).collect();
-    let _ = conn.execute(
+
+    let Ok(tx) = conn.transaction() else {
+        return;
+    };
+    let _ = tx.execute(
         "INSERT INTO mcp_events (ts, tool, mode, target, hits, latency_ms, chars_returned)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
@@ -647,10 +819,170 @@ pub fn record_mcp_event(
             chars_returned as i64
         ],
     );
-    let _ = conn.execute(
+    let _ = tx.execute(
         "DELETE FROM mcp_events WHERE id NOT IN (SELECT id FROM mcp_events ORDER BY id DESC LIMIT 200)",
         [],
     );
+    if let Some(rp) = read_path.map(|s| s.trim().trim_start_matches("./")).filter(|s| !s.is_empty()) {
+        let _ = tx.execute(
+            "INSERT INTO note_access_stats (rel_path, read_count, find_hit_count, first_seen_at, last_read_at, last_hit_at)
+             VALUES (?1, 1, 0, ?2, ?2, 0)
+             ON CONFLICT(rel_path) DO UPDATE SET
+               read_count = read_count + 1,
+               first_seen_at = CASE WHEN first_seen_at = 0 THEN ?2 ELSE first_seen_at END,
+               last_read_at = ?2",
+            params![rp, ts],
+        );
+    }
+    if !hit_paths.is_empty() {
+        if let Ok(mut stmt) = tx.prepare(
+            "INSERT INTO note_access_stats (rel_path, read_count, find_hit_count, first_seen_at, last_read_at, last_hit_at)
+             VALUES (?1, 0, 1, ?2, 0, ?2)
+             ON CONFLICT(rel_path) DO UPDATE SET
+               find_hit_count = find_hit_count + 1,
+               first_seen_at = CASE WHEN first_seen_at = 0 THEN ?2 ELSE first_seen_at END,
+               last_hit_at = ?2",
+        ) {
+            for hp in hit_paths {
+                let clean = hp.trim().trim_start_matches("./");
+                if !clean.is_empty() {
+                    let _ = stmt.execute(params![clean, ts]);
+                }
+            }
+        }
+    }
+    let _ = tx.commit();
+}
+
+/// Record a lightweight MCP tool telemetry row (capped to last 200 calls; <0.2ms).
+pub fn record_mcp_event(
+    index_dir: &Path,
+    tool: &str,
+    mode: &str,
+    target: &str,
+    hits: usize,
+    latency_ms: u64,
+    chars_returned: usize,
+) {
+    record_mcp_event_with_paths(
+        index_dir,
+        tool,
+        mode,
+        target,
+        hits,
+        latency_ms,
+        chars_returned,
+        None,
+        &[],
+    );
+}
+
+/// Load persisted per-note agent access counters plus aggregate warmup metrics
+/// `(stats_by_path, total_reads, oldest_first_seen_unix)`.
+pub fn get_note_access_stats(index_dir: &Path) -> (HashMap<String, NoteAccessStat>, usize, i64) {
+    let db_path = index_dir.join("memorydeck_fts5.db");
+    if !db_path.is_file() {
+        return (HashMap::new(), 0, 0);
+    }
+    let Ok(conn) = open_sqlite_conn(&db_path) else {
+        return (HashMap::new(), 0, 0);
+    };
+    if ensure_sqlite_schema(&conn).is_err() {
+        return (HashMap::new(), 0, 0);
+    }
+    let mut map = HashMap::new();
+    let mut total_reads = 0usize;
+    let mut oldest_seen = i64::MAX;
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT rel_path, read_count, find_hit_count, first_seen_at, last_read_at, last_hit_at
+         FROM note_access_stats",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok(NoteAccessStat {
+                rel_path: r.get(0)?,
+                read_count: r.get::<_, i64>(1)?.max(0) as usize,
+                find_hit_count: r.get::<_, i64>(2)?.max(0) as usize,
+                first_seen_at: r.get(3)?,
+                last_read_at: r.get(4)?,
+                last_hit_at: r.get(5)?,
+            })
+        }) {
+            for stat in rows.flatten() {
+                total_reads += stat.read_count;
+                if stat.first_seen_at > 0 && stat.first_seen_at < oldest_seen {
+                    oldest_seen = stat.first_seen_at;
+                }
+                map.insert(stat.rel_path.clone(), stat);
+            }
+        }
+    }
+    let oldest = if oldest_seen == i64::MAX { 0 } else { oldest_seen };
+    (map, total_reads, oldest)
+}
+
+/// Find active `02_memory/` note pairs whose existing Ollama embeddings have cosine >= `threshold`.
+pub fn find_semantic_duplicate_pairs(
+    index_dir: &Path,
+    threshold: f32,
+) -> Vec<(String, String, f32)> {
+    let db_path = index_dir.join("memorydeck_fts5.db");
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let Ok(conn) = open_sqlite_conn(&db_path) else {
+        return Vec::new();
+    };
+    if ensure_sqlite_schema(&conn).is_err() {
+        return Vec::new();
+    }
+    let active_model: Option<String> = conn
+        .query_row("SELECT model FROM notes_embeddings LIMIT 1", [], |r| r.get(0))
+        .ok();
+    let Some(model) = active_model else {
+        return Vec::new();
+    };
+    let mut docs: Vec<(String, Vec<f32>)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT e.rel_path, e.vector
+         FROM notes_embeddings e
+         LEFT JOIN notes_meta m ON m.rel_path = e.rel_path
+         WHERE e.model = ?1
+           AND e.rel_path LIKE '02_memory/%'
+           AND e.rel_path NOT LIKE '02_memory/templates/%'
+           AND COALESCE(m.status, 'active') = 'active'",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![model], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        }) {
+            for (rel, blob) in rows.flatten() {
+                let v = blob_to_vec(&blob);
+                if !v.is_empty() {
+                    docs.push((rel, v));
+                }
+            }
+        }
+    }
+    docs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut pairs = Vec::new();
+    for i in 0..docs.len() {
+        for j in (i + 1)..docs.len() {
+            let sim = dot_product(&docs[i].1, &docs[j].1);
+            if sim >= threshold {
+                pairs.push((
+                    docs[i].0.clone(),
+                    docs[j].0.clone(),
+                    (sim * 1000.0).round() / 1000.0,
+                ));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    pairs.truncate(12);
+    pairs
 }
 
 pub fn get_recent_mcp_events(index_dir: &Path, limit: usize) -> McpTelemetrySummary {
@@ -716,6 +1048,9 @@ fn extract_frontmatter_search_tokens(fm: &Option<serde_yaml::Value>) -> String {
     if let Some(by) = f.get("updated_by").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
         parts.push(by.trim().to_string());
     }
+    if let Some(conf) = f.get("confidence").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        parts.push(conf.trim().to_string());
+    }
     if let Some(tags) = f.get("tags") {
         if let Some(seq) = tags.as_sequence() {
             for t in seq {
@@ -752,7 +1087,7 @@ pub fn index_vault_hybrid(
         .with_context(|| format!("Failed to open FTS5 SQLite DB at {}", db_path.display()))?;
     ensure_sqlite_schema(&conn)?;
 
-    // Bump index_schema_v once so older DBs seamlessly pick up frontmatter tags/IDs + file_size
+    // Bump index_schema_v once so older DBs seamlessly pick up confidence + frontmatter tags/IDs
     let schema_ver: Option<String> = conn
         .query_row(
             "SELECT value FROM index_state WHERE key = 'schema_v'",
@@ -760,7 +1095,7 @@ pub fn index_vault_hybrid(
             |r| r.get(0),
         )
         .ok();
-    let force_full_fts = schema_ver.as_deref() != Some("2");
+    let force_full_fts = schema_ver.as_deref() != Some("3");
 
     // Existing metadata keyed by rel_path: (mtime, file_size, content_hash, title)
     let mut existing_meta: HashMap<String, (i64, i64, String, String)> = HashMap::new();
@@ -799,8 +1134,8 @@ pub fn index_vault_hybrid(
     }
 
     let mut live_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Upserts: (rel_path, title, mtime, file_size, hash, note_type, status, fts_body)
-    let mut changed_notes: Vec<(String, String, i64, i64, String, String, String, String)> =
+    // Upserts: (rel_path, title, mtime, file_size, hash, note_type, status, confidence, fts_body)
+    let mut changed_notes: Vec<(String, String, i64, i64, String, String, String, String, String)> =
         Vec::new();
     // All markdown paths that may still need embeddings (only read if embedding missing/stale)
     let mut all_md_candidates: Vec<(String, PathBuf, String, String)> = Vec::new();
@@ -890,6 +1225,12 @@ pub fn index_vault_hybrid(
             .and_then(|f| f.get("status").and_then(|v| v.as_str()))
             .unwrap_or("active")
             .to_string();
+        let confidence = normalize_confidence(
+            fm.as_ref()
+                .and_then(|f| f.get("confidence").and_then(|v| v.as_str())),
+        )
+        .unwrap_or_default()
+        .to_string();
         let hash = fnv1a_hex(&body);
         let clean_body = strip_yaml_frontmatter(&body);
         let fm_tokens = extract_frontmatter_search_tokens(&fm);
@@ -907,7 +1248,7 @@ pub fn index_vault_hybrid(
             ));
         }
         changed_notes.push((
-            rel_path, title, mtime, file_size, hash, note_type, status, fts_body,
+            rel_path, title, mtime, file_size, hash, note_type, status, confidence, fts_body,
         ));
     }
 
@@ -927,16 +1268,16 @@ pub fn index_vault_hybrid(
     if !changed_notes.is_empty() {
         let mut del_fts = tx.prepare("DELETE FROM notes_fts WHERE rel_path = ?1")?;
         let mut insert_meta = tx.prepare(
-            "INSERT OR REPLACE INTO notes_meta (rel_path, title, mtime, file_size, content_hash, note_type, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO notes_meta (rel_path, title, mtime, file_size, content_hash, note_type, status, confidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
         let mut insert_fts =
             tx.prepare("INSERT INTO notes_fts (rel_path, title, body) VALUES (?1, ?2, ?3)")?;
-        for (rel, title, mtime, file_size, hash, ntype, status, body) in &changed_notes {
+        for (rel, title, mtime, file_size, hash, ntype, status, confidence, body) in &changed_notes {
             if !force_full_fts {
                 del_fts.execute(params![rel])?;
             }
-            insert_meta.execute(params![rel, title, mtime, file_size, hash, ntype, status])?;
+            insert_meta.execute(params![rel, title, mtime, file_size, hash, ntype, status, confidence])?;
             insert_fts.execute(params![rel, title, body])?;
         }
     }
@@ -948,7 +1289,7 @@ pub fn index_vault_hybrid(
     }
     if force_full_fts {
         let _ = tx.execute(
-            "INSERT OR REPLACE INTO index_state (key, value) VALUES ('schema_v', '2')",
+            "INSERT OR REPLACE INTO index_state (key, value) VALUES ('schema_v', '3')",
             [],
         );
     }
@@ -964,7 +1305,7 @@ pub fn index_vault_hybrid(
             // Lookup pre-read changed bodies to avoid double-reading
             let changed_body_map: HashMap<&str, &str> = changed_notes
                 .iter()
-                .map(|c| (c.0.as_str(), c.7.as_str()))
+                .map(|c| (c.0.as_str(), c.8.as_str()))
                 .collect();
             for (rel, full_path, title, hash) in &all_md_candidates {
                 let already_fresh = existing_vecs
@@ -1141,7 +1482,7 @@ pub fn search_vault_hybrid(
         .map(|w| format!("\"{w}\"*"))
         .collect();
 
-    let mut fts_ranks: HashMap<String, (usize, String, String, String, i64)> = HashMap::new();
+    let mut fts_ranks: HashMap<String, (usize, String, String, String, i64, String)> = HashMap::new();
     if !terms.is_empty() {
         let mut rank = 1usize;
         let query_variants: Vec<String> = if terms.len() > 1 {
@@ -1151,7 +1492,7 @@ pub fn search_vault_hybrid(
         };
 
         let mut stmt = conn.prepare(
-            "SELECT f.rel_path, f.title, snippet(notes_fts, 2, '[', ']', '…', 28) AS snip, m.status, COALESCE(m.mtime, 0)
+            "SELECT f.rel_path, f.title, snippet(notes_fts, 2, '[', ']', '…', 28) AS snip, m.status, COALESCE(m.mtime, 0), COALESCE(m.confidence, '')
              FROM notes_fts f
              LEFT JOIN notes_meta m ON m.rel_path = f.rel_path
              WHERE notes_fts MATCH ?1
@@ -1168,10 +1509,11 @@ pub fn search_vault_hybrid(
                     row.get::<_, Option<String>>(3)?
                         .unwrap_or_else(|| "active".to_string()),
                     row.get::<_, i64>(4).unwrap_or(0),
+                    row.get::<_, Option<String>>(5)?.unwrap_or_default(),
                 ))
             })?;
             for row in rows.flatten() {
-                let (rel, title, snip, st, mtime) = row;
+                let (rel, title, snip, st, mtime, conf) = row;
                 if fts_ranks.contains_key(&rel) {
                     continue;
                 }
@@ -1185,14 +1527,14 @@ pub fn search_vault_hybrid(
                         continue;
                     }
                 }
-                fts_ranks.insert(rel, (rank, title, snip, st, mtime));
+                fts_ranks.insert(rel, (rank, title, snip, st, mtime, conf));
                 rank += 1;
             }
         }
     }
 
     // 2. Local Ollama Vector Semantic Search (if running & model ready)
-    let mut vec_ranks: HashMap<String, (usize, f32, String, i64)> = HashMap::new();
+    let mut vec_ranks: HashMap<String, (usize, f32, String, i64, String)> = HashMap::new();
     let mut search_mode = "FTS5 BM25 (keyword)".to_string();
 
     if let (Some(url), Some(pref)) = (ollama_url, preferred_model) {
@@ -1237,22 +1579,23 @@ pub fn search_vault_hybrid(
 
             if let Some(q_vec) = q_vec_opt {
                 let mut stmt = conn.prepare(
-                    "SELECT e.rel_path, e.vector, m.status, COALESCE(m.mtime, 0)
+                    "SELECT e.rel_path, e.vector, m.status, COALESCE(m.mtime, 0), COALESCE(m.confidence, '')
                      FROM notes_embeddings e
                      LEFT JOIN notes_meta m ON m.rel_path = e.rel_path
                      WHERE e.model = ?1",
                 )?;
-                let mut scored: Vec<(String, f32, String, i64)> = Vec::new();
+                let mut scored: Vec<(String, f32, String, i64, String)> = Vec::new();
                 let rows = stmt.query_map(params![&model], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, Vec<u8>>(1)?,
                         r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "active".to_string()),
                         r.get::<_, i64>(3).unwrap_or(0),
+                        r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     ))
                 })?;
                 for row in rows.flatten() {
-                    let (rel, blob, st, mtime) = row;
+                    let (rel, blob, st, mtime, conf) = row;
                     if let Some(ff) = folder_filter {
                         if !rel.starts_with(ff) {
                             continue;
@@ -1266,12 +1609,12 @@ pub fn search_vault_hybrid(
                     let doc_vec = blob_to_vec(&blob);
                     let sim = dot_product(&q_vec, &doc_vec);
                     if sim >= 0.30 {
-                        scored.push((rel, sim, st, mtime));
+                        scored.push((rel, sim, st, mtime, conf));
                     }
                 }
                 scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                for (idx, (rel, sim, st, mtime)) in scored.into_iter().take(25).enumerate() {
-                    vec_ranks.insert(rel, (idx + 1, sim, st, mtime));
+                for (idx, (rel, sim, st, mtime, conf)) in scored.into_iter().take(25).enumerate() {
+                    vec_ranks.insert(rel, (idx + 1, sim, st, mtime, conf));
                 }
                 if !vec_ranks.is_empty() {
                     search_mode = format!("Hybrid RRF (FTS5 + Ollama {model})");
@@ -1280,7 +1623,7 @@ pub fn search_vault_hybrid(
         }
     }
 
-    // 3. Reciprocal Rank Fusion (k = 60) with superseded down-ranking & gentle recency tie-break
+    // 3. Reciprocal Rank Fusion (k = 60) with superseded down-ranking, epistemic tie-break & recency
     let mut all_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     for k in fts_ranks.keys() {
         all_paths.insert(k.clone());
@@ -1295,10 +1638,10 @@ pub fn search_vault_hybrid(
         let fts = fts_ranks.get(&rel);
         let vec = vec_ranks.get(&rel);
         let mut rrf = 0.0_f64;
-        if let Some((r, _, _, _, _)) = fts {
+        if let Some((r, _, _, _, _, _)) = fts {
             rrf += 1.0 / (k_rrf + *r as f64);
         }
-        if let Some((r, _, _, _)) = vec {
+        if let Some((r, _, _, _, _)) = vec {
             rrf += 1.0 / (k_rrf + *r as f64);
         }
         let note_status = fts
@@ -1309,9 +1652,17 @@ pub fn search_vault_hybrid(
             .map(|x| x.4)
             .or_else(|| vec.map(|x| x.3))
             .unwrap_or(0);
+        let note_conf = fts
+            .map(|x| x.5.as_str())
+            .or_else(|| vec.map(|x| x.4.as_str()))
+            .unwrap_or("");
         // Active truth outranks superseded ADRs unless caller explicitly queried status="superseded"
         if status_filter.is_none() && note_status == "superseded" {
             rrf *= 0.45;
+        } else if note_conf == "confirmed" {
+            rrf *= 1.03;
+        } else if note_conf == "hypothesis" {
+            rrf *= 0.92;
         }
         rrf += (note_mtime.max(0) as f64 / 2_000_000_000.0) * 0.00001;
 
@@ -1320,7 +1671,7 @@ pub fn search_vault_hybrid(
             (true, false) => "fts5",
             _ => "semantic",
         };
-        let (title, snippet) = if let Some((_, t, s, _, _)) = fts {
+        let (title, snippet) = if let Some((_, t, s, _, _, _)) = fts {
             (t.clone(), clean_snippet_preview(s))
         } else {
             let meta_title: String = conn
@@ -1348,7 +1699,8 @@ pub fn search_vault_hybrid(
             snippet,
             score: (rrf * 1_000_000.0).round() / 1_000_000.0,
             match_mode: match_mode.to_string(),
-            semantic_sim: vec.map(|(_, s, _, _)| (*s * 1000.0).round() / 1000.0),
+            semantic_sim: vec.map(|(_, s, _, _, _)| (*s * 1000.0).round() / 1000.0),
+            confidence: note_conf.to_string(),
         });
     }
 
@@ -1437,7 +1789,34 @@ pub fn ensure_mcp_index_ready(
 }
 
 /// Structured writer for `02_memory/{decisions,facts,lessons}/` and dedicated reference sources in `06_sources/`.
-pub fn write_structured_memory_note(
+pub fn normalize_confidence(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("confirmed") => Some("confirmed"),
+        Some("hypothesis") => Some("hypothesis"),
+        _ => None,
+    }
+}
+
+pub fn sanitize_evidence(raw: Option<&str>) -> Option<String> {
+    let cleaned: String = raw?
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(280)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Write a structured note into `02_memory/{decisions,facts,lessons}/` or `06_sources/` with optional
+/// epistemic verification metadata (`confidence`, `evidence`) and atomic `supersedes` linking.
+#[allow(clippy::too_many_arguments)]
+pub fn write_structured_memory_note_with_meta(
     vault_path: &Path,
     note_type: &str, // "decision" | "fact" | "lesson" | "source"
     slug: &str,
@@ -1446,6 +1825,8 @@ pub fn write_structured_memory_note(
     agent_id: &str,
     tags: &[String],
     supersedes_id: Option<&str>,
+    confidence: Option<&str>,
+    evidence: Option<&str>,
 ) -> Result<String> {
     let (rel_dir, prefix) = match note_type {
         "decision" => ("02_memory/decisions", "ADR"),
@@ -1499,10 +1880,24 @@ pub fn write_structured_memory_note(
             .join("\n")
     };
 
-    let title_yaml = serde_json::to_string(title).unwrap_or_else(|_| format!("\"{}\"", title.replace('"', "\\\"")));
-    let clean_heading = title.replace('\r', " ").replace('\n', " ");
+    let clean_title: String = title
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let title_yaml = serde_json::to_string(&clean_title)
+        .unwrap_or_else(|_| format!("\"{}\"", clean_title.replace('"', "\\\"")));
+    let mut epistemic_yaml = String::new();
+    if let Some(conf) = normalize_confidence(confidence) {
+        epistemic_yaml.push_str(&format!("\nconfidence: \"{conf}\""));
+    }
+    if let Some(ev) = sanitize_evidence(evidence) {
+        let ev_yaml = serde_json::to_string(&ev).unwrap_or_else(|_| format!("\"{}\"", ev.replace('"', "\\\"")));
+        epistemic_yaml.push_str(&format!("\nevidence: {ev_yaml}"));
+    }
+
     let content = format!(
-        "---\nid: \"{id}\"\ntitle: {title_yaml}\ntype: \"{note_type}\"\nstatus: \"active\"\nsuperseded_by: \"\"\nupdated_at: \"{now}\"\nupdated_by: \"{agent_id}\"\nmachine: \"{host}\"\ntags:\n{tags_yaml}\n---\n\n# {clean_heading}\n\n{}\n",
+        "---\nid: \"{id}\"\ntitle: {title_yaml}\ntype: \"{note_type}\"\nstatus: \"active\"\nsuperseded_by: \"\"{epistemic_yaml}\nupdated_at: \"{now}\"\nupdated_by: \"{agent_id}\"\nmachine: \"{host}\"\ntags:\n{tags_yaml}\n---\n\n# {clean_title}\n\n{}\n",
         body.trim()
     );
     // Never silently clobber an existing note: take an automatic timestamped backup first
@@ -1561,12 +1956,44 @@ pub fn write_structured_memory_note(
         }
     }
 
+    mark_index_dirty();
     Ok(rel_path)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn write_structured_memory_note(
+    vault_path: &Path,
+    note_type: &str, // "decision" | "fact" | "lesson" | "source"
+    slug: &str,
+    title: &str,
+    body: &str,
+    agent_id: &str,
+    tags: &[String],
+    supersedes_id: Option<&str>,
+) -> Result<String> {
+    write_structured_memory_note_with_meta(
+        vault_path,
+        note_type,
+        slug,
+        title,
+        body,
+        agent_id,
+        tags,
+        supersedes_id,
+        None,
+        None,
+    )
+}
+
 /// Safely append Markdown content to an existing user/context/memory/source note via MCP
-/// (rejecting `AGENTS.md`, `registry/`, `03_skills/`, hidden paths, and traversal).
-pub fn append_to_vault_note(vault_path: &Path, rel_path: &str, body: &str) -> Result<String> {
+/// and optionally update `confidence` / `evidence` frontmatter (promoting hypotheses to confirmed).
+pub fn append_to_vault_note_with_meta(
+    vault_path: &Path,
+    rel_path: &str,
+    body: &str,
+    confidence: Option<&str>,
+    evidence: Option<&str>,
+) -> Result<String> {
     let clean = rel_path.trim().trim_start_matches("./");
     if clean.is_empty() || clean.contains('\0') || clean.contains('\\') || !clean.ends_with(".md") {
         anyhow::bail!("Only existing Markdown (.md) notes can be appended to");
@@ -1599,30 +2026,61 @@ pub fn append_to_vault_note(vault_path: &Path, rel_path: &str, body: &str) -> Re
 
     let existing = fs::read_to_string(&full)?;
     let trimmed_body = body.trim();
-    if trimmed_body.is_empty() {
+    let conf_opt = normalize_confidence(confidence);
+    let ev_opt = sanitize_evidence(evidence);
+    if trimmed_body.is_empty() && conf_opt.is_none() && ev_opt.is_none() {
         anyhow::bail!("Append body cannot be empty");
     }
     let now = Local::now().to_rfc3339();
-    // Refresh frontmatter updated_at if present
+    // Refresh frontmatter updated_at + optional confidence/evidence if frontmatter exists
     let updated_existing = if existing.starts_with("---\n") {
         if let Some(end_idx) = existing[4..].find("\n---") {
             let fm = &existing[4..4 + end_idx];
             let rest = &existing[4 + end_idx..];
-            let mut changed = false;
-            let new_fm = fm
+            let mut saw_updated = false;
+            let mut saw_conf = false;
+            let mut saw_ev = false;
+            let mut lines: Vec<String> = fm
                 .lines()
                 .map(|l| {
                     if l.starts_with("updated_at:") {
-                        changed = true;
+                        saw_updated = true;
                         format!("updated_at: \"{now}\"")
+                    } else if l.starts_with("confidence:") {
+                        if let Some(c) = conf_opt {
+                            saw_conf = true;
+                            format!("confidence: \"{c}\"")
+                        } else {
+                            l.to_string()
+                        }
+                    } else if l.starts_with("evidence:") {
+                        if let Some(ref ev) = ev_opt {
+                            saw_ev = true;
+                            let ev_yaml = serde_json::to_string(ev)
+                                .unwrap_or_else(|_| format!("\"{}\"", ev.replace('"', "\\\"")));
+                            format!("evidence: {ev_yaml}")
+                        } else {
+                            l.to_string()
+                        }
                     } else {
                         l.to_string()
                     }
                 })
-                .collect::<Vec<_>>()
-                .join("\n");
-            if changed {
-                format!("---\n{new_fm}{rest}")
+                .collect();
+            if let Some(c) = conf_opt {
+                if !saw_conf {
+                    lines.push(format!("confidence: \"{c}\""));
+                }
+            }
+            if let Some(ref ev) = ev_opt {
+                if !saw_ev {
+                    let ev_yaml = serde_json::to_string(ev)
+                        .unwrap_or_else(|_| format!("\"{}\"", ev.replace('"', "\\\"")));
+                    lines.push(format!("evidence: {ev_yaml}"));
+                }
+            }
+            if saw_updated || conf_opt.is_some() || ev_opt.is_some() {
+                format!("---\n{}{rest}", lines.join("\n"))
             } else {
                 existing
             }
@@ -1633,17 +2091,216 @@ pub fn append_to_vault_note(vault_path: &Path, rel_path: &str, body: &str) -> Re
         existing
     };
 
-    let sep = if updated_existing.ends_with("\n\n") {
-        ""
-    } else if updated_existing.ends_with('\n') {
-        "\n"
+    let merged = if trimmed_body.is_empty() {
+        updated_existing
     } else {
-        "\n\n"
+        let sep = if updated_existing.ends_with("\n\n") {
+            ""
+        } else if updated_existing.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        format!("{updated_existing}{sep}{trimmed_body}\n")
     };
-    let merged = format!("{updated_existing}{sep}{trimmed_body}\n");
     fs::write(&full, merged)?;
     mark_index_dirty();
     Ok(clean.to_string())
+}
+
+pub fn append_to_vault_note(vault_path: &Path, rel_path: &str, body: &str) -> Result<String> {
+    append_to_vault_note_with_meta(vault_path, rel_path, body, None, None)
+}
+
+/// Evaluate Borges Bloat Guard, Mt. Moon High-Drift telemetry, and Companion-safe Cold `MEMORY.md` pointers.
+pub fn evaluate_extended_health(
+    vault_path: &Path,
+    index_dir: &Path,
+    graph: &KnowledgeGraph,
+    memory_notes: &[crate::vault::MemoryNote],
+    sources: &[crate::vault::MemoryNote],
+    budgets: &crate::vault::BudgetMetrics,
+) -> (
+    Vec<BloatedNote>,
+    Vec<HighDriftNote>,
+    Vec<String>,
+    Option<String>,
+    HashMap<String, NoteAccessStat>,
+) {
+    let (stats_map, total_reads, oldest_seen) = get_note_access_stats(index_dir);
+    let now_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    let source_chars: HashMap<&str, usize> = sources
+        .iter()
+        .map(|s| (s.rel_path.as_str(), s.char_count))
+        .collect();
+
+    // Outgoing source links by rel_path
+    let mut out_sources: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut memory_md_targets: Vec<String> = Vec::new();
+    for e in &graph.edges {
+        if e.target.starts_with("06_sources/") {
+            out_sources
+                .entry(e.source.as_str())
+                .or_default()
+                .push(e.target.as_str());
+        }
+        if e.source == "MEMORY.md" {
+            memory_md_targets.push(e.target.clone());
+        }
+    }
+
+    // 1. Borges Bloat Guard
+    let mut bloated: Vec<BloatedNote> = Vec::new();
+    let mut recent_mem_count = 0usize;
+    for n in memory_notes {
+        if n.status != "active" {
+            continue;
+        }
+        // Track creation/update bursts over last 60 minutes (Sonnet 3.7 hoarding guard)
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&n.updated_at) {
+            if now_ts - dt.timestamp() <= 3600 && now_ts - dt.timestamp() >= -300 {
+                recent_mem_count += 1;
+            }
+        }
+        if n.char_count > 6000 {
+            bloated.push(BloatedNote {
+                rel_path: n.rel_path.clone(),
+                char_count: n.char_count,
+                reason: "exceeds_6k_embed_window".to_string(),
+            });
+        } else if n.char_count > 4000 {
+            if let Some(linked) = out_sources.get(n.rel_path.as_str()) {
+                let sum_src: usize = linked
+                    .iter()
+                    .filter_map(|p| source_chars.get(p).copied())
+                    .sum();
+                if sum_src > 0 && (n.char_count as f64) > (sum_src as f64) * 1.2 {
+                    bloated.push(BloatedNote {
+                        rel_path: n.rel_path.clone(),
+                        char_count: n.char_count,
+                        reason: "larger_than_linked_sources".to_string(),
+                    });
+                }
+            }
+        }
+    }
+    for s in sources {
+        if s.status == "active" && s.char_count > 12_000 {
+            bloated.push(BloatedNote {
+                rel_path: s.rel_path.clone(),
+                char_count: s.char_count,
+                reason: "oversized_source_card".to_string(),
+            });
+        }
+    }
+    if budgets.memory_md_chars > 4000 {
+        bloated.push(BloatedNote {
+            rel_path: "MEMORY.md".to_string(),
+            char_count: budgets.memory_md_chars,
+            reason: "root_budget".to_string(),
+        });
+    }
+    bloated.sort_by(|a, b| b.char_count.cmp(&a.char_count).then_with(|| a.rel_path.cmp(&b.rel_path)));
+
+    let creation_spike_warning = if recent_mem_count >= 12 {
+        Some(format!(
+            "{recent_mem_count} memory notes were written in the last hour — consider consolidating duplicates"
+        ))
+    } else {
+        None
+    };
+
+    // 2. Mt. Moon High-Drift Notes (frequently read yet unverified or stale >= 21 days)
+    let mut high_drift: Vec<HighDriftNote> = Vec::new();
+    for n in memory_notes {
+        if n.status != "active" {
+            continue;
+        }
+        let read_count = stats_map
+            .get(&n.rel_path)
+            .map(|s| s.read_count)
+            .unwrap_or(0);
+        if read_count == 0 {
+            continue;
+        }
+        let file_mtime = fs::metadata(vault_path.join(&n.rel_path))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(now_ts);
+        let age_days = ((now_ts - file_mtime).max(0)) / 86_400;
+
+        if n.confidence == "hypothesis" && read_count >= 2 {
+            high_drift.push(HighDriftNote {
+                rel_path: n.rel_path.clone(),
+                title: n.title.clone(),
+                read_count,
+                age_days,
+                confidence: n.confidence.clone(),
+                reason: "frequently_read_hypothesis".to_string(),
+            });
+        } else if read_count >= 3 && age_days >= 21 {
+            high_drift.push(HighDriftNote {
+                rel_path: n.rel_path.clone(),
+                title: n.title.clone(),
+                read_count,
+                age_days,
+                confidence: n.confidence.clone(),
+                reason: "hot_and_stale".to_string(),
+            });
+        }
+    }
+    // Also check active_context.md if hot & stale
+    if let Some(st) = stats_map.get("04_progress/active_context.md") {
+        let p = vault_path.join("04_progress/active_context.md");
+        if st.read_count >= 3 && p.is_file() {
+            let mtime = fs::metadata(&p)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(now_ts);
+            let age_days = ((now_ts - mtime).max(0)) / 86_400;
+            if age_days >= 21 {
+                high_drift.push(HighDriftNote {
+                    rel_path: "04_progress/active_context.md".to_string(),
+                    title: "Active Context".to_string(),
+                    read_count: st.read_count,
+                    age_days,
+                    confidence: String::new(),
+                    reason: "hot_and_stale".to_string(),
+                });
+            }
+        }
+    }
+    high_drift.sort_by(|a, b| b.read_count.cmp(&a.read_count).then_with(|| b.age_days.cmp(&a.age_days)));
+
+    // 3. Cold MEMORY.md pointers (strictly guarded against Companion Mac cold start!)
+    let mut cold_pointers: Vec<String> = Vec::new();
+    let telemetry_warm = total_reads >= 25
+        && oldest_seen > 0
+        && (now_ts - oldest_seen) >= 14 * 86_400;
+    let memory_under_pressure = budgets.hermes_memory_chars > 1760 || budgets.memory_md_chars > 2600;
+    if telemetry_warm && memory_under_pressure {
+        memory_md_targets.sort();
+        memory_md_targets.dedup();
+        for target in memory_md_targets {
+            let used = stats_map
+                .get(&target)
+                .map(|s| s.read_count > 0 || s.find_hit_count > 0)
+                .unwrap_or(false);
+            if !used {
+                cold_pointers.push(target);
+            }
+        }
+    }
+
+    (bloated, high_drift, cold_pointers, creation_spike_warning, stats_map)
 }
 
 /// Extract interactive Knowledge Graph (`[[wikilinks]]` + `superseded_by` edges)
@@ -2386,5 +3043,323 @@ mod tests {
         assert_eq!(appended, "04_progress/active_context.md");
         let raw = fs::read_to_string(vault.join("04_progress/active_context.md")).unwrap();
         assert!(raw.contains("Verified O(1) incremental indexing."));
+    }
+
+    #[test]
+    fn prop_yaml_frontmatter_roundtrip_arbitrary_evidence() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let hostile_inputs = [
+            "commit abc123: verified \"quoted\" & 'single' \\backslash\\",
+            "line1\n---\nstatus: \"superseded\"\nline2\r\nline3",
+            "Unicode: 驗證成功 αβγ — [[06_sources/paper-a]]",
+            &"x".repeat(520),
+        ];
+        for (i, raw_ev) in hostile_inputs.iter().enumerate() {
+            let title = format!("Title #{i}: \"colon\" & 'quote'\nnewline");
+            let rel = write_structured_memory_note_with_meta(
+                &vault,
+                "lesson",
+                &format!("fuzz-{i}"),
+                &title,
+                "Body content.",
+                "tester",
+                &["fuzz".into()],
+                None,
+                Some("confirmed"),
+                Some(raw_ev),
+            )
+            .unwrap();
+            let raw = fs::read_to_string(vault.join(&rel)).unwrap();
+            let (fm_opt, _body, err) = crate::vault::parse_frontmatter_detailed(&raw);
+            assert!(err.is_none(), "YAML parse failed for case {i}: {err:?}\n{raw}");
+            let fm = fm_opt.expect("frontmatter missing");
+            assert_eq!(fm.get("confidence").and_then(|v| v.as_str()), Some("confirmed"));
+            let expected_ev = sanitize_evidence(Some(raw_ev)).unwrap();
+            assert_eq!(
+                fm.get("evidence").and_then(|v| v.as_str()),
+                Some(expected_ev.as_str())
+            );
+            assert!(expected_ev.chars().count() <= 280);
+            assert!(!expected_ev.contains('\n') && !expected_ev.contains('\r'));
+        }
+
+        // Legacy/unspecified notes must omit confidence & evidence lines completely
+        let plain_rel = write_structured_memory_note_with_meta(
+            &vault,
+            "fact",
+            "plain-note",
+            "Plain Fact",
+            "Simple body.",
+            "tester",
+            &[],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let plain_raw = fs::read_to_string(vault.join(&plain_rel)).unwrap();
+        assert!(!plain_raw.contains("confidence:"));
+        assert!(!plain_raw.contains("evidence:"));
+    }
+
+    #[test]
+    fn prop_note_edit_preserves_access_stats() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let index = dir.path().join("index");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+
+        let rel = write_structured_memory_note_with_meta(
+            &vault,
+            "fact",
+            "durable-counter",
+            "Durable Counter Fact",
+            "Initial content.",
+            "tester",
+            &["telemetry".into()],
+            None,
+            Some("hypothesis"),
+            None,
+        )
+        .unwrap();
+
+        index_vault_hybrid(&vault, &index, None, None).unwrap();
+        for _ in 0..4 {
+            record_mcp_event_with_paths(
+                &index,
+                "memorydeck_read",
+                "read",
+                &rel,
+                0,
+                1,
+                120,
+                Some(&rel),
+                &[],
+            );
+        }
+        for _ in 0..3 {
+            record_mcp_event_with_paths(
+                &index,
+                "memorydeck_find",
+                "fts5",
+                "durable",
+                1,
+                1,
+                90,
+                None,
+                &[rel.clone()],
+            );
+        }
+
+        // Edit the note and force BOTH incremental AND full rebuilds
+        append_to_vault_note_with_meta(
+            &vault,
+            &rel,
+            "Verified with unit test.",
+            Some("confirmed"),
+            Some("cargo test prop_note_edit_preserves_access_stats"),
+        )
+        .unwrap();
+        index_vault_hybrid(&vault, &index, None, None).unwrap();
+
+        // Simulate forced full FTS rebuild by clearing schema_v
+        let conn = open_sqlite_conn(&index.join("memorydeck_fts5.db")).unwrap();
+        conn.execute("DELETE FROM index_state WHERE key = 'schema_v'", [])
+            .unwrap();
+        drop(conn);
+        index_vault_hybrid(&vault, &index, None, None).unwrap();
+
+        let (stats, total_reads, _) = get_note_access_stats(&index);
+        let st = stats.get(&rel).expect("access stats must survive reindex");
+        assert_eq!(st.read_count, 4);
+        assert_eq!(st.find_hit_count, 3);
+        assert_eq!(total_reads, 4);
+    }
+
+    #[test]
+    fn test_section_read_never_hides_superseded_or_hypothesis() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+
+        let hyp_rel = write_structured_memory_note_with_meta(
+            &vault,
+            "lesson",
+            "untested-rule",
+            "Untested Rule",
+            "## Rule\nRetry with jitter.",
+            "tester",
+            &["retry".into()],
+            None,
+            Some("hypothesis"),
+            None,
+        )
+        .unwrap();
+        let sliced_hyp = crate::vault::read_vault_section_or_lines(
+            &vault,
+            &hyp_rel,
+            Some("Rule"),
+            None,
+            2400,
+        )
+        .unwrap();
+        assert!(
+            sliced_hyp.starts_with("[meta: confidence=hypothesis]\n"),
+            "Expected hypothesis banner, got: {sliced_hyp}"
+        );
+        assert!(sliced_hyp.contains("Retry with jitter."));
+
+        // Supersede ADR-001 and verify sliced read exposes status=superseded + superseded_by
+        let _new_rel = write_structured_memory_note_with_meta(
+            &vault,
+            "decision",
+            "adr-002-new",
+            "New ADR",
+            "## Decision\nUse v2.",
+            "tester",
+            &[],
+            Some("ADR-001"),
+            Some("confirmed"),
+            Some("benchmarked"),
+        )
+        .unwrap();
+        let sliced_sup = crate::vault::read_vault_section_or_lines(
+            &vault,
+            "02_memory/decisions/ADR-001-unified-memory-vault.md",
+            Some("ADR-001"),
+            None,
+            2400,
+        )
+        .unwrap();
+        assert!(
+            sliced_sup.contains("status=superseded") && sliced_sup.contains("superseded_by=ADR-002-new"),
+            "Superseded banner missing on sliced read: {sliced_sup}"
+        );
+    }
+
+    #[test]
+    fn test_mcp_schema_token_ceiling_invariant() {
+        let tools = mcp_tool_definitions();
+        let arr = tools.as_array().expect("tool definitions must be array");
+        assert_eq!(arr.len(), 4, "Must stay strictly at 4 multiplexed MCP tools");
+        let bytes = builtin_mcp_schema_bytes();
+        let tokens = builtin_mcp_schema_tokens_est();
+        assert!(
+            bytes <= 2480,
+            "MCP schema + instructions grew beyond ceiling: {bytes} bytes ({tokens} tok)"
+        );
+        assert!(
+            tokens <= 480,
+            "MCP schema token overhead exceeded 480 tok/turn: {tokens}"
+        );
+    }
+
+    #[test]
+    fn test_companion_mac_warmup_and_borges_bloat_invariants() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let index = dir.path().join("index");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+
+        // Write a >6,000 char note (Borges/Ollama truncation cliff) and a hot hypothesis
+        let huge_rel = write_structured_memory_note_with_meta(
+            &vault,
+            "fact",
+            "huge-note",
+            "Huge Note",
+            &"word ".repeat(1400),
+            "tester",
+            &[],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let hot_hyp = write_structured_memory_note_with_meta(
+            &vault,
+            "lesson",
+            "hot-hyp",
+            "Hot Hypothesis",
+            "Needs verification.",
+            "tester",
+            &[],
+            None,
+            Some("hypothesis"),
+            None,
+        )
+        .unwrap();
+
+        // Push MEMORY.md above 1,760 chars while referencing an unread note
+        let padded_mem = format!(
+            "# Shared Agent Memory\n\n## Hermes Compact Summary\n\n{}\n\n- [[01_context/system_patterns]]\n",
+            "a ".repeat(950)
+        );
+        fs::write(vault.join("MEMORY.md"), padded_mem).unwrap();
+
+        // Only 2 reads total (below Companion Mac 25-read warmup threshold)
+        for _ in 0..2 {
+            record_mcp_event_with_paths(
+                &index,
+                "memorydeck_read",
+                "read",
+                &hot_hyp,
+                0,
+                1,
+                80,
+                Some(&hot_hyp),
+                &[],
+            );
+        }
+
+        let manifest = crate::manifest::load_manifest(&vault).unwrap();
+        let budgets = crate::vault::compute_budget_metrics(&vault, &manifest);
+        let (graph, _, _) = build_knowledge_graph_with_health(&vault);
+        let mem_notes = crate::vault::scan_memory_notes(&vault).unwrap();
+        let sources = crate::vault::scan_sources(&vault).unwrap();
+
+        let (bloated, high_drift, cold_fresh, _, _) =
+            evaluate_extended_health(&vault, &index, &graph, &mem_notes, &sources, &budgets);
+        assert!(bloated
+            .iter()
+            .any(|b| b.rel_path == huge_rel && b.reason == "exceeds_6k_embed_window"));
+        assert!(high_drift
+            .iter()
+            .any(|h| h.rel_path == hot_hyp && h.reason == "frequently_read_hypothesis"));
+        assert!(
+            cold_fresh.is_empty(),
+            "Companion Mac cold start must NOT flag cold MEMORY.md pointers before warmup"
+        );
+
+        // Now warm up telemetry (>= 25 reads AND >= 14 days old)
+        let old_ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            - 20 * 86_400;
+        let conn = open_sqlite_conn(&index.join("memorydeck_fts5.db")).unwrap();
+        conn.execute(
+            "UPDATE note_access_stats SET read_count = 30, first_seen_at = ?1 WHERE rel_path = ?2",
+            params![old_ts, &hot_hyp],
+        )
+        .unwrap();
+        drop(conn);
+
+        let (_, _, cold_warm, _, _) =
+            evaluate_extended_health(&vault, &index, &graph, &mem_notes, &sources, &budgets);
+        assert!(
+            cold_warm.iter().any(|p| p == "01_context/system_patterns.md"),
+            "Warm telemetry should surface unvisited MEMORY.md pointers: {cold_warm:?}"
+        );
+    }
+
+    #[test]
+    fn test_bootstrapped_agents_md_under_300_tokens() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+        let agents_md = fs::read_to_string(vault.join("AGENTS.md")).unwrap();
+        let toks = crate::vault::estimate_tokens(&agents_md);
+        assert!(toks <= 300, "Bootstrapped AGENTS.md exceeded 300 tokens: {toks}");
     }
 }

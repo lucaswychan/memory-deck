@@ -12,6 +12,7 @@ export interface AppConfig {
   hostname: string;
   auto_snapshot_enabled: boolean;
   auto_snapshot_interval_minutes: number;
+  auto_dream_enabled?: boolean;
   syncthing_url: string;
   pinned_paths?: string[];
   keybindings?: Record<string, string>;
@@ -203,6 +204,11 @@ export interface MemoryNote {
   tags: string[];
   rel_path: string;
   snippet: string;
+  confidence?: "confirmed" | "hypothesis" | "" | string;
+  evidence?: string;
+  char_count?: number;
+  read_count?: number;
+  last_read_at?: number;
 }
 
 export interface TaskClaim {
@@ -259,12 +265,78 @@ export interface BrokenLink {
   target_raw: string;
 }
 
+export interface BloatedNote {
+  rel_path: string;
+  char_count: number;
+  reason: string;
+}
+
+export interface HighDriftNote {
+  rel_path: string;
+  title: string;
+  read_count: number;
+  age_days: number;
+  confidence: string;
+  reason: string;
+}
+
 export interface VaultHealthReport {
   broken_links: BrokenLink[];
   orphan_notes: string[];
   invalid_skills: string[];
   stale_claims: string[];
+  bloated_notes?: BloatedNote[];
+  high_drift_notes?: HighDriftNote[];
+  cold_memory_pointers?: string[];
+  creation_spike_warning?: string | null;
   total_issues: number;
+}
+
+export interface DuplicatePair {
+  path_a: string;
+  path_b: string;
+  similarity: number;
+}
+
+export interface DreamHunk {
+  id: string;
+  action: string;
+  rel_path: string;
+  expected_sha256?: string | null;
+  proposed_content: string;
+  rationale: string;
+}
+
+export interface DreamProposal {
+  id: string;
+  created_at_hkt: string;
+  generator: string;
+  summary: string;
+  hunks: DreamHunk[];
+}
+
+export interface DreamBrief {
+  generated_at_hkt: string;
+  last_run_at?: string | null;
+  auto_link_fixes: DreamHunk[];
+  duplicate_pairs: DuplicatePair[];
+  unconsolidated_journals: string[];
+  high_drift_notes: HighDriftNote[];
+  cold_memory_pointers: string[];
+  bloated_notes: BloatedNote[];
+  dream_prompt: string;
+  pending_proposals: DreamProposal[];
+  ollama_available: boolean;
+  ollama_chat_models: string[];
+  auto_dream_enabled: boolean;
+  is_primary_mac: boolean;
+}
+
+export interface DreamApplyResult {
+  applied: number;
+  skipped: string[];
+  backup_id?: string | null;
+  applied_paths: string[];
 }
 
 export interface McpEventRecord {
@@ -356,6 +428,7 @@ export interface DashboardSnapshot {
   vault_health: VaultHealthReport;
   mcp_telemetry: McpTelemetrySummary;
   chat_apps: ChatAppCard[];
+  pending_dream_count?: number;
 }
 
 export interface SyncActionLog {
@@ -395,6 +468,7 @@ export interface VaultSearchHit {
   score: number;
   match_mode: "hybrid" | "fts5" | "semantic" | string;
   semantic_sim?: number | null;
+  confidence?: string;
 }
 
 export interface McpSearchResponse {

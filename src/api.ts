@@ -7,6 +7,10 @@ import type {
   BudgetMetrics,
   DashboardSnapshot,
   DevicesOverview,
+  DreamApplyResult,
+  DreamBrief,
+  DreamHunk,
+  DreamProposal,
   GitHistorianStatus,
   HybridIndexStats,
   ImportChatMemoriesReport,
@@ -65,6 +69,8 @@ export const api = {
     agentId: string;
     tags: string[];
     supersedesId?: string | null;
+    confidence?: string | null;
+    evidence?: string | null;
   }) =>
     invoke<string>("write_memory_note_cmd", {
       noteType: params.noteType,
@@ -74,6 +80,8 @@ export const api = {
       agentId: params.agentId,
       tags: params.tags,
       supersedesId: params.supersedesId ?? null,
+      confidence: params.confidence ?? null,
+      evidence: params.evidence ?? null,
     }),
   createClaim: (taskId: string, agentId: string, branch: string, notes: string) =>
     invoke<TaskClaim>("create_claim_cmd", { taskId, agentId, branch, notes }),
@@ -111,6 +119,20 @@ export const api = {
     invoke<string>("git_snapshot_cmd", { agentTag, summary: summary ?? null }),
   toggleAutoSnapshot: (enabled: boolean, intervalMinutes: number) =>
     invoke<GitHistorianStatus>("toggle_auto_snapshot_cmd", { enabled, intervalMinutes }),
+  getDreamBrief: () => invoke<DreamBrief>("get_dream_brief_cmd"),
+  applyDreamHunks: (hunks: DreamHunk[]) =>
+    invoke<DreamApplyResult>("apply_dream_hunks_cmd", { hunks }),
+  applyStagedProposal: (proposalId: string, hunkIds?: string[] | null) =>
+    invoke<DreamApplyResult>("apply_staged_proposal_cmd", {
+      proposalId,
+      hunkIds: hunkIds ?? null,
+    }),
+  dismissStagedProposal: (proposalId: string) =>
+    invoke<void>("dismiss_staged_proposal_cmd", { proposalId }),
+  draftDreamOllama: (model?: string | null) =>
+    invoke<DreamProposal>("draft_dream_ollama_cmd", { model: model ?? null }),
+  toggleAutoDream: (enabled: boolean) =>
+    invoke<boolean>("toggle_auto_dream_cmd", { enabled }),
   getBootstrapScript: () => invoke<string>("get_bootstrap_script_cmd"),
   exportBootstrapScript: () => invoke<string>("export_bootstrap_script_cmd"),
   updateAppConfig: (config: AppConfig) => invoke<AppConfig>("update_app_config_cmd", { config }),

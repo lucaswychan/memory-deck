@@ -77,6 +77,16 @@ pub struct MemoryNote {
     pub tags: Vec<String>,
     pub rel_path: String,
     pub snippet: String,
+    #[serde(default)]
+    pub confidence: String, // "" | "confirmed" | "hypothesis"
+    #[serde(default)]
+    pub evidence: String,
+    #[serde(default)]
+    pub char_count: usize,
+    #[serde(default)]
+    pub read_count: usize,
+    #[serde(default)]
+    pub last_read_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,12 +149,12 @@ pub fn compute_budget_metrics(vault_path: &Path, manifest: &AgentsManifest) -> B
     let hermes_usr_chars = hermes_usr.chars().count();
 
     let agents_md_tokens_est = estimate_tokens(&agents_md);
-    // Measured MCP schema + init instructions overhead per turn:
-    // memorydeck-mcp v0.3 (4 multiplexed tools) = 476 tok/turn vs basic-memory (16 tools) ≈ 2,150 tok/turn
+    // Live measured MCP schema + init instructions overhead per turn:
+    // memorydeck-mcp (4 multiplexed tools) vs basic-memory (16 tools ≈ 2,150 tok/turn)
     let mcp_schema_tokens_est = if manifest.mcp_server.engine == "basic-memory" {
         2150
     } else {
-        476
+        crate::mcp::builtin_mcp_schema_tokens_est()
     };
     let total_per_turn_tokens_est = agents_md_tokens_est + mcp_schema_tokens_est;
     // Reference unoptimized multi-agent setup (verbose AGENTS.md 610t + 16-tool MCP 2150t = 2,760t/turn)
@@ -496,6 +506,13 @@ fn parse_memory_note_file(
         .to_string_lossy()
         .to_string();
 
+    let raw_conf = str_field("confidence", "").trim().to_lowercase();
+    let confidence = match raw_conf.as_str() {
+        "confirmed" | "hypothesis" => raw_conf,
+        _ => String::new(),
+    };
+    let evidence = str_field("evidence", "").trim().to_string();
+
     MemoryNote {
         id: str_field("id", &stem),
         title: str_field("title", &first_heading_or_fallback(&body, &stem)),
@@ -508,6 +525,11 @@ fn parse_memory_note_file(
         tags,
         rel_path,
         snippet: make_snippet(&body, 220),
+        confidence,
+        evidence,
+        char_count: raw.chars().count(),
+        read_count: 0,
+        last_read_at: 0,
     }
 }
 
@@ -704,6 +726,8 @@ pub fn read_vault_file(vault_path: &Path, rel_path: &str) -> Result<String> {
 }
 
 /// Token-bounded reader supporting Markdown heading extraction (`section`) or line ranges (`"1-45"`).
+/// Preserves non-default lifecycle/epistemic metadata (`superseded`, `hypothesis`, `confirmed` + `evidence`)
+/// as a compact banner on sliced reads so agents never blindly trust a superseded or unverified excerpt.
 pub fn read_vault_section_or_lines(
     vault_path: &Path,
     rel_path: &str,
@@ -712,6 +736,64 @@ pub fn read_vault_section_or_lines(
     max_chars: usize,
 ) -> Result<String> {
     let raw = read_vault_file(vault_path, rel_path)?;
+    let is_sliced = section.map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || lines_range.map(|s| !s.trim().is_empty()).unwrap_or(false);
+
+    let meta_banner = if is_sliced {
+        let (fm_opt, _) = parse_frontmatter(&raw);
+        if let Some(fm) = fm_opt {
+            let status = fm
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("active")
+                .trim();
+            let superseded_by = fm
+                .get("superseded_by")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let confidence = fm
+                .get("confidence")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let evidence = fm
+                .get("evidence")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+
+            let mut parts: Vec<String> = Vec::new();
+            if status == "superseded" {
+                parts.push("status=superseded".to_string());
+                if !superseded_by.is_empty() {
+                    parts.push(format!("superseded_by={superseded_by}"));
+                }
+            }
+            if confidence == "hypothesis" || confidence == "confirmed" {
+                parts.push(format!("confidence={confidence}"));
+                if !evidence.is_empty() {
+                    let clean_ev: String = evidence
+                        .replace(['\r', '\n'], " ")
+                        .chars()
+                        .take(160)
+                        .collect();
+                    parts.push(format!("evidence={:?}", clean_ev));
+                }
+            }
+            if parts.is_empty() {
+                None
+            } else {
+                Some(format!("[meta: {}]\n", parts.join(" ")))
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let mut slice = if let Some(sec) = section.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let sec_lower = sec.to_lowercase();
         let all_lines: Vec<&str> = raw.lines().collect();
@@ -768,6 +850,12 @@ pub fn read_vault_section_or_lines(
     } else {
         raw
     };
+
+    if let Some(banner) = meta_banner {
+        if !slice.starts_with("---") {
+            slice = format!("{banner}{slice}");
+        }
+    }
 
     if max_chars > 0 && slice.chars().count() > max_chars {
         let total = slice.chars().count();
@@ -901,17 +989,15 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
     write_if_missing(
         "AGENTS.md",
         "# Global Agent Operating Contract\n\n\
-         Canonical rules synced across all AI coding agents via **MemoryDeck** (`~/agent_vault`).\n\n\
+         Shared rules and memory synced across all AI agents via **MemoryDeck** (`~/agent_vault`).\n\n\
          ## 1. Shared Memory Protocol\n\
-         - **Search first:** Query `memorydeck-memory` MCP (`memorydeck_find`) before scanning raw files; read excerpts via `memorydeck_read(path, section|lines)`.\n\
-         - **Read root context:** `MEMORY.md`, `USER.md`, `04_progress/active_context.md`.\n\
-         - **Atomic task claims:** Claim parallel tasks via `memorydeck_claim(op=\"lock\")` (`04_progress/claims/<task_id>.md`) and release when finished.\n\
-         - **Scoped journals:** Log work via `memorydeck_write(kind=\"journal\")` (`05_journals/<hostname>/<agent_id>/YYYY_MM_DD_<topic>.md`).\n\
-         - **Promote knowledge:** Save durable decisions, facts, and lessons via `memorydeck_write` (`02_memory/`, `supersedes` replaces old ADRs) and reference sources via `memorydeck_write(kind=\"source\")` (`06_sources/`).\n\
-         - **Respect compact budgets:** Keep `## Hermes Compact Summary` within `MEMORY.md <= 2,200` chars and `USER.md <= 1,375` chars. See `memorydeck-vault-hygiene` skill.\n\n\
+         - **Search first:** Call `memorydeck_find` before scanning raw files; fetch excerpts via `memorydeck_read(path, section|lines)`.\n\
+         - **Store salience:** Save non-obvious decisions, tested rules, and subtle traps not readable from code or git; never hoard ephemeral state.\n\
+         - **Close the loop:** Tag untested ideas `confidence=\"hypothesis\"`; once verified, update with `confidence=\"confirmed\"` and `evidence`.\n\
+         - **Keep folders clean:** `memorydeck_write` for `02_memory/` (`supersedes` replaces ADRs), `kind=\"source\"` for `06_sources/`, `kind=\"journal\"` for logs, `memorydeck_claim` for parallel locks.\n\
+         - **Tiny root context:** Keep `MEMORY.md` a lean pointer map (`## Hermes Compact Summary <= 2,200` chars; `USER.md <= 1,375`). See `memorydeck-vault-hygiene`.\n\n\
          ## 2. Engineering Discipline\n\
-         - State assumptions explicitly and prefer the simplest surgical change that solves the problem.\n\
-         - Define verifiable checks and test outputs before reporting success.\n",
+         - State assumptions upfront; write minimal surgical code; verify checks before reporting success.\n",
     )?;
 
     write_if_missing(

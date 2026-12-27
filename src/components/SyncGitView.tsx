@@ -193,6 +193,20 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
     }
   };
 
+  const handleToggleAutoDream = async (enabled: boolean) => {
+    try {
+      await api.toggleAutoDream(enabled);
+      await onRefresh();
+      onNotify(
+        enabled
+          ? "Enabled nightly consolidation check (03:30 HKT; stages review proposals)"
+          : "Disabled nightly consolidation check"
+      );
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
   const copyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -427,6 +441,25 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
                     <span className="switch-thumb" />
                   </button>
                 </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs pt-1">
+                <div>
+                  <div style={{ color: "var(--ink-2)" }}>Nightly consolidation check (03:30 HKT)</div>
+                  <div className="text-[11px]" style={{ color: "var(--ink-3)" }}>
+                    Stages link &amp; drift proposals locally without modifying notes
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(snapshot.config.auto_dream_enabled)}
+                  data-checked={Boolean(snapshot.config.auto_dream_enabled)}
+                  onClick={() => handleToggleAutoDream(!snapshot.config.auto_dream_enabled)}
+                  className="switch-track shrink-0"
+                >
+                  <span className="switch-thumb" />
+                </button>
               </div>
             </div>
           ) : (

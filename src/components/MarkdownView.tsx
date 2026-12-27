@@ -66,7 +66,11 @@ export function splitFrontmatter(raw: string): ParsedFrontmatter {
           tags.push(rawVal.replace(/^["']|["']$/g, ""));
         }
       } else {
-        const cleaned = rawVal.replace(/^["']|["']$/g, "").trim();
+        const cleaned = rawVal
+          .replace(/^["']|["']$/g, "")
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, "\\")
+          .trim();
         if (cleaned) meta[k] = cleaned;
       }
     }

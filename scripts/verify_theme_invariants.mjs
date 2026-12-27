@@ -167,6 +167,17 @@ for (const file of walk(path.join(ROOT, "src"))) {
   }
 }
 
+// 5: Banished UI copy check — ensure new Dream/Consolidation UI contains zero user-facing "vault" copy
+const dreamUi = fs.readFileSync(path.join(ROOT, "src/components/ConsolidateDrawer.tsx"), "utf8");
+for (const [idx, line] of dreamUi.split("\n").entries()) {
+  if (/^\s*(import|export|interface|type|const|onOpenVaultPath)/.test(line)) continue;
+  const textMatches = line.match(/>([^<>{]*\bvault\b[^<>{]*)</i);
+  assertCheck(
+    !textMatches,
+    `src/components/ConsolidateDrawer.tsx:${idx + 1} contains banished user-facing 'vault' wording: ${line.trim()}`
+  );
+}
+
 if (failures.length > 0) {
   console.error(`Theme invariant check FAILED (${failures.length} violation(s) out of ${checks} checks):`);
   for (const f of failures) console.error(`  - ${f}`);

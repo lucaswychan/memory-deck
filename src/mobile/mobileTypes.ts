@@ -5,6 +5,8 @@ export interface MobileNoteSummary {
   note_type: string;
   status: string;
   superseded_by: string;
+  confidence?: string;
+  evidence?: string;
   tags: string[];
   updated_at: string;
   mtime_unix: number;
@@ -108,6 +110,8 @@ export interface MobileSaveRequest {
   content?: string;
   expected_hash?: string | null;
   on_conflict?: "reject" | "preserve_both";
+  confidence?: "confirmed" | "hypothesis" | null;
+  evidence?: string | null;
 }
 
 export interface MobileSaveOutcome {

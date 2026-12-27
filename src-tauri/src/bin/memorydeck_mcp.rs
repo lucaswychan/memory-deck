@@ -9,9 +9,10 @@ use memorydeck_lib::{
     config::{default_index_dir, detect_hostname, home_dir},
     manifest::load_manifest,
     mcp::{
-        append_to_vault_note, build_knowledge_graph_with_health, detect_ollama_status,
-        find_backlinks, index_vault_hybrid_if_changed, record_mcp_event, search_vault_hybrid,
-        write_structured_memory_note,
+        append_to_vault_note_with_meta, build_knowledge_graph_with_health, detect_ollama_status,
+        find_backlinks, index_vault_hybrid_if_changed, mcp_tool_definitions,
+        record_mcp_event_with_paths, search_vault_hybrid, write_structured_memory_note_with_meta,
+        MCP_INSTRUCTIONS,
     },
     mobile_vault::{
         build_mobile_bundle, build_mobile_snapshot, delete_mobile_note, read_mobile_note,
@@ -308,94 +309,7 @@ fn parse_args() -> CliOpts {
 }
 
 fn tool_definitions() -> Value {
-    json!([
-        {
-            "name": "memorydeck_find",
-            "description": "Search or inspect MemoryDeck shared memory and notes. mode: search(default)|list|backlinks|status.",
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "q": { "type": "string", "description": "Query or note path (for backlinks)" },
-                    "mode": { "type": "string", "enum": ["search", "list", "backlinks", "status"] },
-                    "k": { "type": "integer", "description": "Max hits (default 5)" },
-                    "folder": { "type": "string" },
-                    "status": { "type": "string", "enum": ["active", "superseded"] }
-                }
-            }
-        },
-        {
-            "name": "memorydeck_read",
-            "description": "Read a MemoryDeck note cleanly by path with optional heading section or line range (default cap 2400 chars).",
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "section": { "type": "string", "description": "Heading substring to extract" },
-                    "lines": { "type": "string", "description": "Line range e.g. 1-45" },
-                    "max_chars": { "type": "integer" }
-                },
-                "required": ["path"]
-            }
-        },
-        {
-            "name": "memorydeck_write",
-            "description": "Save a MemoryDeck note (decision|fact|lesson -> 02_memory/, source -> 06_sources/, journal) or append to an existing note (mode=\"append\", path).",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "kind": { "type": "string", "enum": ["decision", "fact", "lesson", "source", "journal"] },
-                    "mode": { "type": "string", "enum": ["create", "append"] },
-                    "path": { "type": "string", "description": "Existing note path when mode=append" },
-                    "slug": { "type": "string" },
-                    "title": { "type": "string" },
-                    "body": { "type": "string" },
-                    "agent": { "type": "string" },
-                    "tags": { "type": "array", "items": { "type": "string" } },
-                    "supersedes": { "type": "string" }
-                },
-                "required": ["body"]
-            }
-        },
-        {
-            "name": "memorydeck_claim",
-            "description": "Manage atomic MemoryDeck task locks in 04_progress/claims/. op: list|lock|release|rm.",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "op": { "type": "string", "enum": ["list", "lock", "release", "rm"] },
-                    "id": { "type": "string" },
-                    "agent": { "type": "string" },
-                    "branch": { "type": "string" },
-                    "note": { "type": "string" }
-                },
-                "required": ["op"]
-            }
-        }
-    ])
+    mcp_tool_definitions()
 }
 
 fn format_compact_hits(mode: &str, hits: &[memorydeck_lib::mcp::VaultSearchHit]) -> String {
@@ -404,10 +318,15 @@ fn format_compact_hits(mode: &str, hits: &[memorydeck_lib::mcp::VaultSearchHit])
     }
     let mut out = format!("{mode} | {} hits\n", hits.len());
     for (idx, h) in hits.iter().enumerate() {
-        let tag = match (h.match_mode.as_str(), h.semantic_sim) {
+        let base_tag = match (h.match_mode.as_str(), h.semantic_sim) {
             ("hybrid", Some(s)) => format!("h:{:.2}", s),
             ("semantic", Some(s)) => format!("s:{:.2}", s),
             _ => "k".to_string(),
+        };
+        let tag = match h.confidence.as_str() {
+            "confirmed" => format!("{base_tag}|✓"),
+            "hypothesis" => format!("{base_tag}|?"),
+            _ => base_tag,
         };
         let snip: String = h
             .snippet
@@ -457,7 +376,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                     "protocolVersion": negotiated,
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "memorydeck-mcp", "version": "1.0.0" },
-                    "instructions": "MemoryDeck shared memory: call memorydeck_find before raw file reads; memorydeck_read(section|lines) for excerpts; memorydeck_write/memorydeck_claim to persist notes and locks."
+                    "instructions": MCP_INSTRUCTIONS
                 }
             })
         }
@@ -475,6 +394,8 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
             let mut tel_mode = String::new();
             let mut tel_target = String::new();
             let mut tel_hits = 0usize;
+            let mut tel_read_path: Option<String> = None;
+            let mut tel_hit_paths: Vec<String> = Vec::new();
 
             let text_result: Result<String, String> = match name {
                 "memorydeck_find"
@@ -515,9 +436,14 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                                     } else {
                                         format!(" -> {}", n.superseded_by)
                                     };
+                                    let conf_tag = match n.confidence.as_str() {
+                                        "confirmed" => "|✓",
+                                        "hypothesis" => "|?",
+                                        _ => "",
+                                    };
                                     format!(
-                                        "{} [{}|{}] {}{}",
-                                        n.rel_path, n.note_type, n.status, n.title, sup
+                                        "{} [{}|{}{}] {}{}",
+                                        n.rel_path, n.note_type, n.status, conf_tag, n.title, sup
                                     )
                                 })
                                 .collect();
@@ -627,6 +553,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                                     "fts5".to_string()
                                 };
                                 tel_hits = hits.len();
+                                tel_hit_paths = hits.iter().map(|h| h.rel_path.clone()).collect();
                                 format_compact_hits(&m, &hits)
                             })
                             .map_err(|e| e.to_string())
@@ -647,8 +574,12 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         .get("max_chars")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(2400) as usize;
-                    read_vault_section_or_lines(vault_path, rel, section, lines, max_chars)
-                        .map_err(|e| e.to_string())
+                    let res = read_vault_section_or_lines(vault_path, rel, section, lines, max_chars)
+                        .map_err(|e| e.to_string());
+                    if res.is_ok() && !rel.trim().is_empty() {
+                        tel_read_path = Some(rel.to_string());
+                    }
+                    res
                 }
                 "memorydeck_write" | "vault_write" | "vault_write_memory" | "vault_write_journal" => {
                     let write_mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("create");
@@ -657,6 +588,8 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         .or_else(|| args.get("content"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
+                    let confidence = args.get("confidence").and_then(|v| v.as_str());
+                    let evidence = args.get("evidence").and_then(|v| v.as_str());
                     if write_mode == "append" {
                         let rel_target = args
                             .get("path")
@@ -665,7 +598,13 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                             .unwrap_or("");
                         tel_mode = "append".to_string();
                         tel_target = rel_target.to_string();
-                        append_to_vault_note(vault_path, rel_target, body)
+                        append_to_vault_note_with_meta(
+                            vault_path,
+                            rel_target,
+                            body,
+                            confidence,
+                            evidence,
+                        )
                             .map(|rel| {
                                 let _ = index_vault_hybrid_if_changed(
                                     vault_path,
@@ -732,8 +671,9 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                                 })
                                 .unwrap_or_default();
                             let supersedes = args.get("supersedes").and_then(|v| v.as_str());
-                            write_structured_memory_note(
+                            write_structured_memory_note_with_meta(
                                 vault_path, kind, slug, title, body, agent, &tags, supersedes,
+                                confidence, evidence,
                             )
                             .map(|rel| {
                                 let _ = index_vault_hybrid_if_changed(
@@ -842,7 +782,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                 Ok(t) => t.chars().count(),
                 Err(e) => e.chars().count(),
             };
-            record_mcp_event(
+            record_mcp_event_with_paths(
                 index_dir,
                 name,
                 if tel_mode.is_empty() { "call" } else { &tel_mode },
@@ -850,6 +790,8 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                 tel_hits,
                 elapsed_ms,
                 chars_ret,
+                tel_read_path.as_deref(),
+                &tel_hit_paths,
             );
 
             match text_result {

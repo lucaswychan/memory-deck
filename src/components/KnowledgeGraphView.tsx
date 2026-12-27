@@ -86,7 +86,7 @@ export function KnowledgeGraphView({
 }: KnowledgeGraphViewProps) {
   const kb = useKeybindings();
   const [viewMode, setViewMode] = useState<"notes" | "graph">("notes");
-  const [filterType, setFilterType] = useState<"all" | "decision" | "fact" | "lesson">("all");
+  const [filterType, setFilterType] = useState<"all" | "decision" | "fact" | "lesson" | "hypothesis">("all");
   const [filterQuery, setFilterQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState<string>(
     requestedPath ?? snapshot.memory_notes[0]?.rel_path ?? snapshot.knowledge_graph.nodes[0]?.rel_path ?? ""
@@ -122,6 +122,8 @@ export function KnowledgeGraphView({
   const [tags, setTags] = useState("decision");
   const [tagsTouched, setTagsTouched] = useState(false);
   const [supersedesId, setSupersedesId] = useState("");
+  const [confidence, setConfidence] = useState<"" | "confirmed" | "hypothesis">("");
+  const [evidence, setEvidence] = useState("");
   const [creating, setCreating] = useState(false);
 
   const isEditing = studioMode !== "read";
@@ -247,10 +249,24 @@ export function KnowledgeGraphView({
       .map(([tag]) => tag);
   }, [snapshot.memory_notes]);
 
+  const hasHypotheses = useMemo(
+    () => snapshot.memory_notes.some((n) => n.confidence === "hypothesis"),
+    [snapshot.memory_notes]
+  );
+
+  const selectedMemoryNote = useMemo(
+    () => snapshot.memory_notes.find((n) => n.rel_path === selectedPath) ?? null,
+    [snapshot.memory_notes, selectedPath]
+  );
+
   const filteredNotes = useMemo(() => {
     const q = filterQuery.trim().toLowerCase().replace(/^#+/, "");
     const list = snapshot.memory_notes.filter((n) => {
-      if (filterType !== "all" && n.note_type !== filterType) return false;
+      if (filterType === "hypothesis") {
+        if (n.confidence !== "hypothesis") return false;
+      } else if (filterType !== "all" && n.note_type !== filterType) {
+        return false;
+      }
       if (!q) return true;
       return (
         n.title.toLowerCase().includes(q) ||
@@ -698,12 +714,16 @@ export function KnowledgeGraphView({
           .map((t) => t.trim().replace(/^#+/, ""))
           .filter(Boolean),
         supersedesId: supersedesId.trim() || null,
+        confidence: confidence || null,
+        evidence: evidence.trim() || null,
       });
       setSlug("");
       setSlugTouched(false);
       setTitle("");
       setBody("");
       setSupersedesId("");
+      setConfidence("");
+      setEvidence("");
       setTags(noteType);
       setTagsTouched(false);
       setShowCreate(false);
@@ -864,13 +884,29 @@ export function KnowledgeGraphView({
       <div className="space-y-2.5 pb-4 border-b" style={{ borderColor: "var(--hairline)" }}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span
                 className="px-2 py-0.5 rounded-full text-[10.5px] font-medium capitalize"
                 style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
               >
                 {noteTypeBadge}
               </span>
+              {meta.confidence === "confirmed" && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+                  style={{ backgroundColor: "var(--ok-soft)", color: "var(--ok)" }}
+                >
+                  Confirmed
+                </span>
+              )}
+              {meta.confidence === "hypothesis" && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+                  style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
+                >
+                  Hypothesis
+                </span>
+              )}
               {meta.updated_at && (
                 <span className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
                   {meta.updated_at.slice(0, 10)}
@@ -881,6 +917,11 @@ export function KnowledgeGraphView({
                   by {meta.updated_by}
                 </span>
               )}
+              {(selectedMemoryNote?.read_count ?? 0) > 0 && (
+                <span className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
+                  · Read {selectedMemoryNote!.read_count}× by agents
+                </span>
+              )}
             </div>
             <h2 className="text-[20px] font-semibold tracking-tight leading-snug select-text" style={{ color: "var(--ink)" }}>
               {displayTitle}
@@ -888,6 +929,12 @@ export function KnowledgeGraphView({
             <div className="text-[11px] font-mono select-text break-all" style={{ color: "var(--ink-3)" }}>
               {selectedPath}
             </div>
+            {meta.evidence && (
+              <div className="text-[11.5px] select-text pt-0.5" style={{ color: "var(--ink-2)" }}>
+                <span className="font-medium" style={{ color: "var(--ink)" }}>Evidence: </span>
+                {meta.evidence}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1189,18 +1236,31 @@ export function KnowledgeGraphView({
               </div>
 
               <div className="flex flex-wrap gap-0.5 text-[11px]">
-                {(["all", "decision", "fact", "lesson"] as const).map((t) => (
+                {(hasHypotheses
+                  ? (["all", "decision", "fact", "lesson", "hypothesis"] as const)
+                  : (["all", "decision", "fact", "lesson"] as const)
+                ).map((t) => (
                   <button
                     key={t}
                     onClick={() => setFilterType(t)}
                     className="px-2 py-1 rounded-md capitalize cursor-pointer"
                     style={{
-                      backgroundColor: filterType === t ? "var(--accent-soft)" : "transparent",
-                      color: filterType === t ? "var(--accent)" : "var(--ink-3)",
+                      backgroundColor:
+                        filterType === t
+                          ? t === "hypothesis"
+                            ? "var(--warn-soft)"
+                            : "var(--accent-soft)"
+                          : "transparent",
+                      color:
+                        filterType === t
+                          ? t === "hypothesis"
+                            ? "var(--warn)"
+                            : "var(--accent)"
+                          : "var(--ink-3)",
                       fontWeight: filterType === t ? 560 : 450,
                     }}
                   >
-                    {t}
+                    {t === "hypothesis" ? "Hypotheses" : t}
                   </button>
                 ))}
               </div>
@@ -1274,8 +1334,18 @@ export function KnowledgeGraphView({
                           {n.title}
                         </span>
                       </div>
-                      <div className="mt-0.5 text-[11px] flex justify-between" style={{ color: "var(--ink-3)" }}>
-                        <span className="capitalize">{n.note_type}</span>
+                      <div className="mt-0.5 text-[11px] flex items-center justify-between gap-2" style={{ color: "var(--ink-3)" }}>
+                        <span className="inline-flex items-center gap-1.5 capitalize">
+                          <span>{n.note_type}</span>
+                          {n.confidence === "hypothesis" && (
+                            <span
+                              className="px-1.5 py-0 rounded text-[10px] font-medium normal-case"
+                              style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
+                            >
+                              Hypothesis
+                            </span>
+                          )}
+                        </span>
                         <span className="tabular">{n.updated_at ? n.updated_at.slice(0, 10) : ""}</span>
                       </div>
                     </button>
@@ -1645,6 +1715,31 @@ export function KnowledgeGraphView({
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Verification</label>
+                  <select
+                    value={confidence}
+                    onChange={(e) => setConfidence(e.target.value as "" | "confirmed" | "hypothesis")}
+                    className="w-full h-8 px-2 rounded-md border"
+                    style={inputStyle}
+                  >
+                    <option value="">Standard note</option>
+                    <option value="confirmed">Confirmed rule / fact</option>
+                    <option value="hypothesis">Unverified hypothesis</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Evidence (optional)</label>
+                  <input
+                    value={evidence}
+                    onChange={(e) => setEvidence(e.target.value)}
+                    placeholder="Test, commit SHA, or [[source]]"
+                    className="w-full h-8 px-2.5 rounded-md border"
+                    style={inputStyle}
+                  />
                 </div>
               </div>
               <div>
