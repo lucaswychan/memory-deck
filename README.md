@@ -6,7 +6,7 @@
 
 **One local memory bank and knowledge base for all AI agents and chat apps.**
 
-An 11.5 MB native macOS app, iPhone companion, and 2.6 MB Rust search server that keeps your shared memory (`02_memory/`), rules & skills (`03_skills/`), and organized research sources (`06_sources/`) in one plain Markdown folder, synced across **Claude Desktop**, **Gemini App**, **ChatGPT**, **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **Hermes**, **Pi**, and **Zed**.
+An 11.5 MB native macOS app, iPhone companion, and 2.6 MB Rust search server that keeps your shared memory, rules & skills, and organized research sources in one plain Markdown folder, synced across **Claude Desktop**, **Gemini App**, **ChatGPT**, **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **Hermes**, **Pi**, and **Zed**.
 
 [Demo Video (45s)](docs/assets/memorydeck-demo.mp4) · [Illustrated Guide (PDF)](docs/assets/memorydeck-intro.pdf) · [Product Page](https://lucaswychan.github.io/memory-deck/) · [Full Reference](docs/reference.md)
 
@@ -57,7 +57,7 @@ npx github:lucaswychan/memory-deck install
 ## Why MemoryDeck
 
 * **Coding Agents + Daily Chat Apps, Unified:** Automatically wires 12+ coding agents (Claude Code, Codex, Antigravity, Gemini CLI, Cursor, Hermes, Pi, Zed, OpenCode, Windsurf, VS Code Copilot) AND manages **Claude Desktop**, **Gemini App**, and **ChatGPT** personality instructions (with exact character limits and drift tracking), live memory connectors, and inbound memory imports.
-* **Memory & Research, Cleanly Separated:** Distilled decisions, facts, lessons, rules, and journals stay lean in `02_memory/`, while organized papers, PDFs, reports, and docs live in `06_sources/` connected via `[[note-links]]`. Opens in Obsidian anytime with zero lock-in.
+* **Memory & Research, Cleanly Separated:** Distilled decisions, facts, lessons, rules, and journals stay separate from organized papers, PDFs, reports, and docs, all linked via `[[note-links]]`. Opens in Obsidian anytime with zero lock-in.
 * **Sub-45 ms Local Hybrid Search:** Four unified MCP tools (`memorydeck_find`, `memorydeck_read`, `memorydeck_write`, `memorydeck_claim`) fuse local SQLite FTS5 keyword search with optional Ollama semantic vectors, plus built-in **OAuth 2.1 + Streamable HTTP** for Gemini, ChatGPT, and iPhone `/app`.
 * **Backup-First Safety & Multi-Mac Sync:** Every config change and note deletion creates a timestamped backup with 1-click Undo, and Direct Mac Sync keeps your Mac mini and MacBook in lockstep with zero terminal setup.
 
@@ -81,7 +81,7 @@ Benchmarked locally against a standard 16-tool Python Markdown MCP (`basic-memor
 Both `agentskills.io` playbooks install automatically with MemoryDeck (or via `npx skills add lucaswychan/memory-deck`):
 
 * **`memorydeck-vault-hygiene`:** Token-minimal recall, atomic task locks, scoped journals, and compact summary discipline.
-* **`memorydeck-source-ingest`:** Turns raw papers, PDFs, reports, blog posts, or transcripts into cited Markdown in `06_sources/` with zero fabrication.
+* **`memorydeck-source-ingest`:** Turns raw papers, PDFs, reports, blog posts, or transcripts into cited Markdown notes in your Sources library with zero fabrication.
 
 ---
 
