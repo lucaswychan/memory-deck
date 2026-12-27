@@ -361,3 +361,30 @@ html.dark .mobile-frosted-bar {
 .animate-mobile-sheet-up {
   animation: mobile-sheet-up 240ms cubic-bezier(0.32, 0.72, 0, 1);
 }
+
+/* LaTeX math typesetting via KaTeX (desktop + mobile) */
+.md-math-inline {
+  color: var(--ink);
+}
+.md-math-inline .katex {
+  font-size: 1.04em;
+  line-height: 1.2;
+}
+.md-math-block {
+  margin: 0.9rem 0;
+  padding: 0.65rem 0.85rem;
+  border-radius: 0.6rem;
+  background-color: var(--surface-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+  color: var(--ink);
+  -webkit-overflow-scrolling: touch;
+}
+.md-math-block .katex-display {
+  margin: 0;
+  padding: 0.1rem 0;
+}
+.md-math-block .katex {
+  font-size: 1.08em;
+}

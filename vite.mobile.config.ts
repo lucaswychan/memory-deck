@@ -43,8 +43,25 @@ function inlineSingleHtml(): Plugin {
   };
 }
 
+function katexWoff2Only(): Plugin {
+  return {
+    name: "memorydeck-katex-woff2-only",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.includes("katex") || !id.endsWith(".css")) return null;
+      return {
+        code: code.replace(
+          /,?\s*url\([^)]+\.(?:woff|ttf)\)\s*format\(["'](?:woff|truetype)["']\)/g,
+          ""
+        ),
+        map: null,
+      };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), inlineSingleHtml()],
+  plugins: [katexWoff2Only(), react(), tailwindcss(), inlineSingleHtml()],
   clearScreen: false,
   build: {
     outDir: "src-tauri/assets",

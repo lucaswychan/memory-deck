@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { api } from "../api";
+import { hasLatexMath, matchInlineMathAt, renderLatexToHtml } from "../utils/latex";
 
 function isTauriDesktop(): boolean {
   return (
@@ -164,43 +165,159 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
+function MathBlock({ tex }: { tex: string }) {
+  const html = renderLatexToHtml(tex, true);
+  if (!html) return null;
+  return (
+    <div
+      className="md-math-block select-text"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+function MathInline({ tex, displayMode = false }: { tex: string; displayMode?: boolean }) {
+  const html = renderLatexToHtml(tex, displayMode);
+  if (!html) return null;
+  if (displayMode) {
+    return (
+      <span
+        className="md-math-block block select-text"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
+  return (
+    <span
+      className="md-math-inline select-text"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+const PLACEHOLDER_RE = /\uE000(\d+)\uE001/g;
+
 /**
- * Recursive inline Markdown compiler:
- * Handles inline `code`, `[[wikilink|alias]]`, `[label](url)`, `***bold italic***`,
- * `**bold**`, `__bold__`, `*italic*`, `_italic_`, and `~~strikethrough~~` cleanly with zero raw markers.
+ * Stage 1 inline tokenizer: extracts inline code spans, inline LaTeX math (`$...$`, `\(...\)`,
+ * `$$...$$`, `\[...\]`), and escaped `\$` into Private-Use placeholders BEFORE Markdown emphasis
+ * runs. This guarantees `_` and `*` inside equations (like `$\sigma_u$`, `$H_{\text{inv}}$`,
+ * `$a * b$`) never collide with italic/bold markers, and equations inside `**bold**` compile cleanly.
+ */
+function protectCodeAndMath(
+  text: string,
+  keyPrefix: string
+): { masked: string; slots: React.ReactNode[] } {
+  if (!text.includes("`") && !hasLatexMath(text)) {
+    return { masked: text, slots: [] };
+  }
+  const slots: React.ReactNode[] = [];
+  let out = "";
+  let i = 0;
+  const len = text.length;
+
+  while (i < len) {
+    // 1. Inline code span (`...`) takes highest precedence so `$x$` inside backticks stays literal
+    if (text[i] === "`") {
+      const close = text.indexOf("`", i + 1);
+      if (close > i + 1 && !text.slice(i + 1, close).includes("\n")) {
+        const idx = slots.length;
+        slots.push(
+          <code
+            key={`${keyPrefix}-c-${idx}`}
+            className="px-1.5 py-0.5 rounded text-[12px] font-mono"
+            style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink)" }}
+          >
+            {text.slice(i + 1, close)}
+          </code>
+        );
+        out += `\uE000${idx}\uE001`;
+        i = close + 1;
+        continue;
+      }
+    }
+
+    // 2. Escaped currency `\$` -> literal `$`
+    if (text[i] === "\\" && text[i + 1] === "$") {
+      const idx = slots.length;
+      slots.push("$");
+      out += `\uE000${idx}\uE001`;
+      i += 2;
+      continue;
+    }
+
+    // 3. Inline LaTeX (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`)
+    if (text[i] === "$" || text[i] === "\\") {
+      const m = matchInlineMathAt(text, i);
+      if (m) {
+        const idx = slots.length;
+        slots.push(
+          <MathInline
+            key={`${keyPrefix}-m-${idx}`}
+            tex={m.tex}
+            displayMode={m.displayMode}
+          />
+        );
+        out += `\uE000${idx}\uE001`;
+        i = m.end;
+        continue;
+      }
+    }
+
+    out += text[i];
+    i++;
+  }
+
+  return { masked: out, slots };
+}
+
+function restorePlaceholders(text: string, slots: React.ReactNode[], keyPrefix: string): React.ReactNode[] {
+  if (slots.length === 0 || !text.includes("\uE000")) return [text];
+  const out: React.ReactNode[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  PLACEHOLDER_RE.lastIndex = 0;
+  while ((m = PLACEHOLDER_RE.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const slotIdx = Number(m[1]);
+    out.push(<React.Fragment key={`${keyPrefix}-r-${slotIdx}-${m.index}`}>{slots[slotIdx]}</React.Fragment>);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+/**
+ * Recursive inline Markdown + LaTeX compiler:
+ * Handles inline `code`, LaTeX `$...$` / `\(...\)`, `[[wikilink|alias]]`, `[label](url)`,
+ * `***bold italic***`, `**bold**`, `__bold__`, `*italic*`, `_italic_`, and `~~strikethrough~~`.
  */
 function renderInline(
   text: string,
   onOpenWikilink?: (target: string, resolved: string | null) => void,
   knownPaths?: string[],
-  keyPrefix = "in"
+  keyPrefix = "in",
+  inheritedSlots?: React.ReactNode[]
 ): React.ReactNode[] {
+  const { masked, slots } = inheritedSlots
+    ? { masked: text, slots: inheritedSlots }
+    : protectCodeAndMath(text, keyPrefix);
+
   const nodes: React.ReactNode[] = [];
   const pattern =
-    /(`[^`\n]+`|\[\[[^\]]+\]\]|\[[^\]]+\]\((?:https?:\/\/|mailto:|file:\/\/)[^)\s]+\)|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\b_(?!\s)[^_\n]+?(?<!\s)_\b)/g;
+    /(\[\[[^\]]+\]\]|\[[^\]]+\]\((?:https?:\/\/|mailto:|file:\/\/)[^)\s]+\)|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\b_(?!\s)[^_\n]+?(?<!\s)_\b)/g;
 
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
 
-  while ((match = pattern.exec(text)) !== null) {
+  while ((match = pattern.exec(masked)) !== null) {
     if (match.index > lastIdx) {
-      nodes.push(text.slice(lastIdx, match.index));
+      nodes.push(...restorePlaceholders(masked.slice(lastIdx, match.index), slots, `${keyPrefix}-t-${idx}`));
     }
     const token = match[0];
     const key = `${keyPrefix}-${idx++}`;
 
-    if (token.startsWith("`") && token.endsWith("`")) {
-      nodes.push(
-        <code
-          key={key}
-          className="px-1.5 py-0.5 rounded text-[12px] font-mono"
-          style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink)" }}
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
-    } else if (token.startsWith("[[") && token.endsWith("]]")) {
+    if (token.startsWith("[[") && token.endsWith("]]")) {
       const inner = token.slice(2, -2);
       const [rawTarget, alias] = inner.split("|");
       const target = rawTarget.trim();
@@ -258,16 +375,16 @@ function renderInline(
             className="underline decoration-1 underline-offset-2 cursor-pointer"
             style={{ color: "var(--accent)" }}
           >
-            {renderInline(linkMatch[1], onOpenWikilink, knownPaths, key)}
+            {renderInline(linkMatch[1], onOpenWikilink, knownPaths, key, slots)}
           </a>
         );
       } else {
-        nodes.push(token);
+        nodes.push(...restorePlaceholders(token, slots, key));
       }
     } else if (token.startsWith("***") && token.endsWith("***")) {
       nodes.push(
         <strong key={key} className="font-semibold italic" style={{ color: "var(--ink)" }}>
-          {renderInline(token.slice(3, -3), onOpenWikilink, knownPaths, key)}
+          {renderInline(token.slice(3, -3), onOpenWikilink, knownPaths, key, slots)}
         </strong>
       );
     } else if (
@@ -276,13 +393,13 @@ function renderInline(
     ) {
       nodes.push(
         <strong key={key} className="font-semibold" style={{ color: "var(--ink)" }}>
-          {renderInline(token.slice(2, -2), onOpenWikilink, knownPaths, key)}
+          {renderInline(token.slice(2, -2), onOpenWikilink, knownPaths, key, slots)}
         </strong>
       );
     } else if (token.startsWith("~~") && token.endsWith("~~")) {
       nodes.push(
         <del key={key} style={{ color: "var(--ink-3)" }}>
-          {renderInline(token.slice(2, -2), onOpenWikilink, knownPaths, key)}
+          {renderInline(token.slice(2, -2), onOpenWikilink, knownPaths, key, slots)}
         </del>
       );
     } else if (
@@ -291,18 +408,18 @@ function renderInline(
     ) {
       nodes.push(
         <em key={key} className="italic">
-          {renderInline(token.slice(1, -1), onOpenWikilink, knownPaths, key)}
+          {renderInline(token.slice(1, -1), onOpenWikilink, knownPaths, key, slots)}
         </em>
       );
     } else {
-      nodes.push(token);
+      nodes.push(...restorePlaceholders(token, slots, key));
     }
 
     lastIdx = match.index + token.length;
   }
 
-  if (lastIdx < text.length) {
-    nodes.push(text.slice(lastIdx));
+  if (lastIdx < masked.length) {
+    nodes.push(...restorePlaceholders(masked.slice(lastIdx), slots, `${keyPrefix}-end`));
   }
   return nodes;
 }
@@ -359,7 +476,76 @@ export function MarkdownView({
         i++;
       }
       if (i < lines.length) i++; // skip closing fence
-      blocks.push(<CodeBlock key={`code-${i}`} lang={lang} code={codeLines.join("\n")} />);
+      if (lang.toLowerCase() === "math") {
+        blocks.push(<MathBlock key={`math-f-${i}`} tex={codeLines.join("\n")} />);
+      } else {
+        blocks.push(<CodeBlock key={`code-${i}`} lang={lang} code={codeLines.join("\n")} />);
+      }
+      continue;
+    }
+
+    // 1b. Display LaTeX math block (`$$ ... $$` or `\[ ... \]`, single-line or multi-line)
+    if (trimmed.startsWith("$$")) {
+      const rest = trimmed.slice(2);
+      if (rest.endsWith("$$") && rest.length >= 2) {
+        const tex = rest.slice(0, -2).trim();
+        if (tex) blocks.push(<MathBlock key={`math-d-${i}`} tex={tex} />);
+        i++;
+        continue;
+      }
+      const mathLines: string[] = [];
+      if (rest.trim()) mathLines.push(rest);
+      i++;
+      while (i < lines.length) {
+        const cur = lines[i];
+        const curTrim = cur.trim();
+        if (curTrim === "$$") {
+          i++;
+          break;
+        }
+        const closePos = cur.lastIndexOf("$$");
+        if (closePos >= 0 && cur.slice(closePos + 2).trim() === "") {
+          if (cur.slice(0, closePos).trim()) mathLines.push(cur.slice(0, closePos));
+          i++;
+          break;
+        }
+        mathLines.push(cur);
+        i++;
+      }
+      const tex = mathLines.join("\n").trim();
+      if (tex) blocks.push(<MathBlock key={`math-dm-${i}`} tex={tex} />);
+      continue;
+    }
+
+    if (trimmed.startsWith("\\[")) {
+      const rest = trimmed.slice(2);
+      if (rest.endsWith("\\]") && rest.length >= 2) {
+        const tex = rest.slice(0, -2).trim();
+        if (tex) blocks.push(<MathBlock key={`math-b-${i}`} tex={tex} />);
+        i++;
+        continue;
+      }
+      const mathLines: string[] = [];
+      if (rest.trim()) mathLines.push(rest);
+      i++;
+      while (i < lines.length) {
+        const cur = lines[i];
+        const curTrim = cur.trim();
+        if (curTrim === "\\]") {
+          i++;
+          break;
+        }
+        const closePos = cur.lastIndexOf("\\]");
+        if (closePos >= 0 && cur.slice(closePos + 2).trim() === "") {
+          if (cur.slice(0, closePos).trim()) mathLines.push(cur.slice(0, closePos));
+          i++;
+          break;
+        }
+        mathLines.push(cur);
+        i++;
+      }
+      const tex = mathLines.join("\n").trim();
+      if (tex) blocks.push(<MathBlock key={`math-bm-${i}`} tex={tex} />);
       continue;
     }
 
@@ -591,6 +777,8 @@ export function MarkdownView({
       i < lines.length &&
       lines[i].trim() !== "" &&
       !/^(`{3,}|~{3,})/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith("$$") &&
+      !lines[i].trim().startsWith("\\[") &&
       !/^#{1,6}\s+/.test(lines[i].trim()) &&
       !lines[i].trim().startsWith(">") &&
       !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
