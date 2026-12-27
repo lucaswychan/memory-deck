@@ -388,16 +388,11 @@ export function CommandPalette({
     <div
       data-modal="true"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/25 flex items-start justify-center pt-20 p-4"
+      className="glass-modal-veil fixed inset-0 z-50 flex items-start justify-center pt-20 p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-xl border overflow-hidden"
-        style={{
-          backgroundColor: "var(--surface)",
-          borderColor: "var(--hairline-strong)",
-          boxShadow: "var(--shadow-popover)",
-        }}
+        className="glass-panel w-full max-w-lg rounded-2xl overflow-hidden"
       >
         <div className="px-4 py-3 border-b flex items-center gap-3" style={{ borderColor: "var(--hairline)" }}>
           <Search className="w-4 h-4 shrink-0" style={{ color: "var(--ink-3)" }} />
@@ -424,7 +419,7 @@ export function CommandPalette({
               data-selected={selectedIdx === idx}
               onMouseEnter={() => setSelectedIdx(idx)}
               onClick={act.run}
-              className="row-interactive w-full h-9 px-3 rounded-lg flex items-center justify-between gap-2.5 text-left text-xs font-medium cursor-pointer"
+              className="glass-nav-item w-full h-9 px-3 rounded-[10px] flex items-center justify-between gap-2.5 text-left text-xs font-medium cursor-pointer"
               style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink)" }}
             >
               <span className="flex items-center gap-2.5 min-w-0">
@@ -456,7 +451,7 @@ export function CommandPalette({
                     data-selected={isSel}
                     onMouseEnter={() => setSelectedIdx(flatIdx)}
                     onClick={m.run}
-                    className="row-interactive w-full px-3 py-2 rounded-lg flex items-start gap-2.5 text-left cursor-pointer"
+                    className="glass-nav-item w-full px-3 py-2 rounded-[10px] flex items-start gap-2.5 text-left cursor-pointer"
                   >
                     <span className="mt-0.5 shrink-0" style={{ color: isSel ? "var(--accent)" : "var(--ink-3)" }}>
                       {m.icon}

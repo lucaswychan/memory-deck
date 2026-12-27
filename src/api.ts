@@ -149,6 +149,7 @@ export const api = {
   fetchUrlMetadata: (url: string) => invoke<UrlMetadata>("fetch_url_metadata_cmd", { url }),
   openMainDashboard: () => invoke<void>("open_main_dashboard_cmd"),
   hideTrayPopover: () => invoke<void>("hide_tray_popover_cmd"),
+  setAppTheme: (dark: boolean) => invoke<void>("set_app_theme_cmd", { dark }),
   quitApp: () => invoke<void>("quit_app_cmd"),
   onVaultChanged: (cb: (ev: VaultChangeEvent) => void): Promise<UnlistenFn> =>
     listen<VaultChangeEvent>("vault-changed", (e) => cb(e.payload)),

@@ -123,15 +123,12 @@ export function Sidebar({
   const vaultDisplay = formatShortPath(snapshot?.config.vault_path);
 
   return (
-    <aside
-      className="w-[216px] shrink-0 h-screen flex flex-col border-r"
-      style={{ backgroundColor: "var(--sidebar)", borderColor: "var(--hairline)" }}
-    >
+    <aside className="glass-sidebar w-[222px] shrink-0 h-screen flex flex-col">
       {/* Traffic lights drag & double-click zoom clearance */}
       <div data-tauri-drag-region className="h-10 shrink-0" />
 
       <div className="px-3.5 pb-3">
-        <div className="px-1.5 flex items-baseline justify-between">
+        <div className="px-2 flex items-baseline justify-between">
           <span className="text-[14px] font-semibold tracking-tight" style={{ color: "var(--ink)" }}>
             MemoryDeck
           </span>
@@ -143,7 +140,7 @@ export function Sidebar({
         <button
           onClick={onOpenPalette}
           title={`Quick Open & Command Palette (${[kb.compact("search_commands"), kb.compact("quick_open"), kb.compact("command_palette")].filter(Boolean).join(" / ")})`}
-          className="mt-3 w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-xs btn-subtle cursor-pointer"
+          className="glass-search-capsule mt-3 w-full h-8 px-2.5 rounded-[10px] flex items-center justify-between text-xs cursor-pointer"
           style={{ color: "var(--ink-2)" }}
         >
           <span className="flex items-center gap-2">
@@ -156,7 +153,7 @@ export function Sidebar({
         </button>
       </div>
 
-      <nav className="flex-1 px-2.5 py-1 space-y-0.5 overflow-y-auto">
+      <nav className="flex-1 px-2.5 py-1 space-y-1 overflow-y-auto">
         {navItems.map((item) => {
           const isActive = active === item.id;
           return (
@@ -165,10 +162,10 @@ export function Sidebar({
               onClick={() => onSelect(item.id)}
               title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
               data-selected={isActive}
-              className="row-interactive w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-[13px] cursor-pointer"
+              className="glass-nav-item w-full h-[33px] px-2.5 rounded-[10px] flex items-center justify-between text-[13px] cursor-pointer"
               style={{
                 color: isActive ? "var(--accent)" : "var(--ink-2)",
-                fontWeight: isActive ? 560 : 450,
+                fontWeight: isActive ? 580 : 460,
               }}
             >
               <span className="flex items-center gap-2.5 truncate">
@@ -208,31 +205,37 @@ export function Sidebar({
         style={{ borderColor: "var(--hairline)" }}
       >
         <span
-          className="text-[11px] font-mono truncate max-w-[112px]"
+          className="text-[11px] font-mono truncate max-w-[110px]"
           style={{ color: "var(--ink-3)" }}
           title={snapshot?.config.vault_path ?? "~/agent_memory"}
         >
           {vaultDisplay}
         </span>
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div
+          className="flex items-center gap-0.5 shrink-0 p-0.5 rounded-full"
+          style={{
+            backgroundColor: "var(--glass-control)",
+            boxShadow: "0 0 0 0.5px var(--glass-rim-outer), inset 0 1px 0 var(--glass-specular)",
+          }}
+        >
           <button
             onClick={onOpenShortcuts}
             title={`Keyboard shortcuts${kb.compact("open_shortcuts") ? ` (${kb.compact("open_shortcuts")})` : ""}`}
-            className="p-1.5 rounded-md btn-ghost cursor-pointer"
+            className="p-1.5 rounded-full btn-ghost cursor-pointer"
           >
             <Keyboard className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={onToggleSidebar}
             title={`Hide sidebar${kb.compact("toggle_sidebar") ? ` (${kb.compact("toggle_sidebar")})` : ""}`}
-            className="p-1.5 rounded-md btn-ghost cursor-pointer"
+            className="p-1.5 rounded-full btn-ghost cursor-pointer"
           >
             <PanelLeftClose className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={onToggleTheme}
             title={dark ? "Switch to light mode" : "Switch to dark mode"}
-            className="p-1.5 rounded-md btn-ghost cursor-pointer"
+            className="p-1.5 rounded-full btn-ghost cursor-pointer"
           >
             {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>

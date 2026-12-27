@@ -193,16 +193,11 @@ export function ShortcutsModal({ onClose, onSaveKeybindings }: ShortcutsModalPro
       onClick={() => {
         if (!recordingId) onClose();
       }}
-      className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-4"
+      className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-xl border overflow-hidden flex flex-col max-h-[82vh]"
-        style={{
-          backgroundColor: "var(--surface)",
-          borderColor: "var(--hairline-strong)",
-          boxShadow: "var(--shadow-popover)",
-        }}
+        className="glass-panel w-full max-w-xl rounded-2xl overflow-hidden flex flex-col max-h-[82vh]"
       >
         {/* Header */}
         <div

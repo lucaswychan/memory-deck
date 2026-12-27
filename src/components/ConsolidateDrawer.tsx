@@ -213,16 +213,11 @@ export function ConsolidateDrawer({
     <div
       data-modal="true"
       onClick={onClose}
-      className="fixed inset-0 z-40 bg-black/25 flex justify-end"
+      className="glass-modal-veil fixed inset-0 z-40 p-2.5 flex justify-end"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-drawer-in w-full max-w-xl h-full border-l flex flex-col"
-        style={{
-          backgroundColor: "var(--surface)",
-          borderColor: "var(--hairline-strong)",
-          boxShadow: "var(--shadow-popover)",
-        }}
+        className="animate-drawer-in glass-drawer w-full max-w-xl h-full rounded-2xl overflow-hidden flex flex-col"
       >
         <div
           className="px-6 pt-8 pb-3.5 border-b flex items-start justify-between gap-3"

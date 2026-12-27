@@ -153,12 +153,11 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
     <div
       data-modal="true"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+      className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-xl border shadow-xl overflow-hidden"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline-strong)" }}
+        className="glass-panel w-full max-w-xl rounded-2xl overflow-hidden"
       >
         <div
           className="px-5 py-3.5 border-b flex items-center justify-between"

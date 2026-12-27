@@ -867,12 +867,8 @@ export function MobileApp() {
             onClick={() => void handleRefresh(true)}
             disabled={isBusyRefreshing}
             aria-label="Refresh notes"
-            className="mobile-press w-9 h-9 rounded-full border inline-flex items-center justify-center cursor-pointer disabled:opacity-60"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              color: "var(--ink-2)",
-            }}
+            className="mobile-press ios-liquid-orb w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer disabled:opacity-60"
+            style={{ color: "var(--ink-2)" }}
           >
             <RefreshCw
               className={`w-[16px] h-[16px] ${isBusyRefreshing ? "animate-spin" : ""}`}
@@ -887,8 +883,7 @@ export function MobileApp() {
               setCaptureOpen(true);
             }}
             aria-label="New note"
-            className="mobile-press w-9 h-9 rounded-full inline-flex items-center justify-center text-white cursor-pointer"
-            style={{ backgroundColor: "var(--accent-solid)" }}
+            className="mobile-press btn-primary w-9 h-9 rounded-full inline-flex items-center justify-center text-white cursor-pointer"
           >
             <Plus className="w-[19px] h-[19px]" strokeWidth={2.2} />
           </button>
@@ -903,7 +898,7 @@ export function MobileApp() {
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         className="flex-1 mobile-scroll px-4"
-        style={{ paddingBottom: "calc(78px + env(safe-area-inset-bottom, 0px))" }}
+        style={{ paddingBottom: "calc(98px + env(safe-area-inset-bottom, 0px))" }}
       >
         {/* Pull-to-Refresh Indicator */}
         {(pullPx > 8 || isBusyRefreshing) && (
@@ -1755,51 +1750,51 @@ export function MobileApp() {
         )}
       </main>
 
-      {/* Clean Frosted Bottom Tab Bar */}
+      {/* iOS 26 Floating Liquid Glass Capsule Tab Dock */}
       {!captureOpen && (
-        <nav
-          aria-label="Primary navigation"
-          className="mobile-frosted-bar fixed inset-x-0 bottom-0 z-30 border-t grid grid-cols-4 pt-1"
-          style={{
-            borderColor: "var(--hairline)",
-            paddingBottom: "max(env(safe-area-inset-bottom, 0px), 6px)",
-          }}
+        <div
+          className="ios-dock-scrim fixed inset-x-0 bottom-0 z-30 pointer-events-none px-4 pt-5"
+          style={{ paddingBottom: "max(env(safe-area-inset-bottom, 0px), 10px)" }}
         >
-          {(
-            [
-              { id: "recall", label: "Recall", icon: Search },
-              { id: "memory", label: "Memory", icon: Layers },
-              { id: "sources", label: "Sources", icon: BookOpen },
-              { id: "sync", label: "Sync", icon: ArrowLeftRight },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className="mobile-press min-h-[50px] flex flex-col items-center justify-center gap-0.5 cursor-pointer relative"
-                style={{ color: active ? "var(--accent)" : "var(--ink-3)" }}
-              >
-                <span
-                  className="relative px-3.5 py-1 rounded-full transition-colors"
-                  style={{ backgroundColor: active ? "var(--accent-soft)" : "transparent" }}
+          <nav
+            aria-label="Primary navigation"
+            className="ios-liquid-dock pointer-events-auto mx-auto max-w-[390px] rounded-[28px] p-1.5 grid grid-cols-4 gap-1"
+          >
+            {(
+              [
+                { id: "recall", label: "Recall", icon: Search },
+                { id: "memory", label: "Memory", icon: Layers },
+                { id: "sources", label: "Sources", icon: BookOpen },
+                { id: "sync", label: "Sync", icon: ArrowLeftRight },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`mobile-press min-h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 cursor-pointer relative transition-all ${
+                    active ? "ios-liquid-tab-active" : ""
+                  }`}
+                  style={{ color: active ? "var(--accent)" : "var(--ink-3)" }}
                 >
-                  <Icon className="w-[19px] h-[19px]" strokeWidth={active ? 2.15 : 1.75} />
-                  {item.id === "sync" && syncBadgeDot && (
-                    <span
-                      className="w-2 h-2 rounded-full absolute top-0.5 right-2"
-                      style={{ backgroundColor: "var(--warn)" }}
-                    />
-                  )}
-                </span>
-                <span className="text-[10.5px] font-medium tracking-[-0.01em]">{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+                  <span className="relative inline-flex items-center justify-center">
+                    <Icon className="w-[19px] h-[19px]" strokeWidth={active ? 2.15 : 1.75} />
+                    {item.id === "sync" && syncBadgeDot && (
+                      <span
+                        className="w-2 h-2 rounded-full absolute -top-0.5 -right-2"
+                        style={{ backgroundColor: "var(--warn)" }}
+                      />
+                    )}
+                  </span>
+                  <span className="text-[10.5px] font-medium tracking-[-0.01em]">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
       )}
 
       {/* Slide-Over Note Reader Sheet */}
@@ -1837,19 +1832,15 @@ export function MobileApp() {
         />
       )}
 
-      {/* Quiet Compact Toast Pill */}
+      {/* Quiet Liquid Glass Toast Capsule */}
       {toast && (
         <div
           className="animate-toast-in fixed inset-x-0 z-50 flex justify-center pointer-events-none px-4"
-          style={{ bottom: "calc(72px + env(safe-area-inset-bottom, 0px))" }}
+          style={{ bottom: "calc(88px + env(safe-area-inset-bottom, 0px))" }}
         >
           <div
-            className="px-4 py-2 rounded-full text-[12.5px] font-medium text-center max-w-[300px] truncate"
-            style={{
-              backgroundColor: "var(--ink)",
-              color: "var(--canvas)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="glass-pill px-4 py-2 rounded-full text-[12.5px] font-medium text-center max-w-[300px] truncate"
+            style={{ color: "var(--ink)" }}
           >
             {toast}
           </div>

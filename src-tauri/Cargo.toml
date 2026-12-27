@@ -9,7 +9,7 @@ default-run = "memorydeck"
 [features]
 default = ["desktop"]
 tauri-app = ["dep:tauri"]
-desktop = ["tauri-app", "dep:notify"]
+desktop = ["tauri-app", "dep:notify", "dep:window-vibrancy", "dep:objc2-app-kit"]
 
 [lib]
 name = "memorydeck_lib"
@@ -32,7 +32,7 @@ path = "src/bin/memorydeck_mcp.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["image-png"], optional = true }
+tauri = { version = "2", features = ["image-png", "macos-private-api"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -47,8 +47,12 @@ url = "2"
 urlencoding = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri = { version = "2", features = ["tray-icon"], optional = true }
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"], optional = true }
 notify = { version = "8", optional = true }
+window-vibrancy = { version = "0.9", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

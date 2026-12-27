@@ -34,6 +34,9 @@ export function TrayPopover() {
       window.matchMedia?.("(prefers-color-scheme: dark)").matches;
     const isDark = saved ? saved === "dark" : prefersDark;
     document.documentElement.classList.toggle("dark", isDark);
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      document.documentElement.classList.add("desktop-glass");
+    }
   }, []);
 
   const load = useCallback(async () => {
@@ -252,12 +255,8 @@ export function TrayPopover() {
 
   return (
     <div
-      className="h-screen w-screen flex flex-col overflow-hidden border"
-      style={{
-        backgroundColor: "var(--surface)",
-        color: "var(--ink)",
-        borderColor: "var(--hairline-strong)",
-      }}
+      className="glass-popover-window h-screen w-screen flex flex-col overflow-hidden rounded-[18px]"
+      style={{ color: "var(--ink)" }}
     >
       {/* Top 2-second status header */}
       <div
@@ -317,7 +316,7 @@ export function TrayPopover() {
           {/* Raycast-Grade Quick Recall & Quick Capture Bar */}
           <div
             className="px-3 py-2 border-b flex items-center gap-1.5 shrink-0"
-            style={{ borderColor: "var(--hairline)", backgroundColor: "var(--canvas)" }}
+            style={{ borderColor: "var(--hairline)" }}
           >
             <div className="relative flex-1">
               <Search
@@ -333,12 +332,8 @@ export function TrayPopover() {
                 }}
                 onKeyDown={handleSearchKeyDown}
                 placeholder="Recall memory or #tags…"
-                className="w-full h-7 pl-7 pr-6 rounded-md border text-[12px]"
-                style={{
-                  backgroundColor: "var(--surface)",
-                  borderColor: "var(--hairline-strong)",
-                  color: "var(--ink)",
-                }}
+                className="glass-search-capsule w-full h-7 pl-7 pr-6 rounded-full text-[12px]"
+                style={{ color: "var(--ink)" }}
               />
               {query && (
                 <button

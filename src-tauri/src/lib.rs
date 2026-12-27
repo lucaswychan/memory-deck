@@ -29,6 +29,37 @@ use tauri::{
     Emitter, Manager, PhysicalPosition, WindowEvent,
 };
 
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+fn apply_macos_liquid_glass(
+    win: &tauri::WebviewWindow,
+    radius: f64,
+    fallback_material: window_vibrancy::NSVisualEffectMaterial,
+) {
+    use window_vibrancy::{
+        apply_liquid_glass, apply_vibrancy, LiquidGlassOptions, NSGlassEffectViewStyle,
+        NSVisualEffectState,
+    };
+    let win_for_glass = win.clone();
+    let _ = win.with_webview(move |webview| {
+        // Embed WKWebView directly inside NSGlassEffectView.contentView per Apple AppKit HIG
+        let ns_view: &objc2_app_kit::NSView = unsafe { &*webview.inner().cast() };
+        let opts = LiquidGlassOptions::new(NSGlassEffectViewStyle::Regular)
+            .radius(radius)
+            .opaque(false)
+            .interactive(true)
+            .content_view(ns_view);
+        if apply_liquid_glass(&win_for_glass, opts).is_err() {
+            // Graceful native AppKit vibrancy fallback on macOS 12-15
+            let _ = apply_vibrancy(
+                &win_for_glass,
+                fallback_material,
+                Some(NSVisualEffectState::Active),
+                Some(radius),
+            );
+        }
+    });
+}
+
 #[cfg(all(feature = "tauri-app", any(target_os = "ios", target_os = "android")))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -217,6 +248,12 @@ pub fn run() {
                 .build(app)?;
 
             if let Some(pop) = app.get_webview_window("tray-popover") {
+                #[cfg(target_os = "macos")]
+                apply_macos_liquid_glass(
+                    &pop,
+                    18.0,
+                    window_vibrancy::NSVisualEffectMaterial::Popover,
+                );
                 let pop_clone = pop.clone();
                 pop.on_window_event(move |event| {
                     if let WindowEvent::Focused(false) = event {
@@ -226,6 +263,12 @@ pub fn run() {
             }
 
             if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                apply_macos_liquid_glass(
+                    &main_win,
+                    26.0,
+                    window_vibrancy::NSVisualEffectMaterial::Sidebar,
+                );
                 let main_clone = main_win.clone();
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
@@ -294,6 +337,7 @@ pub fn run() {
             commands::fetch_url_metadata_cmd,
             commands::open_main_dashboard_cmd,
             commands::hide_tray_popover_cmd,
+            commands::set_app_theme_cmd,
             commands::quit_app_cmd,
             mobile_commands::mobile_get_snapshot_cmd,
             mobile_commands::mobile_search_cmd,

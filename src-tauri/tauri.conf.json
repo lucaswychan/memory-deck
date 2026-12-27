@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "macOSPrivateApi": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -22,6 +22,7 @@
         "resizable": true,
         "visible": true,
         "center": true,
+        "transparent": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
       },
@@ -33,6 +34,8 @@
         "height": 396,
         "resizable": false,
         "decorations": false,
+        "transparent": true,
+        "shadow": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false

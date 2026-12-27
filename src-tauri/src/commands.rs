@@ -1306,6 +1306,21 @@ pub fn hide_tray_popover_cmd(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn set_app_theme_cmd(app: AppHandle, dark: bool) -> Result<(), String> {
+    let theme = if dark {
+        Some(tauri::Theme::Dark)
+    } else {
+        Some(tauri::Theme::Light)
+    };
+    for label in ["main", "tray-popover"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.set_theme(theme);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn quit_app_cmd(app: AppHandle) {
     app.exit(0);
 }

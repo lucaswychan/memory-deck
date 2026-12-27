@@ -134,6 +134,10 @@ function DashboardApp() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("memorydeck-theme", dark ? "dark" : "light");
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      document.documentElement.classList.add("desktop-glass");
+      void api.setAppTheme(dark).catch(() => {});
+    }
   }, [dark]);
 
   useEffect(() => {
@@ -623,8 +627,8 @@ function DashboardApp() {
 
   return (
     <div
-      className="flex h-screen w-screen overflow-hidden"
-      style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}
+      className="glass-window-shell flex h-screen w-screen overflow-hidden"
+      style={{ color: "var(--ink)" }}
     >
       {!sidebarCollapsed && (
         <Sidebar
@@ -645,11 +649,15 @@ function DashboardApp() {
         />
       )}
 
-      <main className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden relative">
+      <main
+        className={`glass-stage flex-1 flex flex-col min-w-0 h-[calc(100vh-16px)] my-2 mr-2 ${
+          sidebarCollapsed ? "ml-2" : "ml-0"
+        } rounded-[18px] overflow-hidden relative`}
+      >
         {/* Native macOS titlebar drag & double-click zoom region (Tauri v2 native handler) */}
         <div
           data-tauri-drag-region
-          className="h-7 w-full absolute top-0 left-0 z-10 pointer-events-auto"
+          className="h-8 w-full absolute top-0 left-0 z-10 pointer-events-auto"
         />
 
         {sidebarCollapsed && (
@@ -657,7 +665,8 @@ function DashboardApp() {
             type="button"
             onClick={() => setSidebarCollapsed(false)}
             title={`Show sidebar${kb.compact("toggle_sidebar") ? ` (${kb.compact("toggle_sidebar")})` : ""}`}
-            className="fixed top-1.5 left-[78px] z-20 p-1 rounded-md btn-ghost cursor-pointer"
+            className="glass-pill fixed top-2.5 left-[80px] z-20 h-7 px-2 rounded-full inline-flex items-center justify-center cursor-pointer"
+            style={{ color: "var(--ink-2)" }}
           >
             <PanelLeftOpen className="w-3.5 h-3.5" />
           </button>
@@ -812,16 +821,11 @@ function DashboardApp() {
           </div>
         )}
 
-        {/* Quiet floating bottom-right status notification with optional Undo action */}
+        {/* Quiet floating bottom-right Liquid Glass toast with optional Undo action */}
         {toast && (
           <div
-            className="animate-toast-in fixed bottom-5 right-6 z-50 max-w-md px-3.5 py-2.5 rounded-xl border text-xs font-medium leading-snug flex items-center gap-3"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              color: "var(--ink)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="animate-toast-in glass-pill fixed bottom-5 right-6 z-50 max-w-md px-4 py-2.5 rounded-2xl text-xs font-medium leading-snug flex items-center gap-3"
+            style={{ color: "var(--ink)" }}
           >
             <span className="min-w-0">{toast.message}</span>
             {toast.action && (
