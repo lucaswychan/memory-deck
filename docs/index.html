@@ -11,38 +11,47 @@
     <style>
       :root {
         color-scheme: light dark;
-        --canvas: #fbfbfa;
-        --sidebar: #f2f2ef;
+        --canvas: #f6f8fa;
+        --sidebar: #ecf0f3;
         --surface: #ffffff;
-        --surface-subtle: rgba(0, 0, 0, 0.03);
-        --ink: #171716;
-        --ink-2: #575753;
-        --ink-3: #8c8c87;
-        --accent: #254edb;
-        --accent-hover: #1d3fb8;
-        --accent-soft: rgba(37, 78, 219, 0.085);
-        --hairline: rgba(0, 0, 0, 0.08);
-        --hairline-strong: rgba(0, 0, 0, 0.14);
-        --ok: #16794c;
-        --shadow: 0 22px 54px -20px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.05);
+        --surface-subtle: rgba(15, 30, 46, 0.032);
+        --ink: #12181f;
+        --ink-2: #4a5562;
+        --ink-3: #768290;
+        --accent: #0e567d;
+        --accent-hover: #0a4362;
+        --accent-soft: rgba(14, 86, 125, 0.09);
+        --accent-sources: #9e5214;
+        --hairline: rgba(15, 30, 46, 0.08);
+        --hairline-strong: rgba(15, 30, 46, 0.14);
+        --ok: #157a4c;
+        --shadow: 0 22px 54px -20px rgba(14, 30, 46, 0.14), 0 1px 3px rgba(14, 30, 46, 0.06);
       }
 
       @media (prefers-color-scheme: dark) {
         :root {
-          --canvas: #141413;
-          --sidebar: #1a1a19;
-          --surface: #1f1f1d;
-          --surface-subtle: rgba(255, 255, 255, 0.04);
-          --ink: #ededeb;
-          --ink-2: #a1a19c;
-          --ink-3: #6e6e69;
-          --accent: #5b82ff;
-          --accent-hover: #7395ff;
-          --accent-soft: rgba(91, 130, 255, 0.14);
-          --hairline: rgba(255, 255, 255, 0.08);
-          --hairline-strong: rgba(255, 255, 255, 0.15);
+          --canvas: #111519;
+          --sidebar: #161b20;
+          --surface: #1b2127;
+          --surface-subtle: rgba(226, 236, 245, 0.045);
+          --ink: #eaeff4;
+          --ink-2: #9ba6b2;
+          --ink-3: #687380;
+          --accent: #56abd9;
+          --accent-hover: #72bce3;
+          --accent-soft: rgba(86, 171, 217, 0.14);
+          --accent-sources: #e59850;
+          --hairline: rgba(226, 236, 245, 0.08);
+          --hairline-strong: rgba(226, 236, 245, 0.15);
           --ok: #34c77b;
-          --shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+          --shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(226, 236, 245, 0.06);
+        }
+        .btn-primary {
+          background: #146896;
+          color: #ffffff;
+        }
+        .btn-primary:hover {
+          background: #197cb1;
         }
       }
 
@@ -626,13 +635,13 @@
         </p>
 
         <div id="demo" style="margin-top: 40px;">
-          <div style="border-radius: 14px; overflow: hidden; border: 1px solid var(--hairline-strong); box-shadow: var(--shadow); background: #f3f2ec;">
+          <div style="border-radius: 14px; overflow: hidden; border: 1px solid var(--hairline-strong); box-shadow: var(--shadow); background: #d8e2e7;">
             <video
               controls
               playsinline
               preload="metadata"
               poster="assets/demo-poster.png"
-              style="display: block; width: 100%; aspect-ratio: 16 / 9; background: #f3f2ec;"
+              style="display: block; width: 100%; aspect-ratio: 16 / 9; background: #d8e2e7;"
             >
               <source src="assets/memorydeck-demo.mp4" type="video/mp4" />
             </video>

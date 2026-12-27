@@ -51,7 +51,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   decision: "var(--ink)",
   fact: "var(--ok)",
   lesson: "var(--warn)",
-  source: "#0d9488",
+  source: "var(--accent-sources)",
   skill: "#9333ea",
   journal: "#78716c",
   claim: "#e11d48",

@@ -805,7 +805,7 @@ export function SourcesView({
                       <div className="flex items-center gap-2">
                         <span
                           className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
-                          style={{ backgroundColor: "rgba(13, 148, 136, 0.11)", color: "#0d9488" }}
+                          style={{ backgroundColor: "var(--accent-sources-soft)", color: "var(--accent-sources)" }}
                         >
                           Source
                         </span>

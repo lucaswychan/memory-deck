@@ -41,7 +41,7 @@ npx github:lucaswychan/memory-deck install
 
 ## Walkthrough & Guide
 
-https://github.com/user-attachments/assets/ec1ea12e-8196-47d1-8b72-50055521d3dc
+https://github.com/user-attachments/assets/2449540c-3da5-4c38-a25e-0dea9deed6bd
 
 <p align="center">
   <a href="docs/assets/memorydeck-intro.pdf"><strong>Read 4-Page Illustrated Introduction (PDF)</strong></a>

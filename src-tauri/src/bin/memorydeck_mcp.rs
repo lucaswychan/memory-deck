@@ -1404,8 +1404,8 @@ fn run_streamable_http(opts: CliOpts) {
                     "start_url": "/app",
                     "scope": "/app",
                     "display": "standalone",
-                    "background_color": "#f4f4f1",
-                    "theme_color": "#f4f4f1",
+                    "background_color": "#eef2f5",
+                    "theme_color": "#eef2f5",
                     "icons": [
                         {
                             "src": "/app/icon.png",

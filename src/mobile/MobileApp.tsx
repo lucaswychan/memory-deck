@@ -37,7 +37,7 @@ const CORE_PILLS: Array<{ path: string; label: string; dot: string }> = [
 ];
 
 function noteTypeDotColor(noteType: string, folder: string): string {
-  if (folder === "source" || noteType === "source") return "#0d9488";
+  if (folder === "source" || noteType === "source") return "var(--accent-sources)";
   if (noteType === "decision") return "var(--accent)";
   if (noteType === "fact") return "var(--ok)";
   if (noteType === "lesson") return "var(--warn)";
@@ -87,24 +87,24 @@ function applyThemePreference(pref: ThemePref) {
   document.documentElement.classList.toggle("dark", isDark);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute("content", isDark ? "#111110" : "#f4f4f1");
+    meta.setAttribute("content", isDark ? "#0d1014" : "#eef2f5");
   }
 }
 
 function MemoryDeckGlyph() {
   return (
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M12 2.5L21 7.5L12 12.5L3 7.5L12 2.5Z" fill="#254EDB" />
+      <path d="M12 2.5L21 7.5L12 12.5L3 7.5L12 2.5Z" fill="#0E567D" />
       <path
         d="M3 12L12 17L21 12"
-        stroke="#5273E6"
+        stroke="#2F78A0"
         strokeWidth="2.1"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
       <path
         d="M3 16.5L12 21.5L21 16.5"
-        stroke="#93AAF2"
+        stroke="#7EB2CF"
         strokeWidth="2.1"
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -1314,8 +1314,8 @@ export function MobileApp() {
                       onClick={() => setSrcTag("all")}
                       className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-medium cursor-pointer border"
                       style={{
-                        backgroundColor: srcTag === "all" ? "#0d9488" : "var(--surface)",
-                        borderColor: srcTag === "all" ? "#0d9488" : "var(--hairline)",
+                        backgroundColor: srcTag === "all" ? "var(--accent-sources)" : "var(--surface)",
+                        borderColor: srcTag === "all" ? "var(--accent-sources)" : "var(--hairline)",
                         color: srcTag === "all" ? "#ffffff" : "var(--ink-2)",
                       }}
                     >
@@ -1328,8 +1328,8 @@ export function MobileApp() {
                         onClick={() => setSrcTag(t)}
                         className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-mono cursor-pointer border"
                         style={{
-                          backgroundColor: srcTag === t ? "#0d9488" : "var(--surface)",
-                          borderColor: srcTag === t ? "#0d9488" : "var(--hairline)",
+                          backgroundColor: srcTag === t ? "var(--accent-sources)" : "var(--surface)",
+                          borderColor: srcTag === t ? "var(--accent-sources)" : "var(--hairline)",
                           color: srcTag === t ? "#ffffff" : "var(--ink-2)",
                         }}
                       >

@@ -846,33 +846,33 @@ impl OAuthStore {
 <style>
   body {{
     margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-    background: #f5f5f1; color: #171716;
+    background: #eef2f5; color: #12181f;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   }}
   .card {{
     width: 100%; max-width: 400px; background: #ffffff;
-    border: 1px solid #e3e3dd; border-radius: 14px; padding: 28px;
-    box-shadow: 0 18px 42px -18px rgba(23,23,22,0.14);
+    border: 1px solid #d4dde3; border-radius: 14px; padding: 28px;
+    box-shadow: 0 18px 42px -18px rgba(14,30,46,0.14);
   }}
   h1 {{ margin: 0 0 6px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }}
-  p {{ margin: 0 0 18px; font-size: 13px; color: #575753; line-height: 1.5; }}
+  p {{ margin: 0 0 18px; font-size: 13px; color: #4a5562; line-height: 1.5; }}
   .meta {{
-    font-size: 11.5px; color: #575753; background: #f5f5f1;
-    border: 1px solid #e3e3dd; border-radius: 8px; padding: 10px 12px; margin-bottom: 18px;
+    font-size: 11.5px; color: #4a5562; background: #f6f8fa;
+    border: 1px solid #d4dde3; border-radius: 8px; padding: 10px 12px; margin-bottom: 18px;
     word-break: break-all; font-family: "SF Mono", ui-monospace, Menlo, monospace;
   }}
-  label {{ display: block; font-size: 12px; font-weight: 500; margin-bottom: 6px; color: #575753; }}
+  label {{ display: block; font-size: 12px; font-weight: 500; margin-bottom: 6px; color: #4a5562; }}
   input[type="password"] {{
     width: 100%; box-sizing: border-box; height: 38px; padding: 0 12px;
-    border: 1px solid #d5d5ce; border-radius: 8px; font-size: 13px;
+    border: 1px solid #c6d3dc; border-radius: 8px; font-size: 13px;
     font-family: "SF Mono", ui-monospace, Menlo, monospace; margin-bottom: 14px;
   }}
-  input[type="password"]:focus {{ outline: 2px solid #254edb; outline-offset: 1px; border-color: #254edb; }}
+  input[type="password"]:focus {{ outline: 2px solid #0e567d; outline-offset: 1px; border-color: #0e567d; }}
   button {{
     width: 100%; height: 38px; border: none; border-radius: 8px;
-    background: #254edb; color: #fff; font-size: 13px; font-weight: 500; cursor: pointer;
+    background: #0e567d; color: #fff; font-size: 13px; font-weight: 500; cursor: pointer;
   }}
-  button:hover {{ background: #1d3fb8; }}
+  button:hover {{ background: #0a4362; }}
   .err {{
     background: rgba(190,36,36,0.08); color: #be2424; border: 1px solid rgba(190,36,36,0.2);
     border-radius: 8px; padding: 9px 11px; font-size: 12.5px; margin-bottom: 14px;

@@ -98,7 +98,7 @@ export function NoteReaderSheet({
     noteType === "decision"
       ? "var(--accent)"
       : noteType === "source"
-      ? "#0d9488"
+      ? "var(--accent-sources)"
       : noteType === "fact"
       ? "var(--ok)"
       : noteType === "lesson"
