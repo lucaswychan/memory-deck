@@ -241,6 +241,24 @@ html.dark {
    Scoped cleanly so macOS desktop density is completely untouched.
    ========================================================================== */
 
+html.mobile-root {
+  --canvas: #f4f4f1;
+  --sidebar: #e9e9e4;
+  --surface: #ffffff;
+  --surface-subtle: rgba(23, 23, 22, 0.042);
+  --hairline: rgba(23, 23, 22, 0.075);
+  --hairline-strong: rgba(23, 23, 22, 0.125);
+}
+
+html.mobile-root.dark {
+  --canvas: #111110;
+  --sidebar: #1e1e1c;
+  --surface: #1b1b19;
+  --surface-subtle: rgba(255, 255, 255, 0.055);
+  --hairline: rgba(255, 255, 255, 0.075);
+  --hairline-strong: rgba(255, 255, 255, 0.13);
+}
+
 html.mobile-root,
 html.mobile-root body {
   height: 100dvh;
@@ -296,15 +314,15 @@ html.mobile-root body {
 }
 
 .mobile-frosted-bar {
-  background-color: rgba(251, 251, 250, 0.86);
-  background-color: color-mix(in srgb, var(--canvas) 82%, transparent);
+  background-color: rgba(255, 255, 255, 0.88);
+  background-color: color-mix(in srgb, var(--surface) 88%, transparent);
   backdrop-filter: saturate(180%) blur(20px);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
 }
 
 html.dark .mobile-frosted-bar {
-  background-color: rgba(20, 20, 19, 0.86);
-  background-color: color-mix(in srgb, var(--canvas) 82%, transparent);
+  background-color: rgba(27, 27, 25, 0.88);
+  background-color: color-mix(in srgb, var(--surface) 88%, transparent);
 }
 
 @keyframes mobile-slide-in {

@@ -363,10 +363,20 @@ fn read_linked_devices_summary(vault: &Path) -> Vec<MobileDeviceSummary> {
 fn first_snippet(body: &str) -> String {
     body.lines()
         .map(|l| l.trim())
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("---"))
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with('#')
+                && !l.starts_with("---")
+                && !l.starts_with("```")
+                && !l.starts_with('|')
+        })
         .take(2)
         .collect::<Vec<_>>()
         .join(" ")
+        .replace("**", "")
+        .replace("__", "")
+        .replace("[[", "")
+        .replace("]]", "")
         .chars()
         .take(160)
         .collect()
@@ -517,7 +527,15 @@ pub fn build_mobile_snapshot(
                 continue;
             };
             let rel = rel_os.to_string_lossy().replace('\\', "/");
-            if seen.contains(&rel) {
+            let fname_lower = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if seen.contains(&rel)
+                || rel.contains("/templates/")
+                || rel.starts_with("templates/")
+                || fname_lower == "readme.md"
+            {
                 continue;
             }
             if let Ok(raw) = fs::read_to_string(path) {

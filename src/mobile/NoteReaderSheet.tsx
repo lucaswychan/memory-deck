@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ChevronLeft, Copy, Pencil, Trash2 } from "lucide-react";
+import { ChevronLeft, Copy, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { MarkdownView, splitFrontmatter } from "../components/MarkdownView";
 import type { MobileNotePayload } from "./mobileTypes";
 
@@ -8,23 +8,33 @@ interface NoteReaderSheetProps {
   loading: boolean;
   backLabel: string;
   onBack: () => void;
+  onRefresh: () => void;
   onOpenWikilink: (target: string) => void;
   onEdit: (note: MobileNotePayload) => void;
   onDelete: (relPath: string) => Promise<void>;
   onCopyCitation: (relPath: string) => void;
 }
 
+const CORE_LABELS: Record<string, string> = {
+  "MEMORY.md": "Memory",
+  "USER.md": "Profile",
+  "AGENTS.md": "Rules",
+  "04_progress/active_context.md": "Focus",
+};
+
 function formatHktTime(unixSec: number): string {
   if (!unixSec) return "";
   try {
-    return new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Asia/Hong_Kong",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).format(new Date(unixSec * 1000)) + " HKT";
+    return (
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Hong_Kong",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(new Date(unixSec * 1000)) + " HKT"
+    );
   } catch {
     return "";
   }
@@ -35,6 +45,7 @@ export function NoteReaderSheet({
   loading,
   backLabel,
   onBack,
+  onRefresh,
   onOpenWikilink,
   onEdit,
   onDelete,
@@ -58,6 +69,7 @@ export function NoteReaderSheet({
 
   const title = useMemo(() => {
     if (parsed.meta.title) return parsed.meta.title;
+    if (note?.rel_path && CORE_LABELS[note.rel_path]) return CORE_LABELS[note.rel_path];
     const heading = parsed.body.match(/^#\s+(.+)$/m);
     if (heading) return heading[1].trim();
     return note?.rel_path.split("/").pop()?.replace(/\.md$/i, "") ?? "Note";
@@ -73,37 +85,44 @@ export function NoteReaderSheet({
     return parsed.body;
   }, [parsed.body, title]);
 
-  const noteType = parsed.meta.type || (note?.rel_path.startsWith("06_sources/") ? "source" : "note");
+  const noteType =
+    parsed.meta.type ||
+    (note?.rel_path.startsWith("06_sources/")
+      ? "source"
+      : note?.rel_path && CORE_LABELS[note.rel_path]
+      ? "pinned"
+      : "note");
   const status = parsed.meta.status || "active";
 
-  const typeStyle =
+  const dotColor =
     noteType === "decision"
-      ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
+      ? "var(--accent)"
       : noteType === "source"
-      ? { backgroundColor: "rgba(13, 148, 136, 0.11)", color: "#0d9488" }
+      ? "#0d9488"
       : noteType === "fact"
-      ? { backgroundColor: "var(--ok-soft)", color: "var(--ok)" }
+      ? "var(--ok)"
       : noteType === "lesson"
-      ? { backgroundColor: "var(--warn-soft)", color: "var(--warn)" }
-      : { backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" };
+      ? "var(--warn)"
+      : "var(--ink-3)";
 
   return (
     <div
       className="animate-mobile-slide-in fixed inset-0 z-40 flex flex-col"
-      style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}
+      style={{ backgroundColor: "var(--surface)", color: "var(--ink)" }}
     >
-      {/* iOS Frosted Navigation Bar */}
+      {/* Crisp Solid Top Navigation Bar (zero translucent blur smudging on iOS) */}
       <header
-        className="mobile-frosted-bar shrink-0 border-b flex items-center justify-between px-2 pb-2"
+        className="shrink-0 border-b flex items-center justify-between px-2 pb-2"
         style={{
-          paddingTop: "max(env(safe-area-inset-top, 0px), 10px)",
+          paddingTop: "calc(env(safe-area-inset-top, 0px) + 6px)",
+          backgroundColor: "var(--surface)",
           borderColor: "var(--hairline)",
         }}
       >
         <button
           type="button"
           onClick={onBack}
-          className="mobile-press min-h-[44px] px-2 inline-flex items-center gap-0.5 text-[16px] font-medium cursor-pointer max-w-[60%]"
+          className="mobile-press min-h-[42px] px-2 inline-flex items-center gap-0.5 text-[15.5px] font-medium cursor-pointer max-w-[48%]"
           style={{ color: "var(--accent)" }}
         >
           <ChevronLeft className="w-5 h-5 shrink-0" strokeWidth={2.2} />
@@ -111,15 +130,25 @@ export function NoteReaderSheet({
         </button>
 
         <div className="flex items-center gap-0.5 pr-1">
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            aria-label="Refresh note"
+            className="mobile-press w-10 h-10 rounded-full inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+            style={{ color: "var(--ink-2)" }}
+          >
+            <RefreshCw className={`w-[17px] h-[17px] ${loading ? "animate-spin" : ""}`} strokeWidth={1.9} />
+          </button>
           {note && (
             <button
               type="button"
               onClick={() => onCopyCitation(note.rel_path)}
-              aria-label="Copy wikilink citation"
-              className="mobile-press w-11 h-11 rounded-full inline-flex items-center justify-center cursor-pointer"
+              aria-label="Copy note link"
+              className="mobile-press w-10 h-10 rounded-full inline-flex items-center justify-center cursor-pointer"
               style={{ color: "var(--ink-2)" }}
             >
-              <Copy className="w-[18px] h-[18px]" strokeWidth={1.85} />
+              <Copy className="w-[17px] h-[17px]" strokeWidth={1.85} />
             </button>
           )}
           {canDelete && (
@@ -127,10 +156,10 @@ export function NoteReaderSheet({
               type="button"
               onClick={() => setConfirmDelete((v) => !v)}
               aria-label="Delete note"
-              className="mobile-press w-11 h-11 rounded-full inline-flex items-center justify-center cursor-pointer"
+              className="mobile-press w-10 h-10 rounded-full inline-flex items-center justify-center cursor-pointer"
               style={{ color: "var(--err)" }}
             >
-              <Trash2 className="w-[18px] h-[18px]" strokeWidth={1.85} />
+              <Trash2 className="w-[17px] h-[17px]" strokeWidth={1.85} />
             </button>
           )}
           {note?.writable && (
@@ -138,10 +167,10 @@ export function NoteReaderSheet({
               type="button"
               onClick={() => onEdit(note)}
               aria-label="Edit note"
-              className="mobile-press min-h-[44px] px-3 rounded-full inline-flex items-center gap-1.5 text-[15px] font-medium cursor-pointer"
+              className="mobile-press min-h-[40px] pl-2.5 pr-3 rounded-full inline-flex items-center gap-1.5 text-[14.5px] font-medium cursor-pointer"
               style={{ color: "var(--accent)" }}
             >
-              <Pencil className="w-4 h-4" strokeWidth={1.9} />
+              <Pencil className="w-3.5 h-3.5" strokeWidth={2} />
               <span>Edit</span>
             </button>
           )}
@@ -187,54 +216,55 @@ export function NoteReaderSheet({
 
       {/* Editorial Scrollable Reader Body */}
       <div
-        className="flex-1 mobile-scroll px-4 pt-4"
-        style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 36px)" }}
+        className="flex-1 mobile-scroll px-5 pt-5"
+        style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 40px)" }}
       >
-        {loading || !note ? (
+        {loading && !note ? (
           <div className="py-12 text-center text-[14px]" style={{ color: "var(--ink-3)" }}>
             Loading note…
+          </div>
+        ) : !note ? (
+          <div className="py-12 text-center text-[14px]" style={{ color: "var(--ink-3)" }}>
+            Note unavailable.
           </div>
         ) : (
           <article className="max-w-[640px] mx-auto space-y-4">
             {/* Compact Metadata Header */}
-            <div className="space-y-2 pb-3 border-b" style={{ borderColor: "var(--hairline)" }}>
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className="px-2 py-0.5 rounded-full text-[11.5px] font-semibold capitalize"
-                  style={typeStyle}
-                >
+            <div className="space-y-2.5 pb-4 border-b" style={{ borderColor: "var(--hairline)" }}>
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]" style={{ color: "var(--ink-3)" }}>
+                <span className="inline-flex items-center gap-1.5 font-medium capitalize" style={{ color: "var(--ink-2)" }}>
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: dotColor }} />
                   {noteType}
                 </span>
                 {status === "superseded" && (
                   <span
-                    className="px-2 py-0.5 rounded-full text-[11.5px] font-medium"
+                    className="px-2 py-0.5 rounded-full text-[11px] font-medium"
                     style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
                   >
                     Superseded
                   </span>
                 )}
                 {note.mtime_unix > 0 && (
-                  <span className="text-[12px] tabular" style={{ color: "var(--ink-3)" }}>
-                    {formatHktTime(note.mtime_unix)}
-                  </span>
+                  <>
+                    <span>·</span>
+                    <span className="tabular">{formatHktTime(note.mtime_unix)}</span>
+                  </>
                 )}
               </div>
 
-              <h1 className="text-[22px] font-semibold tracking-[-0.024em] leading-snug" style={{ color: "var(--ink)" }}>
+              <h1
+                className="text-[23px] font-semibold tracking-[-0.025em] leading-[1.24]"
+                style={{ color: "var(--ink)" }}
+              >
                 {title}
               </h1>
-
-              <div className="text-[11.5px] font-mono break-all select-text" style={{ color: "var(--ink-3)" }}>
-                {note.rel_path}
-                {parsed.meta.updated_by ? ` · ${parsed.meta.updated_by}` : ""}
-              </div>
 
               {parsed.tags.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {parsed.tags.map((t) => (
                     <span
                       key={t}
-                      className="px-2 py-0.5 rounded-full text-[11.5px] font-mono"
+                      className="px-2.5 py-0.5 rounded-full text-[11.5px] font-mono"
                       style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
                     >
                       #{t}
@@ -245,7 +275,7 @@ export function NoteReaderSheet({
 
               {status === "superseded" && parsed.meta.superseded_by && (
                 <div
-                  className="mt-2 px-3 py-2.5 rounded-xl text-[13px]"
+                  className="mt-2 px-3.5 py-2.5 rounded-xl text-[13px]"
                   style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn)" }}
                 >
                   Superseded by{" "}
@@ -260,8 +290,8 @@ export function NoteReaderSheet({
               )}
             </div>
 
-            {/* Rendered Markdown with clickable wikilinks */}
-            <div className="select-text">
+            {/* Rendered Markdown with clickable note links */}
+            <div className="select-text break-words [overflow-wrap:anywhere]">
               <MarkdownView
                 content={displayBody}
                 onOpenWikilink={onOpenWikilink}
@@ -277,7 +307,7 @@ export function NoteReaderSheet({
               >
                 {note.backlinks.incoming.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-[11.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--ink-3)" }}>
+                    <div className="text-[12.5px] font-medium" style={{ color: "var(--ink-3)" }}>
                       Linked from ({note.backlinks.incoming.length})
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -286,7 +316,7 @@ export function NoteReaderSheet({
                           key={p}
                           type="button"
                           onClick={() => onOpenWikilink(p)}
-                          className="mobile-press min-h-[36px] px-2.5 py-1 rounded-lg font-mono text-[12px] cursor-pointer"
+                          className="mobile-press min-h-[34px] px-2.5 py-1 rounded-lg font-mono text-[12px] cursor-pointer"
                           style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
                         >
                           {p.split("/").pop()?.replace(/\.md$/i, "") ?? p}
@@ -298,7 +328,7 @@ export function NoteReaderSheet({
 
                 {note.backlinks.outgoing.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-[11.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--ink-3)" }}>
+                    <div className="text-[12.5px] font-medium" style={{ color: "var(--ink-3)" }}>
                       Links to ({note.backlinks.outgoing.length})
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -307,7 +337,7 @@ export function NoteReaderSheet({
                           key={p}
                           type="button"
                           onClick={() => onOpenWikilink(p)}
-                          className="mobile-press min-h-[36px] px-2.5 py-1 rounded-lg font-mono text-[12px] cursor-pointer"
+                          className="mobile-press min-h-[34px] px-2.5 py-1 rounded-lg font-mono text-[12px] cursor-pointer"
                           style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
                         >
                           {p.split("/").pop()?.replace(/\.md$/i, "") ?? p}

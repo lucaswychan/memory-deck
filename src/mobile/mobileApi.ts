@@ -54,7 +54,10 @@ async function fetchJson<T>(
   url: string,
   init?: RequestInit
 ): Promise<{ status: number; data: T }> {
-  const res = await fetch(url, init);
+  const res = await fetch(url, {
+    cache: "no-store",
+    ...init,
+  });
   let data: unknown = null;
   try {
     data = await res.json();
@@ -85,7 +88,7 @@ export interface MobileTransport {
   checkAuth(): Promise<{ authenticated: boolean; hostname?: string }>;
   login(passcode: string, deviceName?: string): Promise<{ hostname: string }>;
   logout(): Promise<void>;
-  getSnapshot(): Promise<MobileSnapshot>;
+  getSnapshot(forceRefresh?: boolean): Promise<MobileSnapshot>;
   search(query: string, limit?: number, folder?: string): Promise<MobileSearchResponse>;
   readNote(relPath: string): Promise<MobileNotePayload>;
   saveNote(req: MobileSaveRequest): Promise<MobileSaveOutcome>;
@@ -145,8 +148,9 @@ class WebRemoteTransport implements MobileTransport {
     });
   }
 
-  async getSnapshot(): Promise<MobileSnapshot> {
-    const { data } = await fetchJson<MobileSnapshot>("/api/mobile/snapshot", {
+  async getSnapshot(forceRefresh = false): Promise<MobileSnapshot> {
+    const suffix = forceRefresh ? `?refresh=1&_t=${Date.now()}` : `?_t=${Date.now()}`;
+    const { data } = await fetchJson<MobileSnapshot>(`/api/mobile/snapshot${suffix}`, {
       credentials: "same-origin",
     });
     return data;
@@ -162,7 +166,7 @@ class WebRemoteTransport implements MobileTransport {
   }
 
   async readNote(relPath: string): Promise<MobileNotePayload> {
-    const params = new URLSearchParams({ path: relPath });
+    const params = new URLSearchParams({ path: relPath, _t: String(Date.now()) });
     const { data } = await fetchJson<MobileNotePayload>(`/api/mobile/note?${params.toString()}`, {
       credentials: "same-origin",
     });

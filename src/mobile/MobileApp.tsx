@@ -29,24 +29,51 @@ import { CaptureSheet } from "./CaptureSheet";
 type MobileTab = "recall" | "memory" | "sources" | "sync";
 type ThemePref = "system" | "light" | "dark";
 
-function formatRelativeHkt(unixSec: number): string {
+const CORE_PILLS: Array<{ path: string; label: string; dot: string }> = [
+  { path: "MEMORY.md", label: "Memory", dot: "var(--accent)" },
+  { path: "USER.md", label: "Profile", dot: "var(--ok)" },
+  { path: "AGENTS.md", label: "Rules", dot: "var(--ink-2)" },
+  { path: "04_progress/active_context.md", label: "Focus", dot: "var(--warn)" },
+];
+
+function noteTypeDotColor(noteType: string, folder: string): string {
+  if (folder === "source" || noteType === "source") return "#0d9488";
+  if (noteType === "decision") return "var(--accent)";
+  if (noteType === "fact") return "var(--ok)";
+  if (noteType === "lesson") return "var(--warn)";
+  return "var(--ink-3)";
+}
+
+function cleanSnippet(raw: string): string {
+  return raw
+    .replace(/^>\s*/gm, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/\*([^*\n]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
+    .replace(/^[-*•]\s+/, "")
+    .replace(/\*/g, "")
+    .trim();
+}
+
+function formatRelativeHkt(unixSec: number, nowSec?: number): string {
   if (!unixSec) return "";
-  const nowSec = Math.floor(Date.now() / 1000);
-  const diff = Math.max(0, nowSec - unixSec);
+  const now = nowSec ?? Math.floor(Date.now() / 1000);
+  const diff = Math.max(0, now - unixSec);
   if (diff < 60) return "Just now";
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   try {
-    return (
-      new Intl.DateTimeFormat("en-GB", {
-        timeZone: "Asia/Hong_Kong",
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }).format(new Date(unixSec * 1000)) + " HKT"
-    );
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Hong_Kong",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(unixSec * 1000));
   } catch {
     return "";
   }
@@ -60,7 +87,7 @@ function applyThemePreference(pref: ThemePref) {
   document.documentElement.classList.toggle("dark", isDark);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute("content", isDark ? "#141413" : "#fbfbfa");
+    meta.setAttribute("content", isDark ? "#111110" : "#f4f4f1");
   }
 }
 
@@ -110,10 +137,20 @@ export function MobileApp() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [lockoutSecs, setLockoutSecs] = useState(0);
 
-  // Vault data
+  // Notes data & live freshness
   const [snapshot, setSnapshot] = useState<MobileSnapshot | null>(null);
   const [syncConfig, setSyncConfig] = useState<IosSyncConfig | null>(null);
   const [loadingSnap, setLoadingSnap] = useState(false);
+  const [lastRefreshedSec, setLastRefreshedSec] = useState<number>(0);
+  const [clockSec, setClockSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const lastAutoRefreshRef = useRef<number>(0);
+
+  // Scroll hairline + pull-to-refresh state
+  const scrollRef = useRef<HTMLElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [pullPx, setPullPx] = useState(0);
+  const pullStartYRef = useRef<number | null>(null);
+  const pullTriggeredRef = useRef(false);
 
   // Recall search state
   const [query, setQuery] = useState("");
@@ -154,7 +191,7 @@ export function MobileApp() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 3400);
+    }, 3000);
   }, []);
 
   // Activate scoped mobile root class & theme-color
@@ -163,6 +200,12 @@ export function MobileApp() {
     return () => {
       document.documentElement.classList.remove("mobile-root");
     };
+  }, []);
+
+  // Tick relative clock every 30s so "Updated just now" stays accurate
+  useEffect(() => {
+    const id = window.setInterval(() => setClockSec(Math.floor(Date.now() / 1000)), 30_000);
+    return () => window.clearInterval(id);
   }, []);
 
   useEffect(() => {
@@ -188,31 +231,42 @@ export function MobileApp() {
     return () => window.clearInterval(t);
   }, [lockoutSecs]);
 
-  const loadSnapshot = useCallback(async () => {
-    setLoadingSnap(true);
-    try {
-      const [snap, cfg] = await Promise.all([
-        transport.getSnapshot(),
-        transport.getSyncConfig(),
-      ]);
-      setSnapshot(snap);
-      if (cfg) {
-        setSyncConfig(cfg);
-        if (cfg.server_url && !serverUrlInitializedRef.current) {
-          serverUrlInitializedRef.current = true;
-          setServerUrlInput(cfg.server_url);
+  const loadSnapshot = useCallback(
+    async (opts?: { forceRefresh?: boolean; announce?: boolean }) => {
+      const forceRefresh = Boolean(opts?.forceRefresh);
+      setLoadingSnap(true);
+      try {
+        const [snap, cfg] = await Promise.all([
+          transport.getSnapshot(forceRefresh),
+          transport.getSyncConfig(),
+        ]);
+        setSnapshot(snap);
+        const now = Math.floor(Date.now() / 1000);
+        setLastRefreshedSec(now);
+        setClockSec(now);
+        if (cfg) {
+          setSyncConfig(cfg);
+          if (cfg.server_url && !serverUrlInitializedRef.current) {
+            serverUrlInitializedRef.current = true;
+            setServerUrlInput(cfg.server_url);
+          }
         }
+        if (opts?.announce) {
+          const count = snap.notes.filter((n) => n.folder !== "skill").length;
+          notify(`Updated · ${count} notes`);
+        }
+      } catch (e) {
+        if (e instanceof MobileAuthError && e.status === 401) {
+          setUnlocked(false);
+        } else {
+          notify(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        setLoadingSnap(false);
       }
-    } catch (e) {
-      if (e instanceof MobileAuthError && e.status === 401) {
-        setUnlocked(false);
-      } else {
-        notify(String(e));
-      }
-    } finally {
-      setLoadingSnap(false);
-    }
-  }, [transport, notify]);
+    },
+    [transport, notify]
+  );
 
   // Initial auth probe (/app web mode) + snapshot load
   useEffect(() => {
@@ -225,7 +279,7 @@ export function MobileApp() {
             setUnlocked(res.authenticated);
             setAuthChecked(true);
             if (res.authenticated) {
-              void loadSnapshot();
+              void loadSnapshot({ forceRefresh: false });
             }
           }
         } catch {
@@ -235,7 +289,7 @@ export function MobileApp() {
           }
         }
       } else {
-        void loadSnapshot();
+        void loadSnapshot({ forceRefresh: false });
       }
     }
     void boot();
@@ -243,6 +297,12 @@ export function MobileApp() {
       cancelled = true;
     };
   }, [isNative, transport]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reset scroll hairline on tab change
+  useEffect(() => {
+    setScrolled(false);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [tab]);
 
   // Debounced 140ms Recall search
   useEffect(() => {
@@ -315,6 +375,120 @@ export function MobileApp() {
     [transport, notify]
   );
 
+  const handleSyncNow = useCallback(async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const rep = await transport.syncNow();
+      setSyncAuthExpired(false);
+      const parts = [];
+      if (rep.pushed > 0) parts.push(`pushed ${rep.pushed}`);
+      if (rep.pulled > 0) parts.push(`pulled ${rep.pulled}`);
+      if (rep.conflicts_created > 0) parts.push(`${rep.conflicts_created} conflict copy`);
+      const summary =
+        parts.length > 0
+          ? `Synced (${parts.join(", ")}) · ${rep.total_indexed} notes`
+          : `Up to date · ${rep.total_indexed} notes`;
+      setLastSyncMsg(summary);
+      notify(summary);
+      await loadSnapshot({ forceRefresh: false });
+    } catch (err) {
+      if (err instanceof MobileAuthError && err.status === 401) {
+        setSyncAuthExpired(true);
+        setLastSyncMsg("Mac session expired or revoked. Re-enter your passcode below.");
+        notify("Mac session expired. Relink in Sync tab.");
+      } else {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setSyncing(false);
+    }
+  }, [syncing, transport, notify, loadSnapshot]);
+
+  const handleRefresh = useCallback(
+    async (announce = true) => {
+      if (loadingSnap || syncing) return;
+      if (isNative && syncConfig?.server_url) {
+        await handleSyncNow();
+      } else {
+        await loadSnapshot({ forceRefresh: true, announce });
+      }
+      if (query.trim().length >= 2) {
+        void transport.search(query.trim(), 15).then(setSearchRes).catch(() => {});
+      }
+      if (readerStack.length > 0) {
+        void openNoteAtPath(readerStack[readerStack.length - 1], false);
+      }
+    },
+    [loadingSnap, syncing, isNative, syncConfig?.server_url, handleSyncNow, loadSnapshot, query, transport, readerStack, openNoteAtPath]
+  );
+
+  // Automatic silent refresh when returning to the iPhone app from background
+  useEffect(() => {
+    if (!unlocked) return;
+    const maybeAutoRefresh = () => {
+      if (document.visibilityState && document.visibilityState !== "visible") return;
+      if (captureOpen) return;
+      const nowMs = Date.now();
+      if (nowMs - lastAutoRefreshRef.current < 3000) return;
+      lastAutoRefreshRef.current = nowMs;
+      void handleRefresh(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") maybeAutoRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pageshow", maybeAutoRefresh);
+    window.addEventListener("focus", maybeAutoRefresh);
+    window.addEventListener("online", maybeAutoRefresh);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pageshow", maybeAutoRefresh);
+      window.removeEventListener("focus", maybeAutoRefresh);
+      window.removeEventListener("online", maybeAutoRefresh);
+    };
+  }, [unlocked, captureOpen, handleRefresh]);
+
+  // Smooth pull-to-refresh touch handlers
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (loadingSnap || syncing) return;
+    const el = scrollRef.current;
+    if (!el || el.scrollTop > 2) {
+      pullStartYRef.current = null;
+      return;
+    }
+    pullStartYRef.current = e.touches[0]?.clientY ?? null;
+    pullTriggeredRef.current = false;
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+    if (pullStartYRef.current === null) return;
+    const el = scrollRef.current;
+    if (!el || el.scrollTop > 2) {
+      pullStartYRef.current = null;
+      setPullPx(0);
+      return;
+    }
+    const dy = (e.touches[0]?.clientY ?? pullStartYRef.current) - pullStartYRef.current;
+    if (dy <= 6) {
+      setPullPx(0);
+      return;
+    }
+    // Rubber-band damping capped at 74px
+    const damped = Math.min(74, Math.round((dy - 6) * 0.45));
+    setPullPx(damped);
+    pullTriggeredRef.current = damped >= 52;
+  };
+
+  const handleTouchEnd = () => {
+    if (pullTriggeredRef.current) {
+      void handleRefresh(true);
+    }
+    pullStartYRef.current = null;
+    pullTriggeredRef.current = false;
+    setPullPx(0);
+  };
+
   const handleBackFromReader = useCallback(() => {
     if (readerStack.length <= 1) {
       readerReqRef.current += 1;
@@ -334,7 +508,6 @@ export function MobileApp() {
         void openNoteAtPath(resolved, true);
         return;
       }
-      // Fallback: try direct relative path for 05_journals/ or newly added notes not yet in snapshot
       const clean = target.split("#")[0].trim().replace(/^\.?\//, "");
       if (clean && (clean.includes("/") || clean.endsWith(".md"))) {
         const direct = clean.endsWith(".md") ? clean : `${clean}.md`;
@@ -364,7 +537,7 @@ export function MobileApp() {
     async (req: MobileSaveRequest): Promise<MobileSaveOutcome> => {
       const outcome = await transport.saveNote(req);
       if (outcome.ok) {
-        await loadSnapshot();
+        await loadSnapshot({ forceRefresh: false });
         if (query.trim().length >= 2) {
           void transport.search(query.trim(), 15).then(setSearchRes).catch(() => {});
         }
@@ -394,7 +567,7 @@ export function MobileApp() {
         } else {
           setReaderNote(null);
         }
-        await loadSnapshot();
+        await loadSnapshot({ forceRefresh: false });
         if (query.trim().length >= 2) {
           void transport.search(query.trim(), 15).then(setSearchRes).catch(() => {});
         }
@@ -425,7 +598,7 @@ export function MobileApp() {
       await transport.login(passcodeInput.trim());
       setPasscodeInput("");
       setUnlocked(true);
-      await loadSnapshot();
+      await loadSnapshot({ forceRefresh: false });
     } catch (err) {
       if (err instanceof MobileAuthError && err.status === 429) {
         const secs = err.retryAfterSecs ?? 30;
@@ -447,42 +620,12 @@ export function MobileApp() {
       const rep = await transport.linkMac(serverUrlInput, pairPasscodeInput);
       setPairPasscodeInput("");
       setSyncAuthExpired(false);
-      const msg = `Synced ${rep.pulled} notes, indexed ${rep.total_indexed} in ${rep.index_ms} ms`;
+      const msg = `Synced ${rep.pulled} notes · ${rep.total_indexed} indexed`;
       setLastSyncMsg(msg);
       notify(msg);
-      await loadSnapshot();
+      await loadSnapshot({ forceRefresh: false });
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const handleSyncNow = async () => {
-    if (syncing) return;
-    setSyncing(true);
-    try {
-      const rep = await transport.syncNow();
-      setSyncAuthExpired(false);
-      const parts = [];
-      if (rep.pushed > 0) parts.push(`pushed ${rep.pushed}`);
-      if (rep.pulled > 0) parts.push(`pulled ${rep.pulled}`);
-      if (rep.conflicts_created > 0) parts.push(`${rep.conflicts_created} conflict copy`);
-      const summary =
-        parts.length > 0
-          ? `Synced (${parts.join(", ")}), indexed ${rep.total_indexed} in ${rep.index_ms} ms`
-          : `Up to date · ${rep.total_indexed} notes indexed`;
-      setLastSyncMsg(summary);
-      notify(summary);
-      await loadSnapshot();
-    } catch (err) {
-      if (err instanceof MobileAuthError && err.status === 401) {
-        setSyncAuthExpired(true);
-        setLastSyncMsg("Mac session expired or revoked. Re-enter your passcode below.");
-        notify("Mac session expired. Relink in Sync tab.");
-      } else {
-        notify(err instanceof Error ? err.message : String(err));
-      }
     } finally {
       setSyncing(false);
     }
@@ -503,16 +646,25 @@ export function MobileApp() {
     }
   };
 
-  // Derived note collections
-  const notes = snapshot?.notes ?? [];
-  const rootNotes = useMemo(() => {
-    const order = ["MEMORY.md", "USER.md", "AGENTS.md", "04_progress/active_context.md"];
-    const byPath = new Map(notes.map((n) => [n.rel_path, n]));
-    return order.map((p) => byPath.get(p)).filter((x): x is MobileNoteSummary => Boolean(x));
+  // Derived note collections (templates already excluded server-side and client-side)
+  const notes = useMemo(
+    () =>
+      (snapshot?.notes ?? []).filter(
+        (n) => !n.rel_path.includes("/templates/") && !n.rel_path.startsWith("templates/")
+      ),
+    [snapshot?.notes]
+  );
+
+  const rootByPath = useMemo(() => {
+    const map = new Map<string, MobileNoteSummary>();
+    for (const n of notes) {
+      if (n.folder === "root") map.set(n.rel_path, n);
+    }
+    return map;
   }, [notes]);
 
   const recentNotes = useMemo(
-    () => notes.filter((n) => n.folder !== "skill" && n.folder !== "root").slice(0, 8),
+    () => notes.filter((n) => n.folder !== "skill" && n.folder !== "root").slice(0, 16),
     [notes]
   );
 
@@ -641,7 +793,7 @@ export function MobileApp() {
           </button>
 
           <p className="text-center text-[12px]" style={{ color: "var(--ink-3)" }}>
-            Session uses an HttpOnly SameSite cookie. Nothing is stored in localStorage.
+            Session uses an HttpOnly cookie. Passcode is never stored in localStorage.
           </p>
         </form>
       </div>
@@ -661,43 +813,71 @@ export function MobileApp() {
       : tabTitles[tab];
 
   const syncBadgeDot = (snapshot?.dirty_count ?? 0) > 0 || (snapshot?.conflict_count ?? 0) > 0;
+  const isBusyRefreshing = loadingSnap || syncing;
+
+  const statusText = isBusyRefreshing
+    ? "Updating…"
+    : !isNative
+    ? `${snapshot?.hostname || "Mac"} · ${lastRefreshedSec ? formatRelativeHkt(lastRefreshedSec, clockSec) : "Live"}`
+    : syncConfig?.server_url
+    ? `${syncConfig.linked_mac_name || "Mac"} · ${lastRefreshedSec ? formatRelativeHkt(lastRefreshedSec, clockSec) : "Linked"}`
+    : `Offline · ${notes.length} notes`;
+
+  const statusDotColor = isBusyRefreshing
+    ? "var(--accent)"
+    : !isNative
+    ? "var(--ok)"
+    : syncConfig?.server_url
+    ? "var(--accent)"
+    : "var(--ink-3)";
 
   return (
     <div
       className="mobile-shell h-[100dvh] w-screen flex flex-col overflow-hidden relative"
       style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}
     >
-      {/* Top Safe Area + iOS Large Title Bar */}
+      {/* Crisp Solid Top Header — sits cleanly below iOS status bar with zero blur artifact */}
       <header
-        className="shrink-0 px-4 pb-2.5 flex items-center justify-between gap-3"
-        style={{ paddingTop: "max(env(safe-area-inset-top, 0px), 10px)" }}
+        className="shrink-0 z-20 px-4 pb-2.5 flex items-center justify-between gap-3 transition-colors"
+        style={{
+          paddingTop: "calc(env(safe-area-inset-top, 0px) + 10px)",
+          backgroundColor: "var(--canvas)",
+          borderBottom: scrolled ? "1px solid var(--hairline)" : "1px solid transparent",
+        }}
       >
-        <h1 className="text-[28px] font-semibold tracking-[-0.026em] leading-[1.14]">
-          {tabTitles[tab]}
-        </h1>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => (isNative && syncConfig?.server_url ? void handleSyncNow() : void loadSnapshot())}
-            className="mobile-press h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium cursor-pointer border"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline)",
-              color: "var(--ink-2)",
-            }}
+        <div className="min-w-0">
+          <h1 className="text-[26px] font-semibold tracking-[-0.026em] leading-[1.12]">
+            {tabTitles[tab]}
+          </h1>
+          <div
+            className="mt-0.5 flex items-center gap-1.5 text-[12px] tabular truncate"
+            style={{ color: "var(--ink-3)" }}
           >
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{
-                backgroundColor: !isNative
-                  ? "var(--ok)"
-                  : syncConfig?.server_url
-                  ? "var(--accent)"
-                  : "var(--ink-3)",
-              }}
+              style={{ backgroundColor: statusDotColor }}
             />
-            <span>{!isNative ? "Mac Live" : syncConfig?.linked_mac_name || "Offline"}</span>
+            <span className="truncate">{statusText}</span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleRefresh(true)}
+            disabled={isBusyRefreshing}
+            aria-label="Refresh notes"
+            className="mobile-press w-9 h-9 rounded-full border inline-flex items-center justify-center cursor-pointer disabled:opacity-60"
+            style={{
+              backgroundColor: "var(--surface)",
+              borderColor: "var(--hairline-strong)",
+              color: "var(--ink-2)",
+            }}
+          >
+            <RefreshCw
+              className={`w-[16px] h-[16px] ${isBusyRefreshing ? "animate-spin" : ""}`}
+              strokeWidth={2}
+            />
           </button>
 
           <button
@@ -706,72 +886,98 @@ export function MobileApp() {
               setEditingNote(null);
               setCaptureOpen(true);
             }}
-            aria-label="New note or source"
-            className="mobile-press w-11 h-11 -mr-1.5 inline-flex items-center justify-center cursor-pointer"
+            aria-label="New note"
+            className="mobile-press w-9 h-9 rounded-full inline-flex items-center justify-center text-white cursor-pointer"
+            style={{ backgroundColor: "var(--accent)" }}
           >
-            <span
-              className="w-9 h-9 rounded-full inline-flex items-center justify-center text-white"
-              style={{ backgroundColor: "var(--accent)" }}
-            >
-              <Plus className="w-[19px] h-[19px]" strokeWidth={2.2} />
-            </span>
+            <Plus className="w-[19px] h-[19px]" strokeWidth={2.2} />
           </button>
         </div>
       </header>
 
-      {/* Main Scrollable Content Area */}
+      {/* Main Scrollable Content Area with Pull-to-Refresh */}
       <main
+        ref={scrollRef}
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
         className="flex-1 mobile-scroll px-4"
-        style={{ paddingBottom: "calc(62px + env(safe-area-inset-bottom, 0px) + 20px)" }}
+        style={{ paddingBottom: "calc(78px + env(safe-area-inset-bottom, 0px))" }}
       >
+        {/* Pull-to-Refresh Indicator */}
+        {(pullPx > 8 || isBusyRefreshing) && (
+          <div
+            className="flex items-center justify-center overflow-hidden transition-[height] duration-150"
+            style={{ height: pullPx > 8 ? `${Math.min(44, pullPx)}px` : "32px" }}
+          >
+            <div
+              className="inline-flex items-center gap-1.5 text-[12px] font-medium"
+              style={{ color: "var(--ink-3)" }}
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isBusyRefreshing ? "animate-spin" : ""}`}
+                style={{
+                  transform: !isBusyRefreshing ? `rotate(${Math.min(270, pullPx * 4)}deg)` : undefined,
+                }}
+              />
+              <span>
+                {isBusyRefreshing
+                  ? "Refreshing notes…"
+                  : pullPx >= 52
+                  ? "Release to refresh"
+                  : "Pull to refresh"}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* ============================================================ */}
-        {/* TAB 1: RECALL (SEARCH + ROOT CONTEXT + RECENT ACTIVITY)      */}
+        {/* TAB 1: RECALL (SEARCH + PINNED CONTEXT + RECENT NOTES)       */}
         {/* ============================================================ */}
         {tab === "recall" && (
-          <div className="space-y-5">
-            {/* Sticky Search Bar */}
-            <div className="sticky top-0 z-10 pb-1" style={{ backgroundColor: "var(--canvas)" }}>
-              <div
-                className="h-[44px] rounded-[12px] px-3.5 flex items-center gap-2.5"
-                style={{ backgroundColor: "var(--sidebar)" }}
-              >
-                <Search className="w-[17px] h-[17px] shrink-0" style={{ color: "var(--ink-3)" }} />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search decisions, facts, sources…"
-                  enterKeyHint="search"
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  className="flex-1 bg-transparent outline-none"
-                  style={{ color: "var(--ink)" }}
-                />
-                {query && (
-                  <button
-                    type="button"
-                    onClick={() => setQuery("")}
-                    aria-label="Clear search"
-                    className="w-9 h-9 -mr-2 inline-flex items-center justify-center cursor-pointer"
-                    style={{ color: "var(--ink-3)" }}
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
+          <div className="space-y-5 pt-1">
+            {/* Clean Recessed Search Bar */}
+            <div
+              className="h-[42px] rounded-[12px] px-3.5 flex items-center gap-2.5"
+              style={{ backgroundColor: "var(--sidebar)" }}
+            >
+              <Search className="w-[16px] h-[16px] shrink-0" style={{ color: "var(--ink-3)" }} />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search memory, rules, sources…"
+                enterKeyHint="search"
+                autoCorrect="off"
+                autoCapitalize="none"
+                className="flex-1 bg-transparent outline-none"
+                style={{ color: "var(--ink)" }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="w-8 h-8 -mr-1.5 inline-flex items-center justify-center cursor-pointer"
+                  style={{ color: "var(--ink-3)" }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
             {query.trim().length >= 2 ? (
               <section className="space-y-2">
                 <div
-                  className="px-1 flex items-center justify-between text-[12px] tabular"
+                  className="px-1 flex items-center justify-between text-[12.5px] tabular"
                   style={{ color: "var(--ink-3)" }}
                 >
                   <span>
                     {searching
                       ? "Searching…"
                       : searchRes
-                      ? `${searchRes.hits.length} matches via ${searchRes.mode}`
+                      ? `${searchRes.hits.length} matches`
                       : "No results"}
                   </span>
                   {searchRes && <span>{searchRes.latency_ms} ms</span>}
@@ -779,18 +985,18 @@ export function MobileApp() {
 
                 {!searching && searchRes && searchRes.hits.length === 0 ? (
                   <div
-                    className="rounded-[14px] border px-4 py-8 text-center text-[13.5px]"
+                    className="rounded-[16px] border px-4 py-9 text-center text-[14px]"
                     style={{
                       backgroundColor: "var(--surface)",
                       borderColor: "var(--hairline)",
                       color: "var(--ink-3)",
                     }}
                   >
-                    No matching notes for &ldquo;{query.trim()}&rdquo;
+                    No notes matching &ldquo;{query.trim()}&rdquo;
                   </div>
                 ) : (
                   <div
-                    className="rounded-[14px] border overflow-hidden divide-y"
+                    className="rounded-[16px] border overflow-hidden divide-y"
                     style={{
                       backgroundColor: "var(--surface)",
                       borderColor: "var(--hairline)",
@@ -801,34 +1007,29 @@ export function MobileApp() {
                         key={hit.rel_path}
                         type="button"
                         onClick={() => void openNoteAtPath(hit.rel_path)}
-                        className="mobile-row w-full text-left px-3.5 py-3 min-h-[64px] block cursor-pointer"
+                        className="mobile-row w-full text-left px-4 py-3.5 block cursor-pointer"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-[15px] font-semibold leading-snug line-clamp-1">
+                        <div className="flex items-start justify-between gap-2.5">
+                          <span className="text-[15px] font-medium leading-[1.35] line-clamp-2">
                             {hit.title}
                           </span>
-                          <span
-                            className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium tabular"
-                            style={
-                              hit.match_mode === "hybrid" || hit.match_mode === "semantic"
-                                ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
-                                : { backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }
-                            }
+                          {hit.semantic_sim && (
+                            <span
+                              className="shrink-0 mt-0.5 text-[11.5px] font-medium tabular"
+                              style={{ color: "var(--accent)" }}
+                            >
+                              {Math.round(hit.semantic_sim * 100)}%
+                            </span>
+                          )}
+                        </div>
+                        {hit.snippet && (
+                          <p
+                            className="mt-1 text-[13px] leading-[1.42] line-clamp-2"
+                            style={{ color: "var(--ink-2)" }}
                           >
-                            {hit.semantic_sim
-                              ? `${Math.round(hit.semantic_sim * 100)}%`
-                              : "FTS5"}
-                          </span>
-                        </div>
-                        <p
-                          className="mt-1 text-[13.5px] leading-snug line-clamp-2"
-                          style={{ color: "var(--ink-2)" }}
-                        >
-                          {hit.snippet}
-                        </p>
-                        <div className="mt-1 text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
-                          {hit.rel_path}
-                        </div>
+                            {cleanSnippet(hit.snippet)}
+                          </p>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -836,108 +1037,118 @@ export function MobileApp() {
               </section>
             ) : (
               <>
-                {/* Root Context 2x2 Grid */}
-                {rootNotes.length > 0 && (
+                {/* Compact Horizontal Pinned Strip (replaces bulky 2x2 monospace grid) */}
+                {rootByPath.size > 0 && (
                   <section className="space-y-2">
-                    <div className="px-1 text-[12px] font-semibold uppercase tracking-wide" style={{ color: "var(--ink-3)" }}>
-                      Root Context
+                    <div className="px-1 text-[13px] font-medium" style={{ color: "var(--ink-3)" }}>
+                      Pinned
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {rootNotes.map((rn) => (
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                      {CORE_PILLS.filter((p) => rootByPath.has(p.path)).map((pill) => (
                         <button
-                          key={rn.rel_path}
+                          key={pill.path}
                           type="button"
-                          onClick={() => void openNoteAtPath(rn.rel_path)}
-                          className="mobile-press rounded-[13px] border px-3.5 py-3 min-h-[58px] text-left cursor-pointer"
+                          onClick={() => void openNoteAtPath(pill.path)}
+                          className="mobile-press shrink-0 h-10 px-3.5 rounded-full border inline-flex items-center gap-2 text-[13.5px] font-medium cursor-pointer"
                           style={{
                             backgroundColor: "var(--surface)",
                             borderColor: "var(--hairline)",
+                            color: "var(--ink)",
                           }}
                         >
-                          <div className="text-[13.5px] font-semibold font-mono truncate">
-                            {rn.title}
-                          </div>
-                          <div className="mt-0.5 text-[11.5px] truncate" style={{ color: "var(--ink-3)" }}>
-                            {formatRelativeHkt(rn.mtime_unix) || "Core file"}
-                          </div>
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: pill.dot }}
+                          />
+                          <span>{pill.label}</span>
                         </button>
                       ))}
                     </div>
                   </section>
                 )}
 
-                {/* Recent Notes Activity */}
+                {/* Recent Notes Feed */}
                 <section className="space-y-2">
-                  <div className="px-1 flex items-center justify-between text-[12px]">
-                    <span className="font-semibold uppercase tracking-wide" style={{ color: "var(--ink-3)" }}>
-                      Recent Notes
+                  <div className="px-1 flex items-center justify-between text-[13px]">
+                    <span className="font-medium" style={{ color: "var(--ink-3)" }}>
+                      Recent
                     </span>
-                    <span className="tabular" style={{ color: "var(--ink-3)" }}>
-                      {notes.length} notes
+                    <span className="text-[12px] tabular" style={{ color: "var(--ink-3)" }}>
+                      {notes.filter((n) => n.folder !== "skill").length} notes
                     </span>
                   </div>
 
                   {loadingSnap && !snapshot ? (
-                    <div className="py-10 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
+                    <div className="py-12 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
                       Loading notes…
                     </div>
                   ) : recentNotes.length === 0 ? (
                     <div
-                      className="rounded-[14px] border px-4 py-7 text-center space-y-2"
+                      className="rounded-[16px] border px-5 py-8 text-center space-y-2"
                       style={{
                         backgroundColor: "var(--surface)",
                         borderColor: "var(--hairline)",
                       }}
                     >
-                      <div className="text-[14.5px] font-medium">No local notes yet</div>
+                      <div className="text-[15px] font-medium">No notes yet</div>
                       <p className="text-[13px]" style={{ color: "var(--ink-2)" }}>
                         {isNative
-                          ? "Open the Sync tab to link your Mac mini, or tap + to capture your first offline note."
-                          : "Tap + to save a memory note or research source."}
+                          ? "Link your Mac in the Sync tab, or tap + to write your first note."
+                          : "Tap + above to save a note or research source."}
                       </p>
                     </div>
                   ) : (
                     <div
-                      className="rounded-[14px] border overflow-hidden divide-y"
+                      className="rounded-[16px] border overflow-hidden divide-y"
                       style={{
                         backgroundColor: "var(--surface)",
                         borderColor: "var(--hairline)",
                       }}
                     >
-                      {recentNotes.map((item) => (
-                        <button
-                          key={item.rel_path}
-                          type="button"
-                          onClick={() => void openNoteAtPath(item.rel_path)}
-                          className="mobile-row w-full text-left px-3.5 py-3 min-h-[60px] flex items-center justify-between gap-3 cursor-pointer"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className="text-[15px] font-medium truncate"
-                                style={{ color: "var(--ink)" }}
-                              >
+                      {recentNotes.map((item) => {
+                        const preview = cleanSnippet(item.snippet);
+                        return (
+                          <button
+                            key={item.rel_path}
+                            type="button"
+                            onClick={() => void openNoteAtPath(item.rel_path)}
+                            className="mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
                                 {item.title}
-                              </span>
-                              {item.dirty && (
+                              </div>
+                              {preview && (
+                                <div
+                                  className="text-[13px] leading-[1.4] line-clamp-1"
+                                  style={{ color: "var(--ink-2)" }}
+                                >
+                                  {preview}
+                                </div>
+                              )}
+                              <div
+                                className="flex items-center gap-1.5 text-[12px] tabular pt-0.5"
+                                style={{ color: "var(--ink-3)" }}
+                              >
                                 <span
                                   className="w-1.5 h-1.5 rounded-full shrink-0"
-                                  style={{ backgroundColor: "var(--warn)" }}
+                                  style={{ backgroundColor: noteTypeDotColor(item.note_type, item.folder) }}
                                 />
-                              )}
+                                <span className="capitalize">{item.note_type}</span>
+                                <span>·</span>
+                                <span>{formatRelativeHkt(item.mtime_unix, clockSec)}</span>
+                                {item.dirty && (
+                                  <>
+                                    <span>·</span>
+                                    <span style={{ color: "var(--warn)" }}>Pending sync</span>
+                                  </>
+                                )}
+                              </div>
                             </div>
-                            <div
-                              className="mt-0.5 text-[12px] flex items-center gap-1.5 tabular"
-                              style={{ color: "var(--ink-3)" }}
-                            >
-                              <span className="capitalize">{item.note_type}</span>
-                              <span>·</span>
-                              <span>{formatRelativeHkt(item.mtime_unix)}</span>
-                            </div>
-                          </div>
-                          <ChevronRight className="w-4 h-4 shrink-0" style={{ color: "var(--ink-3)" }} />
-                        </button>
-                      ))}
+                            <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </section>
@@ -947,10 +1158,10 @@ export function MobileApp() {
         )}
 
         {/* ============================================================ */}
-        {/* TAB 2: MEMORY (02_memory/ + ROOT)                            */}
+        {/* TAB 2: MEMORY                                                */}
         {/* ============================================================ */}
         {tab === "memory" && (
-          <div className="space-y-3">
+          <div className="space-y-3.5 pt-1">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
               {(
                 [
@@ -958,7 +1169,7 @@ export function MobileApp() {
                   { id: "decision", label: "Decisions" },
                   { id: "fact", label: "Facts" },
                   { id: "lesson", label: "Lessons" },
-                  { id: "root", label: "Root" },
+                  { id: "root", label: "Pinned" },
                 ] as const
               ).map((chip) => {
                 const active = memFilter === chip.id;
@@ -967,11 +1178,11 @@ export function MobileApp() {
                     key={chip.id}
                     type="button"
                     onClick={() => setMemFilter(chip.id)}
-                    className="mobile-press shrink-0 min-h-[36px] px-3.5 rounded-full text-[13px] font-medium cursor-pointer border"
+                    className="mobile-press shrink-0 h-9 px-3.5 rounded-full text-[13px] font-medium cursor-pointer border"
                     style={{
-                      backgroundColor: active ? "var(--accent)" : "var(--surface)",
-                      borderColor: active ? "var(--accent)" : "var(--hairline)",
-                      color: active ? "#ffffff" : "var(--ink-2)",
+                      backgroundColor: active ? "var(--ink)" : "var(--surface)",
+                      borderColor: active ? "var(--ink)" : "var(--hairline)",
+                      color: active ? "var(--canvas)" : "var(--ink-2)",
                     }}
                   >
                     {chip.label}
@@ -982,7 +1193,7 @@ export function MobileApp() {
               <button
                 type="button"
                 onClick={() => setActiveOnly((v) => !v)}
-                className="mobile-press shrink-0 min-h-[36px] px-3 rounded-full text-[12.5px] font-medium cursor-pointer border"
+                className="mobile-press shrink-0 h-9 px-3 rounded-full text-[12.5px] font-medium cursor-pointer border"
                 style={{
                   backgroundColor: activeOnly ? "var(--ok-soft)" : "var(--surface)",
                   borderColor: "var(--hairline)",
@@ -994,62 +1205,63 @@ export function MobileApp() {
             </div>
 
             <div
-              className="rounded-[14px] border overflow-hidden divide-y"
+              className="rounded-[16px] border overflow-hidden divide-y"
               style={{
                 backgroundColor: "var(--surface)",
                 borderColor: "var(--hairline)",
               }}
             >
               {memoryNotes.length === 0 ? (
-                <div className="px-4 py-8 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
+                <div className="px-4 py-9 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
                   No notes in this filter.
                 </div>
               ) : (
                 memoryNotes.map((n) => {
-                  const badgeStyle =
-                    n.note_type === "decision"
-                      ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
-                      : n.note_type === "fact"
-                      ? { backgroundColor: "var(--ok-soft)", color: "var(--ok)" }
-                      : n.note_type === "lesson"
-                      ? { backgroundColor: "var(--warn-soft)", color: "var(--warn)" }
-                      : { backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" };
+                  const preview = cleanSnippet(n.snippet);
+                  const coreMatch = CORE_PILLS.find((c) => c.path === n.rel_path);
                   return (
                     <button
                       key={n.rel_path}
                       type="button"
                       onClick={() => void openNoteAtPath(n.rel_path)}
-                      className={`mobile-row w-full text-left px-3.5 py-3 min-h-[64px] flex items-center justify-between gap-3 cursor-pointer ${
-                        n.status === "superseded" ? "opacity-60" : ""
+                      className={`mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer ${
+                        n.status === "superseded" ? "opacity-55" : ""
                       }`}
                     >
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="px-2 py-0.5 rounded-full text-[11px] font-semibold capitalize"
-                            style={badgeStyle}
+                        <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
+                          {coreMatch ? coreMatch.label : n.title}
+                        </div>
+                        {preview && (
+                          <div
+                            className="text-[13px] leading-[1.4] line-clamp-1"
+                            style={{ color: "var(--ink-2)" }}
                           >
-                            {n.note_type}
-                          </span>
-                          {n.status === "superseded" && (
-                            <span className="text-[11px]" style={{ color: "var(--warn)" }}>
-                              Superseded
-                            </span>
-                          )}
-                          <span className="text-[11.5px] tabular" style={{ color: "var(--ink-3)" }}>
-                            {formatRelativeHkt(n.mtime_unix)}
-                          </span>
-                        </div>
-                        <div className="text-[15px] font-semibold leading-snug truncate">
-                          {n.title}
-                        </div>
-                        {n.snippet && (
-                          <div className="text-[13px] truncate" style={{ color: "var(--ink-2)" }}>
-                            {n.snippet}
+                            {preview}
                           </div>
                         )}
+                        <div
+                          className="flex items-center gap-1.5 text-[12px] tabular pt-0.5"
+                          style={{ color: "var(--ink-3)" }}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: noteTypeDotColor(n.note_type, n.folder) }}
+                          />
+                          <span className="capitalize">
+                            {n.note_type === "root" ? "Pinned" : n.note_type}
+                          </span>
+                          {n.status === "superseded" && (
+                            <>
+                              <span>·</span>
+                              <span style={{ color: "var(--warn)" }}>Superseded</span>
+                            </>
+                          )}
+                          <span>·</span>
+                          <span>{formatRelativeHkt(n.mtime_unix, clockSec)}</span>
+                        </div>
                       </div>
-                      <ChevronRight className="w-4 h-4 shrink-0" style={{ color: "var(--ink-3)" }} />
+                      <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
                     </button>
                   );
                 })
@@ -1059,10 +1271,10 @@ export function MobileApp() {
         )}
 
         {/* ============================================================ */}
-        {/* TAB 3: SOURCES (06_sources/ + 03_skills/ SEGMENTED)          */}
+        {/* TAB 3: SOURCES & SKILLS                                      */}
         {/* ============================================================ */}
         {tab === "sources" && (
-          <div className="space-y-3.5">
+          <div className="space-y-3.5 pt-1">
             <div
               className="h-9 p-0.5 rounded-[10px] grid grid-cols-2 gap-0.5"
               style={{ backgroundColor: "var(--sidebar)" }}
@@ -1074,7 +1286,7 @@ export function MobileApp() {
                 style={{
                   backgroundColor: srcSegment === "sources" ? "var(--surface)" : "transparent",
                   color: srcSegment === "sources" ? "var(--ink)" : "var(--ink-2)",
-                  boxShadow: srcSegment === "sources" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                  boxShadow: srcSegment === "sources" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
                 }}
               >
                 Sources ({sourceNotes.length})
@@ -1086,7 +1298,7 @@ export function MobileApp() {
                 style={{
                   backgroundColor: srcSegment === "skills" ? "var(--surface)" : "transparent",
                   color: srcSegment === "skills" ? "var(--ink)" : "var(--ink-2)",
-                  boxShadow: srcSegment === "skills" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                  boxShadow: srcSegment === "skills" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
                 }}
               >
                 Skills ({skillNotes.length})
@@ -1100,7 +1312,7 @@ export function MobileApp() {
                     <button
                       type="button"
                       onClick={() => setSrcTag("all")}
-                      className="mobile-press shrink-0 min-h-[34px] px-3 rounded-full text-[12.5px] font-medium cursor-pointer border"
+                      className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-medium cursor-pointer border"
                       style={{
                         backgroundColor: srcTag === "all" ? "#0d9488" : "var(--surface)",
                         borderColor: srcTag === "all" ? "#0d9488" : "var(--hairline)",
@@ -1114,7 +1326,7 @@ export function MobileApp() {
                         key={t}
                         type="button"
                         onClick={() => setSrcTag(t)}
-                        className="mobile-press shrink-0 min-h-[34px] px-3 rounded-full text-[12.5px] font-mono cursor-pointer border"
+                        className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-mono cursor-pointer border"
                         style={{
                           backgroundColor: srcTag === t ? "#0d9488" : "var(--surface)",
                           borderColor: srcTag === t ? "#0d9488" : "var(--hairline)",
@@ -1128,59 +1340,62 @@ export function MobileApp() {
                 )}
 
                 <div
-                  className="rounded-[14px] border overflow-hidden divide-y"
+                  className="rounded-[16px] border overflow-hidden divide-y"
                   style={{
                     backgroundColor: "var(--surface)",
                     borderColor: "var(--hairline)",
                   }}
                 >
                   {filteredSources.length === 0 ? (
-                    <div className="px-4 py-8 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
-                      No organized sources yet. Tap + to file a paper, article, or book note into 06_sources/.
+                    <div className="px-4 py-9 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
+                      No organized sources yet. Tap + above to file a paper, article, or book note.
                     </div>
                   ) : (
-                    filteredSources.map((s) => (
-                      <button
-                        key={s.rel_path}
-                        type="button"
-                        onClick={() => void openNoteAtPath(s.rel_path)}
-                        className="mobile-row w-full text-left px-3.5 py-3 min-h-[64px] flex items-center justify-between gap-3 cursor-pointer"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="text-[15px] font-semibold leading-snug line-clamp-2">
-                            {s.title}
-                          </div>
-                          {s.snippet && (
-                            <div className="text-[13px] line-clamp-2" style={{ color: "var(--ink-2)" }}>
-                              {s.snippet}
+                    filteredSources.map((s) => {
+                      const preview = cleanSnippet(s.snippet);
+                      return (
+                        <button
+                          key={s.rel_path}
+                          type="button"
+                          onClick={() => void openNoteAtPath(s.rel_path)}
+                          className="mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
+                              {s.title}
                             </div>
-                          )}
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: "var(--ink-3)" }}>
-                            {s.tags.slice(0, 3).map((t) => (
-                              <span key={t} className="font-mono">
-                                #{t}
-                              </span>
-                            ))}
-                            <span>·</span>
-                            <span className="tabular">{formatRelativeHkt(s.mtime_unix)}</span>
+                            {preview && (
+                              <div className="text-[13px] leading-[1.4] line-clamp-2" style={{ color: "var(--ink-2)" }}>
+                                {preview}
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] pt-0.5" style={{ color: "var(--ink-3)" }}>
+                              {s.tags.slice(0, 3).map((t) => (
+                                <span key={t} className="font-mono">
+                                  #{t}
+                                </span>
+                              ))}
+                              {s.tags.length > 0 && <span>·</span>}
+                              <span className="tabular">{formatRelativeHkt(s.mtime_unix, clockSec)}</span>
+                            </div>
                           </div>
-                        </div>
-                        <ChevronRight className="w-4 h-4 shrink-0" style={{ color: "var(--ink-3)" }} />
-                      </button>
-                    ))
+                          <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </>
             ) : (
               <div
-                className="rounded-[14px] border overflow-hidden divide-y"
+                className="rounded-[16px] border overflow-hidden divide-y"
                 style={{
                   backgroundColor: "var(--surface)",
                   borderColor: "var(--hairline)",
                 }}
               >
                 {skillNotes.length === 0 ? (
-                  <div className="px-4 py-8 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
+                  <div className="px-4 py-9 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
                     No skills synced yet.
                   </div>
                 ) : (
@@ -1189,9 +1404,9 @@ export function MobileApp() {
                       key={sk.rel_path}
                       type="button"
                       onClick={() => void openNoteAtPath(sk.rel_path)}
-                      className="mobile-row w-full text-left px-3.5 py-3 min-h-[62px] flex items-center justify-between gap-3 cursor-pointer"
+                      className="mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
                     >
-                      <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center gap-2">
                           <span
                             className="w-2 h-2 rounded-full shrink-0"
@@ -1199,15 +1414,15 @@ export function MobileApp() {
                               backgroundColor: sk.status === "active" ? "var(--ok)" : "var(--err)",
                             }}
                           />
-                          <span className="text-[14px] font-mono font-semibold truncate">
+                          <span className="text-[14.5px] font-mono font-medium truncate">
                             {sk.title}
                           </span>
                         </div>
-                        <div className="text-[13px] line-clamp-2" style={{ color: "var(--ink-2)" }}>
+                        <div className="text-[13px] leading-[1.4] line-clamp-2" style={{ color: "var(--ink-2)" }}>
                           {sk.snippet}
                         </div>
                       </div>
-                      <ChevronRight className="w-4 h-4 shrink-0" style={{ color: "var(--ink-3)" }} />
+                      <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
                     </button>
                   ))
                 )}
@@ -1217,15 +1432,14 @@ export function MobileApp() {
         )}
 
         {/* ============================================================ */}
-        {/* TAB 4: SYNC (NATIVE iOS PAIRING OR /app LIVE MAC STATUS)     */}
+        {/* TAB 4: SYNC                                                  */}
         {/* ============================================================ */}
         {tab === "sync" && (
-          <div className="space-y-4">
+          <div className="space-y-4 pt-1">
             {isNative ? (
               <>
-                {/* Offline Vault & Sync Now Card */}
                 <section
-                  className="rounded-[14px] border p-4 space-y-3"
+                  className="rounded-[16px] border p-4 space-y-3"
                   style={{
                     backgroundColor: "var(--surface)",
                     borderColor: "var(--hairline)",
@@ -1237,7 +1451,7 @@ export function MobileApp() {
                         {syncConfig?.linked_mac_name || "Offline iPhone Memory"}
                       </div>
                       <div className="text-[12.5px] tabular" style={{ color: "var(--ink-2)" }}>
-                        {notes.length} notes indexed locally · {snapshot?.dirty_count ?? 0} pending edits
+                        {notes.length} notes on device · {snapshot?.dirty_count ?? 0} pending edits
                       </div>
                     </div>
                     <span
@@ -1262,7 +1476,7 @@ export function MobileApp() {
                   {lastSyncMsg && (
                     <div
                       className="px-3 py-2 rounded-[10px] text-[12.5px]"
-                      style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink-2)" }}
+                      style={{ backgroundColor: "var(--canvas)", color: "var(--ink-2)" }}
                     >
                       {lastSyncMsg}
                     </div>
@@ -1273,28 +1487,27 @@ export function MobileApp() {
                       type="button"
                       onClick={() => void handleSyncNow()}
                       disabled={syncing}
-                      className="mobile-press w-full h-12 rounded-[12px] text-[15px] font-semibold btn-primary inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      className="mobile-press w-full h-11 rounded-[11px] text-[14.5px] font-semibold btn-primary inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-4 h-4 ${syncing ? "animate-spin" : ""}`} />
-                      <span>{syncing ? "Syncing with Mac…" : "Sync Now"}</span>
+                      <span>{syncing ? "Syncing with Mac…" : "Sync now"}</span>
                     </button>
                   )}
                 </section>
 
-                {/* Link Mac mini Form */}
                 <form
                   onSubmit={handleLinkMac}
-                  className="rounded-[14px] border p-4 space-y-3"
+                  className="rounded-[16px] border p-4 space-y-3"
                   style={{
                     backgroundColor: "var(--surface)",
                     borderColor: "var(--hairline)",
                   }}
                 >
                   <div className="text-[14.5px] font-semibold">
-                    {syncConfig?.server_url ? "Reconnect Mac mini" : "Link Your Mac mini"}
+                    {syncConfig?.server_url ? "Reconnect Mac" : "Link your Mac"}
                   </div>
                   <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--ink-2)" }}>
-                    Enter your MemoryDeck HTTPS link and passcode to sync notes locally for instant offline search and push mobile edits back.
+                    Enter your MemoryDeck HTTPS address and passcode to keep notes synced offline.
                   </p>
                   <input
                     type="url"
@@ -1343,17 +1556,16 @@ export function MobileApp() {
                   </div>
                 </form>
 
-                {/* Conflict Copies (if any) */}
                 {conflictNotes.length > 0 && (
                   <section
-                    className="rounded-[14px] border overflow-hidden divide-y"
+                    className="rounded-[16px] border overflow-hidden divide-y"
                     style={{
                       backgroundColor: "var(--surface)",
                       borderColor: "var(--hairline)",
                     }}
                   >
-                    <div className="px-4 py-2.5 text-[12px] font-semibold" style={{ color: "var(--warn)" }}>
-                      Sync Conflict Copies ({conflictNotes.length})
+                    <div className="px-4 py-2.5 text-[12.5px] font-medium" style={{ color: "var(--warn)" }}>
+                      Sync conflicts ({conflictNotes.length})
                     </div>
                     {conflictNotes.map((cn) => (
                       <button
@@ -1363,7 +1575,7 @@ export function MobileApp() {
                         className="mobile-row w-full text-left px-4 py-3 flex items-center justify-between gap-2 cursor-pointer"
                       >
                         <span className="font-mono text-[12.5px] truncate">{cn.rel_path}</span>
-                        <ChevronRight className="w-4 h-4 shrink-0" style={{ color: "var(--ink-3)" }} />
+                        <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
                       </button>
                     ))}
                   </section>
@@ -1371,9 +1583,9 @@ export function MobileApp() {
               </>
             ) : (
               <>
-                {/* Live Mac Vault Status (/app web mode) */}
+                {/* Live Mac Connection Card */}
                 <section
-                  className="rounded-[14px] border p-4 space-y-3"
+                  className="rounded-[16px] border p-4 space-y-3.5"
                   style={{
                     backgroundColor: "var(--surface)",
                     borderColor: "var(--hairline)",
@@ -1382,101 +1594,76 @@ export function MobileApp() {
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="text-[15.5px] font-semibold">
-                        {snapshot?.hostname || "Mac mini"}
+                        {snapshot?.hostname || "Primary Mac"}
                       </div>
                       <div className="text-[12.5px] tabular" style={{ color: "var(--ink-2)" }}>
                         {snapshot?.engine.model_ready
                           ? `Smart Search (${snapshot.engine.active_model ?? "vectors"})`
-                          : "Local Keyword Search"}
+                          : "Keyword Search"}
                       </div>
                     </div>
                     <span
                       className="px-2.5 py-1 rounded-full text-[11.5px] font-semibold"
                       style={{ backgroundColor: "var(--ok-soft)", color: "var(--ok)" }}
                     >
-                      Live
+                      Connected
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5 pt-1 tabular">
+                  <div className="grid grid-cols-2 gap-2.5 tabular">
                     <div
-                      className="rounded-[10px] p-2.5"
+                      className="rounded-[12px] p-3"
                       style={{ backgroundColor: "var(--canvas)" }}
                     >
-                      <div className="text-[11.5px]" style={{ color: "var(--ink-3)" }}>
-                        Indexed Notes
+                      <div className="text-[12px]" style={{ color: "var(--ink-3)" }}>
+                        Notes
                       </div>
-                      <div className="text-[17px] font-semibold">{snapshot?.engine.indexed_notes ?? notes.length}</div>
+                      <div className="text-[19px] font-semibold leading-tight mt-0.5">
+                        {snapshot?.engine.indexed_notes ?? notes.length}
+                      </div>
                     </div>
                     <div
-                      className="rounded-[10px] p-2.5"
+                      className="rounded-[12px] p-3"
                       style={{ backgroundColor: "var(--canvas)" }}
                     >
-                      <div className="text-[11.5px]" style={{ color: "var(--ink-3)" }}>
-                        Semantic Vectors
+                      <div className="text-[12px]" style={{ color: "var(--ink-3)" }}>
+                        Semantic vectors
                       </div>
-                      <div className="text-[17px] font-semibold">{snapshot?.engine.indexed_vectors ?? 0}</div>
+                      <div className="text-[19px] font-semibold leading-tight mt-0.5">
+                        {snapshot?.engine.indexed_vectors ?? 0}
+                      </div>
                     </div>
                   </div>
 
-                  {snapshot?.budgets && (
-                    <div className="pt-2 border-t space-y-2.5 text-[12px] tabular" style={{ borderColor: "var(--hairline)" }}>
-                      <div>
-                        <div className="flex justify-between mb-1">
-                          <span style={{ color: "var(--ink-2)" }}>Compact MEMORY.md</span>
-                          <span style={{ color: snapshot.budgets.hermes_memory_over_budget ? "var(--err)" : "var(--ink)" }}>
-                            {snapshot.budgets.hermes_memory_chars} / {snapshot.budgets.hermes_memory_limit}
-                          </span>
-                        </div>
-                        <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: "var(--surface-subtle)" }}>
-                          <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${Math.min(100, (snapshot.budgets.hermes_memory_chars / Math.max(1, snapshot.budgets.hermes_memory_limit)) * 100)}%`,
-                              backgroundColor: snapshot.budgets.hermes_memory_over_budget ? "var(--err)" : "var(--accent)",
-                            }}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="flex justify-between mb-1">
-                          <span style={{ color: "var(--ink-2)" }}>Compact USER.md</span>
-                          <span style={{ color: snapshot.budgets.hermes_user_over_budget ? "var(--err)" : "var(--ink)" }}>
-                            {snapshot.budgets.hermes_user_chars} / {snapshot.budgets.hermes_user_limit}
-                          </span>
-                        </div>
-                        <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: "var(--surface-subtle)" }}>
-                          <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${Math.min(100, (snapshot.budgets.hermes_user_chars / Math.max(1, snapshot.budgets.hermes_user_limit)) * 100)}%`,
-                              backgroundColor: snapshot.budgets.hermes_user_over_budget ? "var(--err)" : "var(--ok)",
-                            }}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleRefresh(true)}
+                    disabled={isBusyRefreshing}
+                    className="mobile-press w-full h-11 rounded-[11px] text-[14.5px] font-semibold btn-primary inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isBusyRefreshing ? "animate-spin" : ""}`} />
+                    <span>{isBusyRefreshing ? "Refreshing from Mac…" : "Refresh notes from Mac"}</span>
+                  </button>
                 </section>
 
-                {/* Linked Macs & OAuth Cloud Apps */}
+                {/* Linked Macs & Cloud Apps */}
                 {((snapshot?.devices.length ?? 0) > 0 || (snapshot?.oauth_clients.length ?? 0) > 0) && (
                   <section
-                    className="rounded-[14px] border overflow-hidden divide-y"
+                    className="rounded-[16px] border overflow-hidden divide-y"
                     style={{
                       backgroundColor: "var(--surface)",
                       borderColor: "var(--hairline)",
                     }}
                   >
-                    <div className="px-4 py-2.5 text-[12px] font-semibold uppercase tracking-wide" style={{ color: "var(--ink-3)" }}>
-                      Linked Devices &amp; Cloud Apps
+                    <div className="px-4 py-2.5 text-[12.5px] font-medium" style={{ color: "var(--ink-3)" }}>
+                      Connected devices &amp; apps
                     </div>
                     {(snapshot?.devices ?? []).map((d) => (
                       <div key={d.device_name} className="px-4 py-3 flex items-center justify-between">
                         <div>
-                          <div className="text-[14px] font-medium">{d.device_name}</div>
+                          <div className="text-[14.5px] font-medium">{d.device_name}</div>
                           <div className="text-[12px]" style={{ color: "var(--ink-3)" }}>
-                            {d.role === "primary_historian" ? "Primary Host" : "Companion Mac"} · {d.notes_count} notes
+                            {d.role === "primary_historian" ? "Primary Mac" : "Companion Mac"} · {d.notes_count} notes
                           </div>
                         </div>
                         <span className="text-[12px] font-medium" style={{ color: "var(--ok)" }}>
@@ -1487,9 +1674,9 @@ export function MobileApp() {
                     {(snapshot?.oauth_clients ?? []).map((c) => (
                       <div key={c.client_name} className="px-4 py-3 flex items-center justify-between">
                         <div>
-                          <div className="text-[14px] font-medium">{c.client_name}</div>
+                          <div className="text-[14.5px] font-medium">{c.client_name}</div>
                           <div className="text-[12px]" style={{ color: "var(--ink-3)" }}>
-                            OAuth 2.1 · {c.active_tokens} active token(s)
+                            Connected app · {c.active_tokens} active session{c.active_tokens === 1 ? "" : "s"}
                           </div>
                         </div>
                         <span className="text-[12px] font-medium" style={{ color: "var(--accent)" }}>
@@ -1502,16 +1689,16 @@ export function MobileApp() {
 
                 {!isStandalonePwa && (
                   <div
-                    className="rounded-[14px] border p-3.5 text-[13px] leading-relaxed"
+                    className="rounded-[16px] border p-4 text-[13px] leading-relaxed"
                     style={{
                       backgroundColor: "var(--surface)",
                       borderColor: "var(--hairline)",
                       color: "var(--ink-2)",
                     }}
                   >
-                    <strong style={{ color: "var(--ink)" }}>Install on iPhone:</strong> In Safari tap the{" "}
-                    <strong style={{ color: "var(--ink)" }}>Share</strong> button, then choose{" "}
-                    <strong style={{ color: "var(--ink)" }}>Add to Home Screen</strong> for a full screen app experience.
+                    <strong style={{ color: "var(--ink)" }}>Add to Home Screen:</strong> In Safari tap{" "}
+                    <strong style={{ color: "var(--ink)" }}>Share</strong>, then{" "}
+                    <strong style={{ color: "var(--ink)" }}>Add to Home Screen</strong>.
                   </div>
                 )}
               </>
@@ -1519,13 +1706,13 @@ export function MobileApp() {
 
             {/* Appearance Selector */}
             <section
-              className="rounded-[14px] border p-4 space-y-2.5"
+              className="rounded-[16px] border p-4 space-y-2.5"
               style={{
                 backgroundColor: "var(--surface)",
                 borderColor: "var(--hairline)",
               }}
             >
-              <div className="text-[13.5px] font-semibold">Appearance</div>
+              <div className="text-[13.5px] font-medium">Appearance</div>
               <div
                 className="h-9 p-0.5 rounded-[10px] grid grid-cols-3 gap-0.5"
                 style={{ backgroundColor: "var(--sidebar)" }}
@@ -1539,7 +1726,7 @@ export function MobileApp() {
                     style={{
                       backgroundColor: themePref === mode ? "var(--surface)" : "transparent",
                       color: themePref === mode ? "var(--ink)" : "var(--ink-2)",
-                      boxShadow: themePref === mode ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                      boxShadow: themePref === mode ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
                     }}
                   >
                     {mode}
@@ -1553,7 +1740,7 @@ export function MobileApp() {
               <button
                 type="button"
                 onClick={() => void handleLogout()}
-                className="mobile-press w-full h-12 rounded-[14px] border text-[15px] font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
+                className="mobile-press w-full h-11 rounded-[14px] border text-[14.5px] font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
                 style={{
                   backgroundColor: "var(--surface)",
                   borderColor: "var(--hairline)",
@@ -1561,21 +1748,21 @@ export function MobileApp() {
                 }}
               >
                 <Lock className="w-4 h-4" />
-                <span>Lock Session</span>
+                <span>Lock session</span>
               </button>
             )}
           </div>
         )}
       </main>
 
-      {/* Frosted Bottom Tab Bar (hidden while CaptureSheet is open so iOS keyboard never collides) */}
+      {/* Clean Frosted Bottom Tab Bar */}
       {!captureOpen && (
         <nav
           aria-label="Primary navigation"
-          className="mobile-frosted-bar fixed inset-x-0 bottom-0 z-30 border-t grid grid-cols-4"
+          className="mobile-frosted-bar fixed inset-x-0 bottom-0 z-30 border-t grid grid-cols-4 pt-1"
           style={{
-            borderColor: "var(--hairline-strong)",
-            paddingBottom: "env(safe-area-inset-bottom, 0px)",
+            borderColor: "var(--hairline)",
+            paddingBottom: "max(env(safe-area-inset-bottom, 0px), 6px)",
           }}
         >
           {(
@@ -1593,14 +1780,17 @@ export function MobileApp() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className="mobile-press min-h-[54px] flex flex-col items-center justify-center gap-0.5 cursor-pointer relative"
+                className="mobile-press min-h-[50px] flex flex-col items-center justify-center gap-0.5 cursor-pointer relative"
                 style={{ color: active ? "var(--accent)" : "var(--ink-3)" }}
               >
-                <span className="relative">
-                  <Icon className="w-[21px] h-[21px]" strokeWidth={active ? 2.1 : 1.75} />
+                <span
+                  className="relative px-3.5 py-1 rounded-full transition-colors"
+                  style={{ backgroundColor: active ? "var(--accent-soft)" : "transparent" }}
+                >
+                  <Icon className="w-[19px] h-[19px]" strokeWidth={active ? 2.15 : 1.75} />
                   {item.id === "sync" && syncBadgeDot && (
                     <span
-                      className="w-2 h-2 rounded-full absolute -top-0.5 -right-1"
+                      className="w-2 h-2 rounded-full absolute top-0.5 right-2"
                       style={{ backgroundColor: "var(--warn)" }}
                     />
                   )}
@@ -1619,6 +1809,11 @@ export function MobileApp() {
           loading={loadingReader}
           backLabel={backLabel}
           onBack={handleBackFromReader}
+          onRefresh={() => {
+            if (readerStack.length > 0) {
+              void openNoteAtPath(readerStack[readerStack.length - 1], false);
+            }
+          }}
           onOpenWikilink={handleWikilink}
           onEdit={(n) => {
             setEditingNote(n);
@@ -1642,19 +1837,22 @@ export function MobileApp() {
         />
       )}
 
-      {/* Quiet Toast */}
+      {/* Quiet Compact Toast Pill */}
       {toast && (
         <div
-          className="animate-toast-in fixed left-4 right-4 z-50 mx-auto max-w-[360px] px-4 py-2.5 rounded-xl border text-[13px] font-medium text-center"
-          style={{
-            bottom: "calc(68px + env(safe-area-inset-bottom, 0px))",
-            backgroundColor: "var(--ink)",
-            borderColor: "var(--hairline-strong)",
-            color: "var(--canvas)",
-            boxShadow: "var(--shadow-popover)",
-          }}
+          className="animate-toast-in fixed inset-x-0 z-50 flex justify-center pointer-events-none px-4"
+          style={{ bottom: "calc(72px + env(safe-area-inset-bottom, 0px))" }}
         >
-          {toast}
+          <div
+            className="px-4 py-2 rounded-full text-[12.5px] font-medium text-center max-w-[300px] truncate"
+            style={{
+              backgroundColor: "var(--ink)",
+              color: "var(--canvas)",
+              boxShadow: "var(--shadow-popover)",
+            }}
+          >
+            {toast}
+          </div>
         </div>
       )}
     </div>

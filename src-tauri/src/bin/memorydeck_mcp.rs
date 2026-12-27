@@ -1391,7 +1391,7 @@ fn run_streamable_http(opts: CliOpts) {
                 write_bytes_resp(
                     "200 OK",
                     "text/html; charset=utf-8",
-                    "Cache-Control: no-cache\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n",
+                    "Cache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n",
                     MOBILE_PWA_HTML.as_bytes(),
                 );
                 return;
@@ -1404,8 +1404,8 @@ fn run_streamable_http(opts: CliOpts) {
                     "start_url": "/app",
                     "scope": "/app",
                     "display": "standalone",
-                    "background_color": "#fbfbfa",
-                    "theme_color": "#fbfbfa",
+                    "background_color": "#f4f4f1",
+                    "theme_color": "#f4f4f1",
                     "icons": [
                         {
                             "src": "/app/icon.png",
@@ -1630,8 +1630,17 @@ fn run_streamable_http(opts: CliOpts) {
                     return;
                 }
 
-                // 3. GET /api/mobile/snapshot
+                // 3. GET /api/mobile/snapshot (incremental index sync when ?refresh=1)
                 if method == "GET" && norm_path == "/api/mobile/snapshot" {
+                    let params = parse_form_urlencoded(query_str);
+                    if params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false) {
+                        let _ = index_vault_hybrid_if_changed(
+                            &opts_ref.vault,
+                            &opts_ref.index_dir,
+                            Some(&opts_ref.ollama_url),
+                            Some(&opts_ref.embed_model),
+                        );
+                    }
                     let empty_dirty = HashSet::new();
                     let snap = build_mobile_snapshot(
                         &opts_ref.vault,
