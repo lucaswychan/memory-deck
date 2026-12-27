@@ -11,13 +11,16 @@
 
   --ink: #12181f;
   --ink-2: #4a5562;
-  --ink-3: #768290;
+  --ink-3: #5b6775;
 
   --accent: #0e567d;
   --accent-hover: #0a4362;
+  --accent-solid: #0e567d;
+  --accent-solid-hover: #0a4362;
   --accent-soft: rgba(14, 86, 125, 0.09);
-  --accent-sources: #9e5214;
-  --accent-sources-soft: rgba(158, 82, 20, 0.1);
+  --accent-sources: #6b3a6e;
+  --accent-sources-solid: #6b3a6e;
+  --accent-sources-soft: rgba(107, 58, 110, 0.1);
 
   --hairline: rgba(15, 30, 46, 0.075);
   --hairline-strong: rgba(15, 30, 46, 0.14);
@@ -25,9 +28,11 @@
 
   --ok: #157a4c;
   --ok-soft: rgba(21, 122, 76, 0.09);
-  --warn: #a15c07;
-  --warn-soft: rgba(161, 92, 7, 0.1);
+  --warn: #9c5606;
+  --warn-solid: #9c5606;
+  --warn-soft: rgba(156, 86, 6, 0.1);
   --err: #be2424;
+  --err-solid: #be2424;
   --err-soft: rgba(190, 36, 36, 0.09);
 }
 
@@ -42,13 +47,16 @@ html.dark {
 
   --ink: #eaeff4;
   --ink-2: #9ba6b2;
-  --ink-3: #687380;
+  --ink-3: #828e9c;
 
   --accent: #56abd9;
   --accent-hover: #72bce3;
+  --accent-solid: #146896;
+  --accent-solid-hover: #197cb1;
   --accent-soft: rgba(86, 171, 217, 0.14);
-  --accent-sources: #e59850;
-  --accent-sources-soft: rgba(229, 152, 80, 0.14);
+  --accent-sources: #c695ca;
+  --accent-sources-solid: #7c4380;
+  --accent-sources-soft: rgba(198, 149, 202, 0.14);
 
   --hairline: rgba(226, 236, 245, 0.08);
   --hairline-strong: rgba(226, 236, 245, 0.15);
@@ -57,8 +65,10 @@ html.dark {
   --ok: #34c77b;
   --ok-soft: rgba(52, 199, 123, 0.13);
   --warn: #f0a429;
+  --warn-solid: #9c5606;
   --warn-soft: rgba(240, 164, 41, 0.13);
   --err: #f26464;
+  --err-solid: #c42b2b;
   --err-soft: rgba(242, 100, 100, 0.13);
 }
 
@@ -180,19 +190,12 @@ html.dark {
 }
 
 .btn-primary {
-  background-color: var(--accent);
+  background-color: var(--accent-solid);
   color: #ffffff;
   transition: background-color 110ms ease, opacity 110ms ease;
 }
 .btn-primary:hover:not(:disabled) {
-  background-color: var(--accent-hover);
-}
-html.dark .btn-primary {
-  background-color: #146896;
-  color: #ffffff;
-}
-html.dark .btn-primary:hover:not(:disabled) {
-  background-color: #197cb1;
+  background-color: var(--accent-solid-hover);
 }
 
 .btn-subtle {
@@ -226,7 +229,7 @@ html.dark .btn-primary:hover:not(:disabled) {
   cursor: pointer;
 }
 .switch-track[data-checked="true"] {
-  background-color: var(--accent);
+  background-color: var(--accent-solid);
 }
 .switch-thumb {
   width: 13px;

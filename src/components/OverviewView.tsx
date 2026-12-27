@@ -848,7 +848,7 @@ export function OverviewView({
                     disabled={deletingDrawer}
                     onClick={handleDeleteFromDrawer}
                     className="h-7 px-3 rounded-md font-medium text-white cursor-pointer disabled:opacity-50"
-                    style={{ backgroundColor: "var(--err)" }}
+                    style={{ backgroundColor: "var(--err-solid)" }}
                   >
                     {deletingDrawer ? "Deleting…" : "Delete"}
                   </button>

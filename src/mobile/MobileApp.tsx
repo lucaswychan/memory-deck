@@ -888,7 +888,7 @@ export function MobileApp() {
             }}
             aria-label="New note"
             className="mobile-press w-9 h-9 rounded-full inline-flex items-center justify-center text-white cursor-pointer"
-            style={{ backgroundColor: "var(--accent)" }}
+            style={{ backgroundColor: "var(--accent-solid)" }}
           >
             <Plus className="w-[19px] h-[19px]" strokeWidth={2.2} />
           </button>
@@ -1314,8 +1314,8 @@ export function MobileApp() {
                       onClick={() => setSrcTag("all")}
                       className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-medium cursor-pointer border"
                       style={{
-                        backgroundColor: srcTag === "all" ? "var(--accent-sources)" : "var(--surface)",
-                        borderColor: srcTag === "all" ? "var(--accent-sources)" : "var(--hairline)",
+                        backgroundColor: srcTag === "all" ? "var(--accent-sources-solid)" : "var(--surface)",
+                        borderColor: srcTag === "all" ? "var(--accent-sources-solid)" : "var(--hairline)",
                         color: srcTag === "all" ? "#ffffff" : "var(--ink-2)",
                       }}
                     >
@@ -1328,8 +1328,8 @@ export function MobileApp() {
                         onClick={() => setSrcTag(t)}
                         className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-mono cursor-pointer border"
                         style={{
-                          backgroundColor: srcTag === t ? "var(--accent-sources)" : "var(--surface)",
-                          borderColor: srcTag === t ? "var(--accent-sources)" : "var(--hairline)",
+                          backgroundColor: srcTag === t ? "var(--accent-sources-solid)" : "var(--surface)",
+                          borderColor: srcTag === t ? "var(--accent-sources-solid)" : "var(--hairline)",
                           color: srcTag === t ? "#ffffff" : "var(--ink-2)",
                         }}
                       >

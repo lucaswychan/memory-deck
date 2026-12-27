@@ -523,7 +523,7 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
                       className={`text-xs px-2 py-1 rounded cursor-pointer ${
                         confirmingRm ? "text-white font-medium" : "btn-ghost"
                       }`}
-                      style={confirmingRm ? { backgroundColor: "var(--err)" } : undefined}
+                      style={confirmingRm ? { backgroundColor: "var(--err-solid)" } : undefined}
                     >
                       {confirmingRm ? "Confirm remove" : "Remove"}
                     </button>

@@ -680,7 +680,7 @@ function DashboardApp() {
                   commitNavigation(pendingNav.tab, pendingNav.path, pendingNav.createIntent)
                 }
                 className="h-7 px-2.5 rounded-md cursor-pointer font-medium text-white"
-                style={{ backgroundColor: "var(--err)" }}
+                style={{ backgroundColor: "var(--err-solid)" }}
               >
                 Discard &amp; switch
               </button>

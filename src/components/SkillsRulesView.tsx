@@ -696,7 +696,7 @@ export function SkillsRulesView({
                   onClick={handleAutoQuoteFix}
                   disabled={saving}
                   className="h-7 px-2.5 rounded-md text-white font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                  style={{ backgroundColor: "var(--err)" }}
+                  style={{ backgroundColor: "var(--err-solid)" }}
                 >
                   <Wrench className="w-3 h-3" />
                   <span>Quote description &amp; fix</span>
@@ -749,7 +749,7 @@ export function SkillsRulesView({
               <button
                 onClick={() => loadFileDirect(pendingFileSwitch)}
                 className="h-7 px-2.5 rounded-md cursor-pointer text-white"
-                style={{ backgroundColor: "var(--err)" }}
+                style={{ backgroundColor: "var(--err-solid)" }}
               >
                 Discard
               </button>

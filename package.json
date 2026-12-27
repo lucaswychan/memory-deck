@@ -23,6 +23,7 @@
     "dev": "vite",
     "build": "tsc && vite build && vite build --config vite.mobile.config.ts",
     "build:mobile": "vite build --config vite.mobile.config.ts",
+    "test:theme": "node scripts/verify_theme_invariants.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

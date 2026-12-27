@@ -735,8 +735,8 @@ export function MarkdownView({
                     onClick={() => onToggleCheckbox(it.lineIndex, !it.checked)}
                     className="mt-1 w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 text-[10px] cursor-pointer transition-colors"
                     style={{
-                      borderColor: it.checked ? "var(--accent)" : "var(--hairline-strong)",
-                      backgroundColor: it.checked ? "var(--accent)" : "transparent",
+                      borderColor: it.checked ? "var(--accent-solid)" : "var(--hairline-strong)",
+                      backgroundColor: it.checked ? "var(--accent-solid)" : "transparent",
                       color: "#fff",
                     }}
                   >
@@ -746,8 +746,8 @@ export function MarkdownView({
                   <span
                     className="mt-1 w-3.5 h-3.5 rounded border inline-flex items-center justify-center shrink-0 text-[10px]"
                     style={{
-                      borderColor: it.checked ? "var(--accent)" : "var(--hairline-strong)",
-                      backgroundColor: it.checked ? "var(--accent)" : "transparent",
+                      borderColor: it.checked ? "var(--accent-solid)" : "var(--hairline-strong)",
+                      backgroundColor: it.checked ? "var(--accent-solid)" : "transparent",
                       color: "#fff",
                     }}
                   >

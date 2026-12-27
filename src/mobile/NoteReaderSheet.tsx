@@ -206,7 +206,7 @@ export function NoteReaderSheet({
                 }
               }}
               className="mobile-press h-8 px-3 rounded-lg text-[13px] font-semibold text-white cursor-pointer disabled:opacity-50"
-              style={{ backgroundColor: "var(--err)" }}
+              style={{ backgroundColor: "var(--err-solid)" }}
             >
               {deleting ? "Deleting…" : "Delete"}
             </button>

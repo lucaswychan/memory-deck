@@ -17,11 +17,13 @@
         --surface-subtle: rgba(15, 30, 46, 0.032);
         --ink: #12181f;
         --ink-2: #4a5562;
-        --ink-3: #768290;
+        --ink-3: #5b6775;
         --accent: #0e567d;
         --accent-hover: #0a4362;
+        --accent-solid: #0e567d;
+        --accent-solid-hover: #0a4362;
         --accent-soft: rgba(14, 86, 125, 0.09);
-        --accent-sources: #9e5214;
+        --accent-sources: #6b3a6e;
         --hairline: rgba(15, 30, 46, 0.08);
         --hairline-strong: rgba(15, 30, 46, 0.14);
         --ok: #157a4c;
@@ -36,22 +38,17 @@
           --surface-subtle: rgba(226, 236, 245, 0.045);
           --ink: #eaeff4;
           --ink-2: #9ba6b2;
-          --ink-3: #687380;
+          --ink-3: #828e9c;
           --accent: #56abd9;
           --accent-hover: #72bce3;
+          --accent-solid: #146896;
+          --accent-solid-hover: #197cb1;
           --accent-soft: rgba(86, 171, 217, 0.14);
-          --accent-sources: #e59850;
+          --accent-sources: #c695ca;
           --hairline: rgba(226, 236, 245, 0.08);
           --hairline-strong: rgba(226, 236, 245, 0.15);
           --ok: #34c77b;
           --shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(226, 236, 245, 0.06);
-        }
-        .btn-primary {
-          background: #146896;
-          color: #ffffff;
-        }
-        .btn-primary:hover {
-          background: #197cb1;
         }
       }
 
@@ -169,11 +166,11 @@
       }
 
       .btn-primary {
-        background: var(--accent);
+        background: var(--accent-solid);
         color: #ffffff;
       }
       .btn-primary:hover {
-        background: var(--accent-hover);
+        background: var(--accent-solid-hover);
       }
 
       .btn-subtle {

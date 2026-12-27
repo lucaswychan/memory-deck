@@ -323,7 +323,7 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
             <button type="button" onClick={onClose} className="h-8 px-3 rounded-md border text-xs font-medium cursor-pointer" style={inputStyle}>
               Cancel
             </button>
-            <button type="submit" disabled={saving} className="h-8 px-4 rounded-md text-xs font-medium text-white cursor-pointer disabled:opacity-50" style={{ backgroundColor: "var(--accent)" }}>
+            <button type="submit" disabled={saving} className="btn-primary h-8 px-4 rounded-md text-xs font-medium cursor-pointer disabled:opacity-50">
               {saving ? "Saving…" : "Add agent"}
             </button>
           </div>

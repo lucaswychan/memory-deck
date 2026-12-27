@@ -205,7 +205,7 @@ export function CaptureSheet({
                 type="button"
                 onClick={onClose}
                 className="min-h-[34px] px-2.5 rounded-lg text-[13px] font-semibold text-white cursor-pointer"
-                style={{ backgroundColor: "var(--err)" }}
+                style={{ backgroundColor: "var(--err-solid)" }}
               >
                 Discard
               </button>

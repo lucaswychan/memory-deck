@@ -1244,7 +1244,7 @@ export function RegistryView({
                             className={`h-7 px-2.5 rounded-md font-medium shrink-0 cursor-pointer ${
                               awaitingConfirm ? "text-white" : "btn-subtle"
                             }`}
-                            style={awaitingConfirm ? { backgroundColor: "var(--warn)" } : undefined}
+                            style={awaitingConfirm ? { backgroundColor: "var(--warn-solid)" } : undefined}
                           >
                             {restoringId === bk.id
                               ? "Restoring…"

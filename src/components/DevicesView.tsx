@@ -642,7 +642,7 @@ export function DevicesView({
                           className={`text-[11px] px-2 py-0.5 rounded cursor-pointer disabled:opacity-50 ${
                             confirming ? "text-white font-medium" : "btn-ghost"
                           }`}
-                          style={confirming ? { backgroundColor: "var(--err)" } : undefined}
+                          style={confirming ? { backgroundColor: "var(--err-solid)" } : undefined}
                         >
                           {revoking ? "Revoking…" : confirming ? "Confirm revoke" : "Revoke"}
                         </button>
@@ -813,7 +813,7 @@ export function DevicesView({
                     disabled={unpairing}
                     onClick={() => handleUnpairDevice(selectedDevice)}
                     className="h-7 px-3 rounded-md text-white font-medium cursor-pointer disabled:opacity-50"
-                    style={{ backgroundColor: "var(--err)" }}
+                    style={{ backgroundColor: "var(--err-solid)" }}
                   >
                     {unpairing ? "Removing…" : "Confirm remove"}
                   </button>

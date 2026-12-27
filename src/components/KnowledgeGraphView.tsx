@@ -1022,7 +1022,7 @@ export function KnowledgeGraphView({
               disabled={deleting}
               onClick={handleConfirmDelete}
               className="h-7 px-3 rounded-md font-medium text-white cursor-pointer disabled:opacity-50"
-              style={{ backgroundColor: "var(--err)" }}
+              style={{ backgroundColor: "var(--err-solid)" }}
             >
               {deleting ? "Deleting…" : "Delete note"}
             </button>
@@ -1145,7 +1145,7 @@ export function KnowledgeGraphView({
               type="button"
               onClick={() => loadPathDirect(pendingNoteSwitch)}
               className="h-7 px-2.5 rounded-md cursor-pointer text-white"
-              style={{ backgroundColor: "var(--err)" }}
+              style={{ backgroundColor: "var(--err-solid)" }}
             >
               Discard
             </button>
