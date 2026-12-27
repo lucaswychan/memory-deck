@@ -10,5 +10,5 @@ npx skills add lucaswychan/memory-deck
 
 | Skill | Purpose | MCP Tools Used |
 | :--- | :--- | :--- |
-| **`memorydeck-vault-hygiene`** | Teaches agents token-minimal recall, atomic task claims, scoped journals, Hermes budget safety, and clean separation between `02_memory/` and `06_sources/`. | `memorydeck_find`, `memorydeck_read`, `memorydeck_write`, `memorydeck_claim` |
-| **`memorydeck-source-ingest`** | Turns raw papers, PDFs, reports, blog posts, docs, transcripts, or book notes into structured, graph-linked Obsidian Markdown references inside `06_sources/` with strict zero-fabrication rules. | `memorydeck_find`, `memorydeck_read`, `memorydeck_write` |
+| **`memorydeck-vault-hygiene`** | Teaches agents token-minimal recall, epistemic confidence & evidence tracking, atomic task claims, scoped journals, Dream consolidation, search-window size discipline, and clean separation between `02_memory/` and `06_sources/`. | `memorydeck_find`, `memorydeck_read`, `memorydeck_write`, `memorydeck_claim` |
+| **`memorydeck-source-ingest`** | Turns raw papers, PDFs, reports, blog posts, docs, transcripts, or book notes into concise, graph-linked Markdown references inside `06_sources/` with LaTeX math, epistemic citations, and strict zero-fabrication rules. | `memorydeck_find`, `memorydeck_read`, `memorydeck_write` |
