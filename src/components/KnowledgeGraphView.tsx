@@ -14,6 +14,7 @@ import { api } from "../api";
 import type { DashboardSnapshot, GraphNode, ToastAction } from "../types";
 import { resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
 import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
+import { LiquidGlassTrack } from "./LiquidGlassTrack";
 import { extractNoteTitle, slugifyTitle, toggleMarkdownCheckboxAtLine } from "../utils/slugify";
 import { matchesBinding, useKeybindings } from "../utils/keybindings";
 
@@ -950,41 +951,34 @@ export function KnowledgeGraphView({
               </button>
             )}
 
-            <div
-              className="inline-flex p-0.5 rounded-lg text-[11.5px]"
-              style={{ backgroundColor: "var(--surface-subtle)" }}
-            >
-              {(
+            <LiquidGlassTrack
+              orientation="horizontal"
+              variant="pill"
+              ariaLabel="Note display mode"
+              value={compact && studioMode === "split" ? "edit" : studioMode}
+              liveSelect
+              onChange={(m) => {
+                setConfirmDelete(false);
+                setStudioMode(m);
+              }}
+              className="liquid-glass-track inline-flex p-0.5 rounded-full text-[11.5px]"
+              itemClassName="h-6 px-2.5 rounded-full font-medium transition-colors"
+              itemStyle={({ highlighted }) => ({
+                color: highlighted ? "var(--accent)" : "var(--ink-2)",
+              })}
+              options={
                 compact
                   ? [
-                      { id: "read" as const, label: "Read", hint: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
-                      { id: "edit" as const, label: "Edit", hint: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
+                      { id: "read" as const, title: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`, content: () => "Read" },
+                      { id: "edit" as const, title: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`, content: () => "Edit" },
                     ]
                   : [
-                      { id: "read" as const, label: "Read", hint: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
-                      { id: "edit" as const, label: "Edit", hint: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
-                      { id: "split" as const, label: "Split", hint: `Side by side${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}` },
+                      { id: "read" as const, title: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`, content: () => "Read" },
+                      { id: "edit" as const, title: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`, content: () => "Edit" },
+                      { id: "split" as const, title: `Side by side${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}`, content: () => "Split" },
                     ]
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  title={m.hint}
-                  onClick={() => {
-                    setConfirmDelete(false);
-                    setStudioMode(m.id);
-                  }}
-                  className="h-6 px-2 rounded-md font-medium cursor-pointer"
-                  style={{
-                    backgroundColor: studioMode === m.id ? "var(--surface)" : "transparent",
-                    color: studioMode === m.id ? "var(--ink)" : "var(--ink-2)",
-                    boxShadow: studioMode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                  }}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+              }
+            />
 
             {isEditDirty ? (
               <>
@@ -1123,30 +1117,24 @@ export function KnowledgeGraphView({
         </h1>
 
         <div className="flex items-center gap-2.5">
-          <div
-            className="inline-flex p-0.5 rounded-lg text-xs"
-            style={{ backgroundColor: "var(--surface-subtle)" }}
+          <LiquidGlassTrack
+            orientation="horizontal"
+            variant="pill"
+            ariaLabel="Memory view mode"
             title={`Toggle Notes / Graph${kb.compact("toggle_graph") ? ` (${kb.compact("toggle_graph")})` : ""}`}
-          >
-            {(["notes", "graph"] as const).map((m) => {
-              const active = viewMode === m;
-              return (
-                <button
-                  key={m}
-                  onClick={() => setViewMode(m)}
-                  title={`${m === "notes" ? "Notes" : "Graph"} view${kb.compact("toggle_graph") ? ` (${kb.compact("toggle_graph")})` : ""}`}
-                  className="h-7 px-3 rounded-md capitalize font-medium cursor-pointer transition-colors"
-                  style={{
-                    backgroundColor: active ? "var(--surface)" : "transparent",
-                    color: active ? "var(--ink)" : "var(--ink-2)",
-                    boxShadow: active ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                  }}
-                >
-                  {m}
-                </button>
-              );
+            value={viewMode}
+            liveSelect
+            onChange={setViewMode}
+            className="liquid-glass-track inline-flex p-0.5 rounded-full text-xs"
+            itemClassName="h-7 px-3 rounded-full capitalize font-medium transition-colors"
+            itemStyle={({ highlighted }) => ({
+              color: highlighted ? "var(--accent)" : "var(--ink-2)",
             })}
-          </div>
+            options={[
+              { id: "notes", title: `Notes view${kb.compact("toggle_graph") ? ` (${kb.compact("toggle_graph")})` : ""}`, content: () => "Notes" },
+              { id: "graph", title: `Graph view${kb.compact("toggle_graph") ? ` (${kb.compact("toggle_graph")})` : ""}`, content: () => "Graph" },
+            ]}
+          />
 
           <button
             onClick={() => setShowCreate(true)}

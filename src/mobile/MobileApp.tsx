@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeftRight,
   BookOpen,
+  ChevronLeft,
   ChevronRight,
   Eye,
   EyeOff,
@@ -13,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { resolveWikilinkPath } from "../components/MarkdownView";
+import { LiquidGlassTrack } from "../components/LiquidGlassTrack";
 import { getMobileTransport, MobileAuthError } from "./mobileApi";
 import type {
   IosSyncConfig,
@@ -25,9 +27,12 @@ import type {
 } from "./mobileTypes";
 import { NoteReaderSheet } from "./NoteReaderSheet";
 import { CaptureSheet } from "./CaptureSheet";
+import { MagneticGlassButton } from "./MagneticGlassButton";
+import { useEdgeSwipeBack } from "./useEdgeSwipeBack";
 
 type MobileTab = "recall" | "memory" | "sources" | "sync";
 type ThemePref = "system" | "light" | "dark";
+const MOBILE_TAB_ORDER: MobileTab[] = ["recall", "memory", "sources", "sync"];
 
 const CORE_PILLS: Array<{ path: string; label: string; dot: string }> = [
   { path: "MEMORY.md", label: "Memory", dot: "var(--accent)" },
@@ -118,6 +123,11 @@ export function MobileApp() {
   const isNative = transport.mode === "native_ios";
 
   const [tab, setTab] = useState<MobileTab>("recall");
+  const [tabHistory, setTabHistory] = useState<MobileTab[]>([]);
+  const [tabTransitionDir, setTabTransitionDir] = useState<"left" | "right" | null>(null);
+  const [readerSwipeProgress, setReaderSwipeProgress] = useState(0);
+  const rootShellRef = useRef<HTMLDivElement>(null);
+  const dockDragStartTabRef = useRef<MobileTab | null>(null);
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     try {
       const saved = localStorage.getItem("memorydeck-mobile-theme");
@@ -450,8 +460,67 @@ export function MobileApp() {
   }, [unlocked, captureOpen, handleRefresh]);
 
   // Smooth pull-to-refresh touch handlers
+  const cancelPullToRefresh = useCallback(() => {
+    pullStartYRef.current = null;
+    pullTriggeredRef.current = false;
+    setPullPx(0);
+  }, []);
+
+  const navigateToTab = useCallback(
+    (nextTab: MobileTab, opts?: { pushHistory?: boolean; dir?: "left" | "right" }) => {
+      if (nextTab === tab) return;
+      const prevIdx = MOBILE_TAB_ORDER.indexOf(tab);
+      const nextIdx = MOBILE_TAB_ORDER.indexOf(nextTab);
+      setTabTransitionDir(opts?.dir ?? (nextIdx > prevIdx ? "right" : "left"));
+      if (opts?.pushHistory !== false) {
+        setTabHistory((prev) => {
+          const next = prev[prev.length - 1] === tab ? prev : [...prev, tab];
+          return next.slice(-20);
+        });
+      }
+      setTab(nextTab);
+    },
+    [tab]
+  );
+
+  const canSwipeBackRoot =
+    unlocked &&
+    readerStack.length === 0 &&
+    !captureOpen &&
+    ((tab === "recall" && query.trim().length > 0) || tabHistory.length > 0);
+
+  const handleRootEdgeBack = useCallback(() => {
+    if (tab === "recall" && query.trim().length > 0) {
+      setQuery("");
+      setSearchRes(null);
+      return;
+    }
+    setTabHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1];
+      setTabTransitionDir("left");
+      setTab(target);
+      return prev.slice(0, -1);
+    });
+  }, [tab, query]);
+
+  const rootSwipe = useEdgeSwipeBack(rootShellRef, {
+    enabled: canSwipeBackRoot,
+    edgeWidth: 44,
+    commitRatio: 0.28,
+    commitVelocity: 0.42,
+    onLock: cancelPullToRefresh,
+    onCommit: handleRootEdgeBack,
+  });
+
   const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     if (loadingSnap || syncing) return;
+    const x = e.touches[0]?.clientX ?? 999;
+    // Leave leftmost edge strip exclusively for interactive edge-swipe back
+    if (canSwipeBackRoot && x <= 44) {
+      pullStartYRef.current = null;
+      return;
+    }
     const el = scrollRef.current;
     if (!el || el.scrollTop > 2) {
       pullStartYRef.current = null;
@@ -490,6 +559,7 @@ export function MobileApp() {
   };
 
   const handleBackFromReader = useCallback(() => {
+    setReaderSwipeProgress(0);
     if (readerStack.length <= 1) {
       readerReqRef.current += 1;
       setReaderStack([]);
@@ -831,75 +901,106 @@ export function MobileApp() {
     ? "var(--accent)"
     : "var(--ink-3)";
 
+  const rootBackLabel =
+    tab === "recall" && query.trim().length > 0
+      ? "Recall"
+      : tabHistory.length > 0
+      ? tabTitles[tabHistory[tabHistory.length - 1]]
+      : "";
+
+  const isRootSwiping = rootSwipe.dragging || rootSwipe.exiting || rootSwipe.dragX > 0;
+  const isReaderOpen = readerStack.length > 0;
+  const tabAnimClass =
+    tabTransitionDir === "right"
+      ? "animate-ios-tab-right"
+      : tabTransitionDir === "left"
+      ? "animate-ios-tab-left"
+      : "";
+
   return (
     <div
+      ref={rootShellRef}
       className="mobile-shell h-[100dvh] w-screen flex flex-col overflow-hidden relative"
       style={{ backgroundColor: "var(--canvas)", color: "var(--ink)" }}
     >
-      {/* Crisp Solid Top Header — sits cleanly below iOS status bar with zero blur artifact */}
-      <header
-        className="shrink-0 z-20 px-4 pb-2.5 flex items-center justify-between gap-3 transition-colors"
+      {/* Underlying Root Layer (supports iOS UINavigationController parallax when NoteReaderSheet swipes back) */}
+      <div
+        className="flex-1 flex flex-col min-h-0 overflow-hidden relative"
         style={{
-          paddingTop: "calc(env(safe-area-inset-top, 0px) + 10px)",
-          backgroundColor: "var(--canvas)",
-          borderBottom: scrolled ? "1px solid var(--hairline)" : "1px solid transparent",
+          transform: isReaderOpen
+            ? `translate3d(${(-20 * (1 - readerSwipeProgress)).toFixed(2)}%, 0, 0)`
+            : isRootSwiping
+            ? `translate3d(${Math.min(rootSwipe.dragX * 0.85, 360).toFixed(1)}px, 0, 0)`
+            : undefined,
+          transition:
+            rootSwipe.dragging || (isReaderOpen && readerSwipeProgress > 0 && readerSwipeProgress < 1)
+              ? "none"
+              : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+          willChange: isReaderOpen || isRootSwiping ? "transform" : undefined,
         }}
       >
-        <div className="min-w-0">
-          <h1 className="text-[26px] font-semibold tracking-[-0.026em] leading-[1.12]">
-            {tabTitles[tab]}
-          </h1>
-          <div
-            className="mt-0.5 flex items-center gap-1.5 text-[12px] tabular truncate"
-            style={{ color: "var(--ink-3)" }}
-          >
-            <span
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: statusDotColor }}
-            />
-            <span className="truncate">{statusText}</span>
+        {/* Crisp Solid Top Header — sits cleanly below iOS status bar with zero blur artifact */}
+        <header
+          className="shrink-0 z-20 px-4 pb-2.5 flex items-center justify-between gap-3 transition-colors"
+          style={{
+            paddingTop: "calc(env(safe-area-inset-top, 0px) + 10px)",
+            backgroundColor: "var(--canvas)",
+            borderBottom: scrolled ? "1px solid var(--hairline)" : "1px solid transparent",
+          }}
+        >
+          <div className="min-w-0">
+            <h1 className="text-[26px] font-semibold tracking-[-0.026em] leading-[1.12]">
+              {tabTitles[tab]}
+            </h1>
+            <div
+              className="mt-0.5 flex items-center gap-1.5 text-[12px] tabular truncate"
+              style={{ color: "var(--ink-3)" }}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: statusDotColor }}
+              />
+              <span className="truncate">{statusText}</span>
+            </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void handleRefresh(true)}
-            disabled={isBusyRefreshing}
-            aria-label="Refresh notes"
-            className="mobile-press ios-liquid-orb w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer disabled:opacity-60"
-            style={{ color: "var(--ink-2)" }}
-          >
-            <RefreshCw
-              className={`w-[16px] h-[16px] ${isBusyRefreshing ? "animate-spin" : ""}`}
-              strokeWidth={2}
-            />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <MagneticGlassButton
+              onClick={() => void handleRefresh(true)}
+              disabled={isBusyRefreshing}
+              ariaLabel="Refresh notes"
+              className="ios-liquid-orb w-9 h-9 rounded-full inline-flex items-center justify-center disabled:opacity-60"
+              style={{ color: "var(--ink-2)" }}
+            >
+              <RefreshCw
+                className={`w-[16px] h-[16px] ${isBusyRefreshing ? "animate-spin" : ""}`}
+                strokeWidth={2}
+              />
+            </MagneticGlassButton>
 
-          <button
-            type="button"
-            onClick={() => {
-              setEditingNote(null);
-              setCaptureOpen(true);
-            }}
-            aria-label="New note"
-            className="mobile-press btn-primary w-9 h-9 rounded-full inline-flex items-center justify-center text-white cursor-pointer"
-          >
-            <Plus className="w-[19px] h-[19px]" strokeWidth={2.2} />
-          </button>
-        </div>
-      </header>
+            <MagneticGlassButton
+              onClick={() => {
+                setEditingNote(null);
+                setCaptureOpen(true);
+              }}
+              ariaLabel="New note"
+              className="btn-primary w-9 h-9 rounded-full inline-flex items-center justify-center text-white"
+            >
+              <Plus className="w-[19px] h-[19px]" strokeWidth={2.2} />
+            </MagneticGlassButton>
+          </div>
+        </header>
 
-      {/* Main Scrollable Content Area with Pull-to-Refresh */}
-      <main
-        ref={scrollRef}
-        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        className="flex-1 mobile-scroll px-4"
-        style={{ paddingBottom: "calc(98px + env(safe-area-inset-bottom, 0px))" }}
-      >
+        {/* Main Scrollable Content Area with Pull-to-Refresh */}
+        <main
+          ref={scrollRef}
+          onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          className="flex-1 mobile-scroll px-4"
+          style={{ paddingBottom: "calc(98px + env(safe-area-inset-bottom, 0px))" }}
+        >
         {/* Pull-to-Refresh Indicator */}
         {(pullPx > 8 || isBusyRefreshing) && (
           <div
@@ -931,7 +1032,7 @@ export function MobileApp() {
         {/* TAB 1: RECALL (SEARCH + PINNED CONTEXT + RECENT NOTES)       */}
         {/* ============================================================ */}
         {tab === "recall" && (
-          <div className="space-y-5 pt-1">
+          <div key="tab-recall" className={`space-y-5 pt-1 ${tabAnimClass}`}>
             {/* Clean Recessed Search Bar */}
             <div
               className="h-[42px] rounded-[12px] px-3.5 flex items-center gap-2.5"
@@ -1156,7 +1257,7 @@ export function MobileApp() {
         {/* TAB 2: MEMORY                                                */}
         {/* ============================================================ */}
         {tab === "memory" && (
-          <div className="space-y-3.5 pt-1">
+          <div key="tab-memory" className={`space-y-3.5 pt-1 ${tabAnimClass}`}>
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
               {(
                 [
@@ -1269,36 +1370,25 @@ export function MobileApp() {
         {/* TAB 3: SOURCES & SKILLS                                      */}
         {/* ============================================================ */}
         {tab === "sources" && (
-          <div className="space-y-3.5 pt-1">
-            <div
-              className="h-9 p-0.5 rounded-[10px] grid grid-cols-2 gap-0.5"
+          <div key="tab-sources" className={`space-y-3.5 pt-1 ${tabAnimClass}`}>
+            <LiquidGlassTrack
+              orientation="horizontal"
+              variant="pill"
+              ariaLabel="Sources or Skills"
+              value={srcSegment}
+              liveSelect
+              onChange={setSrcSegment}
+              className="h-10 p-1 rounded-full grid grid-cols-2 gap-0.5"
               style={{ backgroundColor: "var(--sidebar)" }}
-            >
-              <button
-                type="button"
-                onClick={() => setSrcSegment("sources")}
-                className="rounded-[8px] text-[13.5px] font-medium cursor-pointer"
-                style={{
-                  backgroundColor: srcSegment === "sources" ? "var(--surface)" : "transparent",
-                  color: srcSegment === "sources" ? "var(--ink)" : "var(--ink-2)",
-                  boxShadow: srcSegment === "sources" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                }}
-              >
-                Sources ({sourceNotes.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setSrcSegment("skills")}
-                className="rounded-[8px] text-[13.5px] font-medium cursor-pointer"
-                style={{
-                  backgroundColor: srcSegment === "skills" ? "var(--surface)" : "transparent",
-                  color: srcSegment === "skills" ? "var(--ink)" : "var(--ink-2)",
-                  boxShadow: srcSegment === "skills" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                }}
-              >
-                Skills ({skillNotes.length})
-              </button>
-            </div>
+              itemClassName="rounded-full text-[13.5px] font-medium transition-colors"
+              itemStyle={({ highlighted }) => ({
+                color: highlighted ? "var(--accent)" : "var(--ink-2)",
+              })}
+              options={[
+                { id: "sources", content: () => `Sources (${sourceNotes.length})` },
+                { id: "skills", content: () => `Skills (${skillNotes.length})` },
+              ]}
+            />
 
             {srcSegment === "sources" ? (
               <>
@@ -1430,7 +1520,7 @@ export function MobileApp() {
         {/* TAB 4: SYNC                                                  */}
         {/* ============================================================ */}
         {tab === "sync" && (
-          <div className="space-y-4 pt-1">
+          <div key="tab-sync" className={`space-y-4 pt-1 ${tabAnimClass}`}>
             {isNative ? (
               <>
                 <section
@@ -1708,26 +1798,25 @@ export function MobileApp() {
               }}
             >
               <div className="text-[13.5px] font-medium">Appearance</div>
-              <div
-                className="h-9 p-0.5 rounded-[10px] grid grid-cols-3 gap-0.5"
+              <LiquidGlassTrack
+                orientation="horizontal"
+                variant="pill"
+                ariaLabel="Appearance mode"
+                value={themePref}
+                liveSelect
+                onChange={setThemePref}
+                className="h-10 p-1 rounded-full grid grid-cols-3 gap-0.5"
                 style={{ backgroundColor: "var(--sidebar)" }}
-              >
-                {(["system", "light", "dark"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setThemePref(mode)}
-                    className="rounded-[8px] text-[13px] font-medium capitalize cursor-pointer"
-                    style={{
-                      backgroundColor: themePref === mode ? "var(--surface)" : "transparent",
-                      color: themePref === mode ? "var(--ink)" : "var(--ink-2)",
-                      boxShadow: themePref === mode ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                    }}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
+                itemClassName="rounded-full text-[13px] font-medium capitalize transition-colors"
+                itemStyle={({ highlighted }) => ({
+                  color: highlighted ? "var(--accent)" : "var(--ink-2)",
+                })}
+                options={[
+                  { id: "system", content: () => "System" },
+                  { id: "light", content: () => "Light" },
+                  { id: "dark", content: () => "Dark" },
+                ]}
+              />
             </section>
 
             {/* Lock Session (/app mode) */}
@@ -1750,17 +1839,53 @@ export function MobileApp() {
         )}
       </main>
 
-      {/* iOS 26 Floating Liquid Glass Capsule Tab Dock */}
+      {/* Dimming scrim over root layer when NoteReaderSheet slides over it */}
+      {isReaderOpen && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-20 pointer-events-none"
+          style={{
+            backgroundColor: `rgba(0, 0, 0, ${(0.18 * (1 - readerSwipeProgress)).toFixed(3)})`,
+            transition: readerSwipeProgress > 0 && readerSwipeProgress < 1 ? "none" : "background-color 220ms ease",
+          }}
+        />
+      )}
+
+      {/* iOS 26 Draggable Floating Liquid Glass Capsule Tab Dock */}
       {!captureOpen && (
         <div
           className="ios-dock-scrim fixed inset-x-0 bottom-0 z-30 pointer-events-none px-4 pt-5"
           style={{ paddingBottom: "max(env(safe-area-inset-bottom, 0px), 10px)" }}
         >
-          <nav
-            aria-label="Primary navigation"
+          <LiquidGlassTrack
+            orientation="horizontal"
+            variant="ios-dock"
+            ariaLabel="Primary navigation"
+            value={tab}
+            liveSelect
+            onDragStart={(startTab) => {
+              dockDragStartTabRef.current = startTab;
+            }}
+            onChange={(nextTab) => {
+              const isDraggingDock = dockDragStartTabRef.current !== null;
+              navigateToTab(nextTab, { pushHistory: !isDraggingDock });
+            }}
+            onDragEnd={(endTab, didDrag) => {
+              const startTab = dockDragStartTabRef.current;
+              dockDragStartTabRef.current = null;
+              if (didDrag && startTab && startTab !== endTab) {
+                setTabHistory((prev) => {
+                  const next = prev[prev.length - 1] === startTab ? prev : [...prev, startTab];
+                  return next.slice(-20);
+                });
+              }
+            }}
             className="ios-liquid-dock pointer-events-auto mx-auto max-w-[390px] rounded-[28px] p-1.5 grid grid-cols-4 gap-1"
-          >
-            {(
+            itemClassName="min-h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 transition-colors"
+            itemStyle={({ highlighted }) => ({
+              color: highlighted ? "var(--accent)" : "var(--ink-3)",
+            })}
+            options={(
               [
                 { id: "recall", label: "Recall", icon: Search },
                 { id: "memory", label: "Memory", icon: Layers },
@@ -1769,31 +1894,52 @@ export function MobileApp() {
               ] as const
             ).map((item) => {
               const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`mobile-press min-h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 cursor-pointer relative transition-all ${
-                    active ? "ios-liquid-tab-active" : ""
-                  }`}
-                  style={{ color: active ? "var(--accent)" : "var(--ink-3)" }}
-                >
-                  <span className="relative inline-flex items-center justify-center">
-                    <Icon className="w-[19px] h-[19px]" strokeWidth={active ? 2.15 : 1.75} />
-                    {item.id === "sync" && syncBadgeDot && (
-                      <span
-                        className="w-2 h-2 rounded-full absolute -top-0.5 -right-2"
-                        style={{ backgroundColor: "var(--warn)" }}
-                      />
-                    )}
-                  </span>
-                  <span className="text-[10.5px] font-medium tracking-[-0.01em]">{item.label}</span>
-                </button>
-              );
+              return {
+                id: item.id,
+                content: ({ highlighted }) => (
+                  <>
+                    <span className="relative inline-flex items-center justify-center">
+                      <Icon className="w-[19px] h-[19px]" strokeWidth={highlighted ? 2.15 : 1.75} />
+                      {item.id === "sync" && syncBadgeDot && (
+                        <span
+                          className="w-2 h-2 rounded-full absolute -top-0.5 -right-2"
+                          style={{ backgroundColor: "var(--warn)" }}
+                        />
+                      )}
+                    </span>
+                    <span className="text-[10.5px] font-medium tracking-[-0.01em]">{item.label}</span>
+                  </>
+                ),
+              };
             })}
-          </nav>
+          />
+        </div>
+      )}
+      </div>
+
+      {/* Floating Liquid Glass Edge-Back Indicator while swiping left-to-right on root */}
+      {isRootSwiping && rootBackLabel && (
+        <div
+          aria-hidden="true"
+          className="fixed left-0 top-1/2 z-40 pointer-events-none"
+          style={{
+            transform: `translate3d(${Math.min(18, rootSwipe.dragX * 0.25 - 32).toFixed(1)}px, -50%, 0) scale(${(
+              0.86 +
+              Math.min(1, rootSwipe.progress * 1.4) * 0.18
+            ).toFixed(3)})`,
+            opacity: Math.min(1, rootSwipe.progress * 2.4),
+            transition: rootSwipe.dragging ? "none" : "transform 220ms ease, opacity 180ms ease",
+          }}
+        >
+          <div
+            className="glass-pill glass-bevel px-3.5 py-2 rounded-full inline-flex items-center gap-1 text-[13px] font-semibold"
+            style={{
+              color: rootSwipe.progress >= 0.28 ? "var(--accent)" : "var(--ink-2)",
+            }}
+          >
+            <ChevronLeft className="w-4 h-4 -ml-0.5" strokeWidth={2.4} />
+            <span>{rootBackLabel}</span>
+          </div>
         </div>
       )}
 
@@ -1803,7 +1949,9 @@ export function MobileApp() {
           note={readerNote}
           loading={loadingReader}
           backLabel={backLabel}
+          hasPreviousNote={readerStack.length > 1}
           onBack={handleBackFromReader}
+          onSwipeProgress={setReaderSwipeProgress}
           onRefresh={() => {
             if (readerStack.length > 0) {
               void openNoteAtPath(readerStack[readerStack.length - 1], false);

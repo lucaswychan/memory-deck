@@ -16,6 +16,8 @@ import { api } from "../api";
 import type { DashboardSnapshot, DreamBrief, LiquidGlassStyle, MachineRole } from "../types";
 import type { LiquidGlassPrefs } from "../utils/liquidGlass";
 import { ShortcutsPanel } from "./ShortcutsModal";
+import { LiquidGlassTrack } from "./LiquidGlassTrack";
+import { LiquidGlassSlider } from "./LiquidGlassSlider";
 
 export type SettingsSection = "appearance" | "general" | "dream" | "shortcuts";
 
@@ -258,25 +260,29 @@ export function SettingsModal({
               MemoryDeck 1.0
             </p>
           </div>
-          {navItems.map((item) => {
-            const active = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-selected={active}
-                onClick={() => setSection(item.id)}
-                className="glass-nav-item w-full h-9 px-3 rounded-[11px] flex items-center gap-2.5 text-[12.5px] cursor-pointer text-left"
-                style={{
-                  color: active ? "var(--accent)" : "var(--ink-2)",
-                  fontWeight: active ? 590 : 470,
-                }}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+          <LiquidGlassTrack
+            orientation="vertical"
+            variant="sidebar"
+            ariaLabel="Settings categories"
+            value={section}
+            liveSelect
+            onChange={setSection}
+            className="flex flex-col gap-1"
+            itemClassName="w-full h-9 px-3 rounded-[11px] flex items-center gap-2.5 text-[12.5px] text-left transition-colors hover:bg-[var(--row-hover)] data-[selected=true]:hover:bg-transparent"
+            itemStyle={({ highlighted }) => ({
+              color: highlighted ? "var(--accent)" : "var(--ink-2)",
+              fontWeight: highlighted ? 590 : 470,
+            })}
+            options={navItems.map((item) => ({
+              id: item.id,
+              content: () => (
+                <>
+                  {item.icon}
+                  <span>{item.label}</span>
+                </>
+              ),
+            }))}
+          />
         </aside>
 
         {/* Right Detail Panel */}
@@ -328,39 +334,39 @@ export function SettingsModal({
                           Adapts both the workspace and native macOS Liquid Glass optics
                         </div>
                       </div>
-                      <div
-                        className="p-0.5 rounded-full inline-flex items-center gap-0.5"
-                        style={{
-                          backgroundColor: "var(--glass-control)",
-                          boxShadow:
-                            "0 0 0 0.5px var(--glass-rim-outer), inset 0 1px 0 var(--glass-specular)",
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onSetDark(false)}
-                          className={`h-7 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all ${
-                            !dark ? "glass-nav-item" : "btn-ghost"
-                          }`}
-                          data-selected={!dark}
-                          style={{ color: !dark ? "var(--accent)" : "var(--ink-2)" }}
-                        >
-                          <Sun className="w-3.5 h-3.5" />
-                          <span>Light</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onSetDark(true)}
-                          className={`h-7 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all ${
-                            dark ? "glass-nav-item" : "btn-ghost"
-                          }`}
-                          data-selected={dark}
-                          style={{ color: dark ? "var(--accent)" : "var(--ink-2)" }}
-                        >
-                          <Moon className="w-3.5 h-3.5" />
-                          <span>Dark</span>
-                        </button>
-                      </div>
+                      <LiquidGlassTrack
+                        orientation="horizontal"
+                        variant="pill"
+                        ariaLabel="Color mode"
+                        value={dark ? "dark" : "light"}
+                        liveSelect
+                        onChange={(m) => onSetDark(m === "dark")}
+                        className="liquid-glass-track p-0.5 rounded-full inline-flex items-center gap-0.5"
+                        itemClassName="h-7 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                        itemStyle={({ highlighted }) => ({
+                          color: highlighted ? "var(--accent)" : "var(--ink-2)",
+                        })}
+                        options={[
+                          {
+                            id: "light",
+                            content: () => (
+                              <>
+                                <Sun className="w-3.5 h-3.5" />
+                                <span>Light</span>
+                              </>
+                            ),
+                          },
+                          {
+                            id: "dark",
+                            content: () => (
+                              <>
+                                <Moon className="w-3.5 h-3.5" />
+                                <span>Dark</span>
+                              </>
+                            ),
+                          },
+                        ]}
+                      />
                     </div>
                   </section>
 
@@ -473,38 +479,24 @@ export function SettingsModal({
                     </div>
 
                     <div className="space-y-2.5 pt-1">
-                      <input
-                        type="range"
+                      <LiquidGlassSlider
+                        ariaLabel="Liquid Glass transparency"
+                        value={glassPrefs.transparency}
                         min={0}
                         max={100}
                         step={1}
-                        aria-label="Liquid Glass transparency"
-                        value={glassPrefs.transparency}
-                        onChange={(e) => {
+                        onPreview={(transparency) => {
                           onPreviewGlass({
                             style: glassPrefs.style,
-                            transparency: Number(e.target.value),
+                            transparency,
                           });
                         }}
-                        onMouseUp={(e) => {
+                        onCommit={(transparency) => {
                           void onCommitGlass({
                             style: glassPrefs.style,
-                            transparency: Number((e.target as HTMLInputElement).value),
+                            transparency,
                           });
                         }}
-                        onTouchEnd={(e) => {
-                          void onCommitGlass({
-                            style: glassPrefs.style,
-                            transparency: Number((e.target as HTMLInputElement).value),
-                          });
-                        }}
-                        onKeyUp={(e) => {
-                          void onCommitGlass({
-                            style: glassPrefs.style,
-                            transparency: Number((e.target as HTMLInputElement).value),
-                          });
-                        }}
-                        className="glass-range w-full"
                       />
 
                       <div className="flex items-center justify-between gap-2">
@@ -590,37 +582,22 @@ export function SettingsModal({
                         Primary Mac owns Git snapshots; Companion Mac syncs Markdown cleanly
                       </div>
                     </div>
-                    <div
-                      className="p-0.5 rounded-full inline-flex items-center gap-0.5 shrink-0"
-                      style={{
-                        backgroundColor: "var(--glass-control)",
-                        boxShadow:
-                          "0 0 0 0.5px var(--glass-rim-outer), inset 0 1px 0 var(--glass-specular)",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void handleRoleSwitch("primary_historian")}
-                        data-selected={isPrimary}
-                        className={`h-7 px-3 rounded-full text-xs font-medium cursor-pointer ${
-                          isPrimary ? "glass-nav-item" : "btn-ghost"
-                        }`}
-                        style={{ color: isPrimary ? "var(--accent)" : "var(--ink-2)" }}
-                      >
-                        Primary Mac
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRoleSwitch("secondary_node")}
-                        data-selected={!isPrimary}
-                        className={`h-7 px-3 rounded-full text-xs font-medium cursor-pointer ${
-                          !isPrimary ? "glass-nav-item" : "btn-ghost"
-                        }`}
-                        style={{ color: !isPrimary ? "var(--accent)" : "var(--ink-2)" }}
-                      >
-                        Companion Mac
-                      </button>
-                    </div>
+                    <LiquidGlassTrack
+                      orientation="horizontal"
+                      variant="pill"
+                      ariaLabel="Machine role"
+                      value={snapshot.config.machine_role}
+                      onChange={(r) => void handleRoleSwitch(r)}
+                      className="liquid-glass-track p-0.5 rounded-full inline-flex items-center gap-0.5 shrink-0"
+                      itemClassName="h-7 px-3 rounded-full text-xs font-medium transition-colors"
+                      itemStyle={({ highlighted }) => ({
+                        color: highlighted ? "var(--accent)" : "var(--ink-2)",
+                      })}
+                      options={[
+                        { id: "primary_historian", content: () => "Primary Mac" },
+                        { id: "secondary_node", content: () => "Companion Mac" },
+                      ]}
+                    />
                   </section>
 
                   {/* Automatic Git Snapshots */}

@@ -5,6 +5,7 @@ import type { DashboardSnapshot, ToastAction } from "../types";
 import { StatusDot } from "./AgentIcon";
 import { resolveWikilinkPath } from "./MarkdownView";
 import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
+import { LiquidGlassTrack } from "./LiquidGlassTrack";
 import { toggleMarkdownCheckboxAtLine } from "../utils/slugify";
 import { matchesBinding, useKeybindings } from "../utils/keybindings";
 
@@ -580,33 +581,25 @@ export function SkillsRulesView({
 
           <div className="flex items-center gap-2">
             {isMarkdownFile && (
-              <div
-                className="inline-flex p-0.5 rounded-lg text-xs"
-                style={{ backgroundColor: "var(--surface-subtle)" }}
+              <LiquidGlassTrack
+                orientation="horizontal"
+                variant="pill"
+                ariaLabel="Editor view mode"
                 title={`Edit / Split${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""} / Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`}
-              >
-                {(
-                  [
-                    { id: "edit", label: "Edit", hint: `Edit Markdown${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
-                    { id: "split", label: "Split", hint: `Live side by side preview${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}` },
-                    { id: "read", label: "Preview", hint: `Preview Markdown${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
-                  ] as const
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    onClick={() => setMode(m.id)}
-                    title={m.hint}
-                    className="h-6 px-2.5 rounded-md font-medium cursor-pointer"
-                    style={{
-                      backgroundColor: mode === m.id ? "var(--surface)" : "transparent",
-                      color: mode === m.id ? "var(--ink)" : "var(--ink-2)",
-                      boxShadow: mode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
+                value={mode}
+                liveSelect
+                onChange={setMode}
+                className="liquid-glass-track inline-flex p-0.5 rounded-full text-xs"
+                itemClassName="h-6 px-2.5 rounded-full font-medium transition-colors"
+                itemStyle={({ highlighted }) => ({
+                  color: highlighted ? "var(--accent)" : "var(--ink-2)",
+                })}
+                options={[
+                  { id: "edit", title: `Edit Markdown${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`, content: () => "Edit" },
+                  { id: "split", title: `Live side by side preview${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}`, content: () => "Split" },
+                  { id: "read", title: `Preview Markdown${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`, content: () => "Preview" },
+                ]}
+              />
             )}
 
             {/* Compact Per-Agent Skill Toggle Popover */}

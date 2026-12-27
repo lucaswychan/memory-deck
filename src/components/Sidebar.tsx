@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { DashboardSnapshot } from "../types";
 import { useKeybindings } from "../utils/keybindings";
+import { LiquidGlassTrack } from "./LiquidGlassTrack";
 
 export type NavTab = "home" | "agents" | "playbooks" | "memory" | "sources" | "devices" | "sync";
 
@@ -128,11 +129,15 @@ export function Sidebar({
       <div data-tauri-drag-region className="h-9 shrink-0" />
 
       <div className="px-3.5 pb-3">
-        <div className="px-2 flex items-baseline justify-between">
-          <span className="text-[14px] font-semibold tracking-tight" style={{ color: "var(--ink)" }}>
+        <div data-tauri-drag-region className="px-2 flex items-baseline justify-between cursor-default">
+          <span
+            data-tauri-drag-region
+            className="text-[14px] font-semibold tracking-tight"
+            style={{ color: "var(--ink)" }}
+          >
             MemoryDeck
           </span>
-          <span className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
+          <span data-tauri-drag-region className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
             1.0
           </span>
         </div>
@@ -153,58 +158,67 @@ export function Sidebar({
         </button>
       </div>
 
-      <nav className="flex-1 px-2.5 py-1 space-y-1 overflow-y-auto">
-        {navItems.map((item) => {
-          const isActive = active === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => onSelect(item.id)}
-              title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
-              data-selected={isActive}
-              className="glass-nav-item w-full h-[34px] px-3 rounded-[12px] flex items-center justify-between text-[13px] cursor-pointer"
-              style={{
-                color: isActive ? "var(--accent)" : "var(--ink-2)",
-                fontWeight: isActive ? 590 : 470,
-              }}
-            >
-              <span className="flex items-center gap-2.5 truncate">
-                {item.icon}
-                <span className="truncate">{item.label}</span>
-                {item.dot && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: "var(--accent)" }}
-                    title="Unsaved changes"
-                  />
-                )}
-              </span>
-              {item.badge !== undefined && (
-                <span
-                  className="text-[11px] tabular"
-                  style={{
-                    color: item.alert
-                      ? "var(--err)"
-                      : item.badge.startsWith("+")
-                      ? "var(--ok)"
-                      : isActive
-                      ? "var(--accent)"
-                      : "var(--ink-3)",
-                  }}
-                >
-                  {item.badge}
+      <nav className="flex-1 px-2.5 py-1 overflow-y-auto flex flex-col">
+        <LiquidGlassTrack
+          orientation="vertical"
+          variant="sidebar"
+          ariaLabel="Main navigation"
+          value={active}
+          liveSelect={!(playbooksDirty || memoryDirty || sourcesDirty)}
+          onChange={onSelect}
+          className="flex flex-col gap-1"
+          itemClassName="w-full h-[34px] px-3 rounded-[12px] flex items-center justify-between text-[13px] transition-colors hover:bg-[var(--row-hover)] data-[selected=true]:hover:bg-transparent"
+          itemStyle={({ highlighted }) => ({
+            color: highlighted ? "var(--accent)" : "var(--ink-2)",
+            fontWeight: highlighted ? 590 : 470,
+          })}
+          options={navItems.map((item) => ({
+            id: item.id,
+            title: item.shortcut ? `${item.label} (${item.shortcut})` : item.label,
+            content: ({ highlighted }) => (
+              <>
+                <span className="flex items-center gap-2.5 truncate">
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                  {item.dot && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: "var(--accent)" }}
+                      title="Unsaved changes"
+                    />
+                  )}
                 </span>
-              )}
-            </button>
-          );
-        })}
+                {item.badge !== undefined && (
+                  <span
+                    className="text-[11px] tabular"
+                    style={{
+                      color: item.alert
+                        ? "var(--err)"
+                        : item.badge.startsWith("+")
+                        ? "var(--ok)"
+                        : highlighted
+                        ? "var(--accent)"
+                        : "var(--ink-3)",
+                    }}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </>
+            ),
+          }))}
+        />
+        {/* Empty glass region below nav supports native macOS window dragging */}
+        <div data-tauri-drag-region className="flex-1 min-h-4" />
       </nav>
 
       <div
+        data-tauri-drag-region
         className="px-3 py-2.5 border-t flex items-center justify-between gap-1.5"
         style={{ borderColor: "var(--hairline)" }}
       >
         <span
+          data-tauri-drag-region
           className="text-[11px] font-mono truncate max-w-[100px] pl-1"
           style={{ color: "var(--ink-3)" }}
           title={snapshot?.config.vault_path ?? "~/agent_memory"}

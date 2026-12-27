@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { MobileNotePayload, MobileSaveOutcome, MobileSaveRequest } from "./mobileTypes";
+import { LiquidGlassTrack } from "../components/LiquidGlassTrack";
+import { useEdgeSwipeBack } from "./useEdgeSwipeBack";
 
 interface CaptureSheetProps {
   defaultKind: "fact" | "decision" | "lesson" | "source";
@@ -39,10 +41,26 @@ export function CaptureSheet({
   const [kbInset, setKbInset] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
 
   const isDirty = isEdit
     ? body !== initialBody
     : Boolean(title.trim() || body.trim());
+
+  const swipe = useEdgeSwipeBack(sheetRef, {
+    enabled: !saving,
+    edgeWidth: 44,
+    commitRatio: 0.28,
+    commitVelocity: 0.42,
+    canCommit: () => {
+      if (isDirty) {
+        setConfirmDiscard(true);
+        return false;
+      }
+      return true;
+    },
+    onCommit: onClose,
+  });
 
   // Track iOS visualViewport shrink when software keyboard opens so accessory bar stays visible above keyboard
   useEffect(() => {
@@ -139,24 +157,42 @@ export function CaptureSheet({
     }
   };
 
+  const isSwiping = swipe.dragging || swipe.exiting || swipe.dragX > 0;
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col justify-end"
       style={{
-        backgroundColor: "rgba(0, 0, 0, 0.36)",
+        backgroundColor: `rgba(0, 0, 0, ${(0.36 * (1 - swipe.progress * 0.85)).toFixed(3)})`,
         paddingBottom: kbInset > 0 ? `${kbInset}px` : undefined,
+        transition: swipe.dragging ? "none" : "background-color 220ms ease",
       }}
       onClick={requestClose}
     >
       <div
+        ref={sheetRef}
         onClick={(e) => e.stopPropagation()}
-        className="animate-mobile-sheet-up w-full rounded-t-[20px] flex flex-col overflow-hidden"
+        className={`${!isSwiping ? "animate-mobile-sheet-up" : ""} w-full rounded-t-[22px] flex flex-col overflow-hidden`}
         style={{
           backgroundColor: "var(--canvas)",
           color: "var(--ink)",
           maxHeight: kbInset > 0 ? `calc(100dvh - ${kbInset}px - 16px)` : "92dvh",
+          transform: isSwiping ? `translate3d(${swipe.dragX.toFixed(1)}px, 0, 0)` : undefined,
+          transition: swipe.dragging
+            ? "none"
+            : isSwiping
+            ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)"
+            : undefined,
+          boxShadow: isSwiping ? "-14px 0 36px rgba(0, 0, 0, 0.2)" : undefined,
         }}
       >
+        {/* Subtle iOS Grabber Pill */}
+        <div className="pt-2 pb-0.5 flex justify-center shrink-0">
+          <div
+            className="w-9 h-1 rounded-full"
+            style={{ backgroundColor: "var(--hairline-strong)" }}
+          />
+        </div>
         {/* Sheet Header */}
         <div
           className="px-4 py-2 border-b flex items-center justify-between shrink-0"
@@ -219,29 +255,24 @@ export function CaptureSheet({
         <div className="flex-1 mobile-scroll px-4 py-3.5 space-y-3">
           {!isEdit && (
             <>
-              <div
-                className="h-9 p-0.5 rounded-[10px] grid grid-cols-4 gap-0.5"
+              <LiquidGlassTrack
+                orientation="horizontal"
+                variant="pill"
+                ariaLabel="Note kind"
+                value={kind}
+                liveSelect
+                onChange={setKind}
+                className="h-10 p-1 rounded-full grid grid-cols-4 gap-0.5"
                 style={{ backgroundColor: "var(--sidebar)" }}
-              >
-                {KINDS.map((k) => {
-                  const active = kind === k.id;
-                  return (
-                    <button
-                      key={k.id}
-                      type="button"
-                      onClick={() => setKind(k.id)}
-                      className="rounded-[8px] text-[13px] font-medium cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: active ? "var(--surface)" : "transparent",
-                        color: active ? "var(--ink)" : "var(--ink-2)",
-                        boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                      }}
-                    >
-                      {k.label}
-                    </button>
-                  );
+                itemClassName="rounded-full text-[13px] font-medium transition-colors"
+                itemStyle={({ highlighted }) => ({
+                  color: highlighted ? "var(--accent)" : "var(--ink-2)",
                 })}
-              </div>
+                options={KINDS.map((k) => ({
+                  id: k.id,
+                  content: () => k.label,
+                }))}
+              />
 
               <input
                 type="text"

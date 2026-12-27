@@ -16,6 +16,7 @@ import { api } from "../api";
 import type { DashboardSnapshot, ToastAction } from "../types";
 import { resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
 import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
+import { LiquidGlassTrack } from "./LiquidGlassTrack";
 import { extractNoteTitle, slugifyTitle, toggleMarkdownCheckboxAtLine } from "../utils/slugify";
 import { matchesBinding, useKeybindings } from "../utils/keybindings";
 
@@ -852,36 +853,27 @@ export function SourcesView({
                         </button>
                       )}
 
-                      <div
-                        className="inline-flex p-0.5 rounded-lg text-[11.5px]"
-                        style={{ backgroundColor: "var(--surface-subtle)" }}
-                      >
-                        {(
-                          [
-                            { id: "read", label: "Read", hint: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
-                            { id: "edit", label: "Edit", hint: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
-                            { id: "split", label: "Split", hint: `Side by side${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}` },
-                          ] as const
-                        ).map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            title={m.hint}
-                            onClick={() => {
-                              setConfirmDelete(false);
-                              setStudioMode(m.id);
-                            }}
-                            className="h-6 px-2 rounded-md font-medium cursor-pointer"
-                            style={{
-                              backgroundColor: studioMode === m.id ? "var(--surface)" : "transparent",
-                              color: studioMode === m.id ? "var(--ink)" : "var(--ink-2)",
-                              boxShadow: studioMode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                            }}
-                          >
-                            {m.label}
-                          </button>
-                        ))}
-                      </div>
+                      <LiquidGlassTrack
+                        orientation="horizontal"
+                        variant="pill"
+                        ariaLabel="Source display mode"
+                        value={studioMode}
+                        liveSelect
+                        onChange={(m) => {
+                          setConfirmDelete(false);
+                          setStudioMode(m);
+                        }}
+                        className="liquid-glass-track inline-flex p-0.5 rounded-full text-[11.5px]"
+                        itemClassName="h-6 px-2.5 rounded-full font-medium transition-colors"
+                        itemStyle={({ highlighted }) => ({
+                          color: highlighted ? "var(--accent)" : "var(--ink-2)",
+                        })}
+                        options={[
+                          { id: "read", title: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`, content: () => "Read" },
+                          { id: "edit", title: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`, content: () => "Edit" },
+                          { id: "split", title: `Side by side${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}`, content: () => "Split" },
+                        ]}
+                      />
 
                       {isEditDirty ? (
                         <>

@@ -518,6 +518,88 @@ html:not(.desktop-glass) .glass-popover-window {
   -webkit-backdrop-filter: saturate(var(--glass-sat-pct)) blur(var(--glass-blur-px));
 }
 
+/* Interactive Draggable Apple Liquid Glass Lens (macOS 26/27 + iOS 26) */
+.liquid-glass-track {
+  background-color: var(--glass-control);
+  box-shadow:
+    0 0 0 0.5px var(--glass-rim-outer),
+    inset 0 1px 0 var(--glass-specular),
+    inset 0 -0.5px 0 rgba(15, 30, 46, 0.06);
+}
+
+.liquid-glass-lens {
+  border-radius: 999px;
+  background:
+    radial-gradient(circle 68px at var(--glint-x, 50%) var(--glint-y, 24%), rgba(255, 255, 255, 0.85), transparent 72%),
+    var(--glass-nav-active);
+  box-shadow: var(--glass-pill-shadow);
+  will-change: transform, width, height;
+}
+html.dark .liquid-glass-lens {
+  background:
+    radial-gradient(circle 68px at var(--glint-x, 50%) var(--glint-y, 24%), rgba(186, 232, 255, 0.32), transparent 72%),
+    var(--glass-nav-active);
+}
+
+.liquid-glass-lens-sidebar {
+  border-radius: 12px;
+}
+
+/* Magnified Crystalline Refractive Droplet State while Holding & Dragging */
+.liquid-glass-lens[data-dragging="true"] {
+  background:
+    radial-gradient(circle 78px at var(--glint-x, 50%) var(--glint-y, 20%), rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.24) 55%, rgba(226, 242, 252, 0.42) 100%);
+  backdrop-filter: saturate(240%) blur(12px) contrast(1.06);
+  -webkit-backdrop-filter: saturate(240%) blur(12px) contrast(1.06);
+  box-shadow:
+    0 0 0 0.75px rgba(255, 255, 255, 0.96),
+    inset 0 2px 0 rgba(255, 255, 255, 1),
+    inset 0 -1.5px 2px rgba(14, 86, 125, 0.16),
+    0 12px 28px -6px rgba(12, 26, 42, 0.26),
+    0 2px 6px rgba(12, 26, 42, 0.08);
+}
+html.dark .liquid-glass-lens[data-dragging="true"] {
+  background:
+    radial-gradient(circle 78px at var(--glint-x, 50%) var(--glint-y, 20%), rgba(190, 234, 255, 0.42), rgba(86, 171, 217, 0.16) 58%, rgba(255, 255, 255, 0.08) 100%);
+  backdrop-filter: saturate(240%) blur(12px) contrast(1.08);
+  -webkit-backdrop-filter: saturate(240%) blur(12px) contrast(1.08);
+  box-shadow:
+    0 0 0 0.75px rgba(255, 255, 255, 0.36),
+    inset 0 2px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -1.5px 2px rgba(0, 0, 0, 0.42),
+    0 14px 32px -6px rgba(0, 0, 0, 0.68);
+}
+
+/* Tactile Magnifying Liquid Glass Slider Thumb */
+.glass-slider-thumb {
+  width: 30px;
+  height: 18px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff 0%, #eaf1f7 100%);
+  border: 0.5px solid rgba(15, 30, 46, 0.16);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    0 2px 7px rgba(10, 24, 40, 0.24);
+  will-change: transform, left;
+}
+.glass-slider-thumb[data-dragging="true"] {
+  background: radial-gradient(circle 22px at 50% 25%, rgba(255, 255, 255, 0.88), rgba(242, 249, 255, 0.26) 68%, rgba(255, 255, 255, 0.52) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  backdrop-filter: saturate(230%) blur(6px);
+  -webkit-backdrop-filter: saturate(230%) blur(6px);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 2px rgba(14, 86, 125, 0.18),
+    0 8px 20px -3px rgba(10, 24, 40, 0.28);
+}
+html.dark .glass-slider-thumb[data-dragging="true"] {
+  background: radial-gradient(circle 22px at 50% 25%, rgba(210, 238, 255, 0.45), rgba(20, 30, 42, 0.22) 68%, rgba(255, 255, 255, 0.24) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.48),
+    0 10px 24px -3px rgba(0, 0, 0, 0.62);
+}
+
 /* Tactile macOS 26/27 Liquid Glass Range Slider */
 .glass-range {
   -webkit-appearance: none;
@@ -715,6 +797,83 @@ html.dark .ios-liquid-tab-active {
     0 0 0 0.5px rgba(86, 171, 217, 0.24),
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     0 2px 10px -2px rgba(0, 0, 0, 0.40);
+}
+
+/* Authentic iOS 26 Draggable Liquid Glass Capsule Lens (Dock + Pills) */
+.ios-liquid-lens {
+  border-radius: 22px;
+  background:
+    radial-gradient(circle 60px at var(--glint-x, 50%) var(--glint-y, 20%), rgba(255, 255, 255, 0.96), rgba(235, 244, 251, 0.72) 85%);
+  box-shadow:
+    0 0 0 0.5px rgba(14, 86, 125, 0.14),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -0.5px 0 rgba(14, 86, 125, 0.08),
+    0 4px 12px -2px rgba(14, 86, 125, 0.16);
+  will-change: transform, width, height;
+}
+html.dark .ios-liquid-lens {
+  background:
+    radial-gradient(circle 60px at var(--glint-x, 50%) var(--glint-y, 20%), rgba(130, 208, 248, 0.36), rgba(86, 171, 217, 0.16) 85%);
+  box-shadow:
+    0 0 0 0.5px rgba(86, 171, 217, 0.28),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.28),
+    0 4px 14px -2px rgba(0, 0, 0, 0.45);
+}
+
+/* Lifted Magnified Crystalline Droplet when Holding & Dragging iOS Dock */
+.ios-liquid-lens[data-dragging="true"] {
+  background:
+    radial-gradient(circle 66px at var(--glint-x, 50%) var(--glint-y, 18%), rgba(255, 255, 255, 0.94), rgba(246, 252, 255, 0.22) 56%, rgba(226, 243, 255, 0.48) 100%);
+  backdrop-filter: saturate(240%) blur(8px) contrast(1.08);
+  -webkit-backdrop-filter: saturate(240%) blur(8px) contrast(1.08);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.98),
+    inset 0 2px 0 rgba(255, 255, 255, 1),
+    inset 0 -1.5px 3px rgba(14, 86, 125, 0.18),
+    0 12px 30px -4px rgba(12, 26, 42, 0.28),
+    0 2px 8px rgba(14, 86, 125, 0.14);
+}
+html.dark .ios-liquid-lens[data-dragging="true"] {
+  background:
+    radial-gradient(circle 66px at var(--glint-x, 50%) var(--glint-y, 18%), rgba(200, 238, 255, 0.42), rgba(86, 171, 217, 0.14) 56%, rgba(255, 255, 255, 0.14) 100%);
+  backdrop-filter: saturate(240%) blur(8px) contrast(1.1);
+  -webkit-backdrop-filter: saturate(240%) blur(8px) contrast(1.1);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.36),
+    inset 0 2px 0 rgba(255, 255, 255, 0.44),
+    inset 0 -1.5px 3px rgba(0, 0, 0, 0.45),
+    0 14px 34px -4px rgba(0, 0, 0, 0.72);
+}
+
+/* Smooth Directional iOS Tab Transitions */
+@keyframes ios-tab-slide-right {
+  from {
+    opacity: 0.45;
+    transform: translate3d(22px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ios-tab-slide-left {
+  from {
+    opacity: 0.45;
+    transform: translate3d(-22px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-ios-tab-right {
+  animation: ios-tab-slide-right 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-ios-tab-left {
+  animation: ios-tab-slide-left 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ios-liquid-orb {

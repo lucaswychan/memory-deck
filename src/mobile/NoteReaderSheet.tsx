@@ -1,13 +1,16 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, Copy, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { MarkdownView, splitFrontmatter } from "../components/MarkdownView";
 import type { MobileNotePayload } from "./mobileTypes";
+import { useEdgeSwipeBack } from "./useEdgeSwipeBack";
 
 interface NoteReaderSheetProps {
   note: MobileNotePayload | null;
   loading: boolean;
   backLabel: string;
+  hasPreviousNote?: boolean;
   onBack: () => void;
+  onSwipeProgress?: (progress: number) => void;
   onRefresh: () => void;
   onOpenWikilink: (target: string) => void;
   onEdit: (note: MobileNotePayload) => void;
@@ -44,7 +47,9 @@ export function NoteReaderSheet({
   note,
   loading,
   backLabel,
+  hasPreviousNote = false,
   onBack,
+  onSwipeProgress,
   onRefresh,
   onOpenWikilink,
   onEdit,
@@ -53,6 +58,16 @@ export function NoteReaderSheet({
 }: NoteReaderSheetProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
+
+  const swipe = useEdgeSwipeBack(sheetRef, {
+    enabled: !deleting,
+    edgeWidth: 44,
+    commitRatio: 0.28,
+    commitVelocity: 0.42,
+    onProgress: onSwipeProgress,
+    onCommit: onBack,
+  });
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -105,29 +120,70 @@ export function NoteReaderSheet({
       ? "var(--warn)"
       : "var(--ink-3)";
 
+  const isMoving = swipe.dragging || swipe.exiting || swipe.dragX > 0;
+
   return (
-    <div
-      className="animate-mobile-slide-in fixed inset-0 z-40 flex flex-col"
-      style={{ backgroundColor: "var(--surface)", color: "var(--ink)" }}
-    >
-      {/* Crisp Solid Top Navigation Bar (zero translucent blur smudging on iOS) */}
-      <header
-        className="shrink-0 border-b flex items-center justify-between px-2 pb-2"
+    <>
+      {/* Underlying previous-note layer preview when popping a multi-hop wikilink stack */}
+      {hasPreviousNote && isMoving && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-30 flex items-center pl-5 pointer-events-none"
+          style={{
+            backgroundColor: "var(--surface)",
+            transform: `translate3d(${(-20 * (1 - swipe.progress)).toFixed(2)}%, 0, 0)`,
+            transition: swipe.dragging ? "none" : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        >
+          <div
+            className="glass-pill px-3.5 py-2 rounded-full inline-flex items-center gap-1.5 text-[13.5px] font-medium"
+            style={{
+              color: "var(--accent)",
+              opacity: Math.min(1, 0.35 + swipe.progress * 0.9),
+            }}
+          >
+            <ChevronLeft className="w-4 h-4" strokeWidth={2.2} />
+            <span className="truncate max-w-[200px]">{backLabel}</span>
+          </div>
+        </div>
+      )}
+
+      <div
+        ref={sheetRef}
+        className={`${!isMoving ? "animate-mobile-slide-in" : ""} fixed inset-0 z-40 flex flex-col`}
         style={{
-          paddingTop: "calc(env(safe-area-inset-top, 0px) + 6px)",
           backgroundColor: "var(--surface)",
-          borderColor: "var(--hairline)",
+          color: "var(--ink)",
+          transform: isMoving ? `translate3d(${swipe.dragX.toFixed(1)}px, 0, 0)` : undefined,
+          transition: swipe.dragging
+            ? "none"
+            : isMoving
+            ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)"
+            : undefined,
+          boxShadow: isMoving
+            ? `-14px 0 38px rgba(0, 0, 0, ${(0.22 * (1 - swipe.progress * 0.7)).toFixed(3)})`
+            : undefined,
+          willChange: isMoving ? "transform" : undefined,
         }}
       >
-        <button
-          type="button"
-          onClick={onBack}
-          className="mobile-press min-h-[42px] px-2 inline-flex items-center gap-0.5 text-[15.5px] font-medium cursor-pointer max-w-[48%]"
-          style={{ color: "var(--accent)" }}
+        {/* Crisp Solid Top Navigation Bar (zero translucent blur smudging on iOS) */}
+        <header
+          className="shrink-0 border-b flex items-center justify-between px-2 pb-2"
+          style={{
+            paddingTop: "calc(env(safe-area-inset-top, 0px) + 6px)",
+            backgroundColor: "var(--surface)",
+            borderColor: "var(--hairline)",
+          }}
         >
-          <ChevronLeft className="w-5 h-5 shrink-0" strokeWidth={2.2} />
-          <span className="truncate">{backLabel}</span>
-        </button>
+          <button
+            type="button"
+            onClick={swipe.triggerExit}
+            className="mobile-press min-h-[42px] px-2 inline-flex items-center gap-0.5 text-[15.5px] font-medium cursor-pointer max-w-[48%]"
+            style={{ color: "var(--accent)" }}
+          >
+            <ChevronLeft className="w-5 h-5 shrink-0" strokeWidth={2.2} />
+            <span className="truncate">{backLabel}</span>
+          </button>
 
         <div className="flex items-center gap-0.5 pr-1">
           <button
@@ -379,6 +435,7 @@ export function NoteReaderSheet({
           </article>
         )}
       </div>
-    </div>
+      </div>
+    </>
   );
 }
