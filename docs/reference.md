@@ -6,7 +6,7 @@ Full configuration details, agent adapter paths, Gemini Web & Mobile OAuth setup
 
 ## Built-In Agent Adapters (12 + Custom YAML)
 
-Every adapter lives in `~/agent_vault/registry/agents.manifest.yaml` and can be toggled or extended inside the **Agents** tab:
+Every adapter lives in `~/agent_memory/registry/agents.manifest.yaml` and can be toggled or extended inside the **Agents** tab:
 
 | Agent | Rules | Skills | MCP Config |
 |---|---|---|---|
@@ -25,7 +25,7 @@ Every adapter lives in `~/agent_vault/registry/agents.manifest.yaml` and can be 
 
 ---
 
-## Vault Folder Layout (`~/agent_vault`)
+## Shared Memory Folder Layout (`~/agent_memory`)
 
 | Layer | Directory | Purpose |
 |---|---|---|
@@ -44,10 +44,8 @@ Every adapter lives in `~/agent_vault/registry/agents.manifest.yaml` and can be 
 |---|---|
 | `memorydeck_find` | `mode`: `search` (Hybrid FTS5 + Ollama RRF), `list`, `backlinks`, `status` across both `02_memory/` and `06_sources/`. |
 | `memorydeck_read` | Token-bounded note reader with `section` heading extraction, `lines="1-45"`, and `max_chars` cap. |
-| `memorydeck_write` | Save distilled `decision`, `fact`, `lesson` (`02_memory/`, with atomic `supersedes`), reference `source` (`06_sources/`), or scoped `journal`. |
+| `memorydeck_write` | Save distilled `decision`, `fact`, `lesson` (`02_memory/`, with optional `confidence`, `evidence`, and atomic `supersedes`), reference `source` (`06_sources/`), or scoped `journal`. |
 | `memorydeck_claim` | Atomic per-task locks in `04_progress/claims/` (`op`: `list \| lock \| release \| rm`). |
-
-*(Legacy `vault_find`, `vault_read`, `vault_write`, and `vault_claim` names remain accepted as aliases for backwards compatibility.)*
 
 ---
 
@@ -77,7 +75,7 @@ The consumer **Gemini app** (`gemini.google.com` & mobile) connects to custom MC
 ## Multi-Mac Sync (Zero CLI)
 
 1. On your primary Mac, open **MemoryDeck → Devices**, click **Enable Peer Sync**, and copy its Pairing ID.
-2. On your second Mac, open MemoryDeck and click **Link to an existing Mac instead**, exchange Pairing IDs, and wait for `~/agent_vault` to sync. Local agents wire automatically with zero conflicts.
+2. On your second Mac, open MemoryDeck and click **Link to an existing Mac instead**, exchange Pairing IDs, and wait for `~/agent_memory` to sync. Local agents wire automatically with zero conflicts.
 3. Click **Sync all devices** anytime from the **Devices** tab, Menu Bar popover, or `⌘K`.
 
 `.stignore` isolates `.git` and `*.db` per Mac automatically so your Primary Host owns Git snapshots while Companion Macs stay conflict-free. Headless SSH bootstrapping (`bootstrap_secondary_mac.sh`) is also available under **Sync → Advanced**.
@@ -87,7 +85,7 @@ The consumer **Gemini app** (`gemini.google.com` & mobile) connects to custom MC
 ## CLI Reference
 
 ```bash
-memorydeck init --auto-sync        # Initialize ~/agent_vault and wire all detected agents
+memorydeck init --auto-sync        # Initialize ~/agent_memory and wire all detected agents
 memorydeck status                  # Live agent status and token/Hermes budgets
 memorydeck sync [agent_id]         # Repair symlinks and surgical MCP configs
 memorydeck search "query"          # Run local Hybrid FTS5 + Ollama RRF search

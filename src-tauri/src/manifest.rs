@@ -54,7 +54,7 @@ fn default_fallback_engine() -> String {
 }
 
 fn default_project_name() -> String {
-    "vault".to_string()
+    "memory".to_string()
 }
 
 fn default_index_dir_str() -> String {
@@ -288,7 +288,7 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
             },
             memory_mapping: MemoryMapping {
                 mode: "pointer_note".to_string(),
-                memory_target: Some("~/.claude/VAULT_MEMORY_POINTER.md".to_string()),
+                memory_target: Some("~/.claude/MEMORYDECK_POINTER.md".to_string()),
                 user_target: None,
                 memory_char_limit: None,
                 user_char_limit: None,

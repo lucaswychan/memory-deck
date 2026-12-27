@@ -1231,7 +1231,7 @@ fn ensure_syncthing_vault_folder(
     Ok(())
 }
 
-/// 1-Click install (if needed), start Syncthing service (supports Syncthing.app or Homebrew), and register `~/agent_vault`.
+/// 1-Click install (if needed), start Syncthing service (supports Syncthing.app or Homebrew), and register `~/agent_memory`.
 pub fn enable_peer_sync(cfg: &AppConfig) -> Result<String> {
     if !is_loopback_url(&cfg.syncthing_url) {
         anyhow::bail!("Syncthing API URL must be a local loopback address.");
@@ -1337,7 +1337,7 @@ pub fn enable_peer_sync(cfg: &AppConfig) -> Result<String> {
 }
 
 /// Prepare a brand-new Companion Mac with zero terminal commands and zero conflicting bootstrap files.
-/// Sets machine_role = secondary_node, creates `~/agent_vault` with only `.stignore`, enables Peer Sync,
+/// Sets machine_role = secondary_node, creates `~/agent_memory` with only `.stignore`, enables Peer Sync,
 /// and returns this Mac's Pairing ID.
 pub fn prepare_companion_mac(cfg: &mut AppConfig) -> Result<String> {
     cfg.machine_role = MachineRole::SecondaryNode;
@@ -1433,7 +1433,7 @@ pub fn pair_syncthing_device(
     }
 
     Ok(format!(
-        "Paired {clean_name} and shared ~/agent_vault. Paste this Mac's Pairing ID on {clean_name} to complete two-way sync."
+        "Paired {clean_name} and shared ~/agent_memory. Paste this Mac's Pairing ID on {clean_name} to complete two-way sync."
     ))
 }
 
@@ -1571,7 +1571,7 @@ pub fn revoke_cloud_client(client_name: &str) -> Result<String> {
     revoke_cloud_client_at_path(&home_dir().join(".memorydeck/oauth_tokens.json"), client_name)
 }
 
-/// Set or clear a private Git remote (`origin`) on `~/agent_vault` with strict URL validation.
+/// Set or clear a private Git remote (`origin`) on `~/agent_memory` with strict URL validation.
 pub fn set_vault_git_remote(cfg: &AppConfig, remote_url: &str) -> Result<String> {
     let vault = PathBuf::from(&cfg.vault_path);
     let validated = validate_git_remote_url(remote_url)?;

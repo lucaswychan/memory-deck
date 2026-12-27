@@ -3,7 +3,7 @@
 //! zero-tool local Ollama JSON synthesis.
 //!
 //! Safety guarantees:
-//! 1. Dream NEVER auto-mutates `~/agent_vault` in the background; scheduled runs only stage
+//! 1. Dream NEVER auto-mutates `~/agent_memory` in the background; scheduled runs only stage
 //!    proposals in `~/.memorydeck/dream/proposals/<id>.json` on `primary_historian`.
 //! 2. Hard Rust allowlist firewall permits ONLY `MEMORY.md`, `04_progress/active_context.md`,
 //!    and `02_memory/{decisions,facts,lessons}/*.md` — strictly blocking `AGENTS.md`, `USER.md`,
@@ -930,7 +930,7 @@ pub fn stage_deterministic_dream_proposal(
 /// (`claude`, `codex`, `gemini`, `hermes`, or `ollama:<model>`).
 ///
 /// Security guarantees across every runner:
-/// - Spawned CLI runs in an isolated empty temp directory outside `~/agent_vault` with tools disabled / read-only sandbox.
+/// - Spawned CLI runs in an isolated empty temp directory outside `~/agent_memory` with tools disabled / read-only sandbox.
 /// - Untrusted notes are fenced in `<untrusted_note_data>` passive data tags.
 /// - Every returned hunk is strictly filtered by `validate_dream_target_path` + `expected_sha256`.
 /// - Writes ONLY a reviewable staged proposal to `~/.memorydeck/dream/proposals/<id>.json`.
@@ -1058,7 +1058,7 @@ pub fn draft_dream_proposal_with_agent(
                 .unwrap_or("{}")
                 .to_string()
         } else {
-            // Isolated empty temp directory completely outside ~/agent_vault (RAII cleaned on drop)
+            // Isolated empty temp directory completely outside ~/agent_memory (RAII cleaned on drop)
             let sandbox_dir =
                 SandboxTempDir::create().context("Failed to create isolated Dream sandbox dir")?;
             let timeout = Duration::from_secs(90);

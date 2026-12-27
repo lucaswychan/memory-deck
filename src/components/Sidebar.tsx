@@ -33,7 +33,7 @@ interface SidebarProps {
 }
 
 function formatShortPath(p?: string): string {
-  if (!p) return "~/agent_vault";
+  if (!p) return "~/agent_memory";
   return p.replace(/^\/Users\/[^/]+/, "~");
 }
 
@@ -210,7 +210,7 @@ export function Sidebar({
         <span
           className="text-[11px] font-mono truncate max-w-[112px]"
           style={{ color: "var(--ink-3)" }}
-          title={snapshot?.config.vault_path ?? "~/agent_vault"}
+          title={snapshot?.config.vault_path ?? "~/agent_memory"}
         >
           {vaultDisplay}
         </span>

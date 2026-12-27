@@ -665,7 +665,7 @@ pub fn generate_bootstrap_secondary_script(_cfg: &AppConfig, manifest: &AgentsMa
 # MemoryDeck — Secondary Mac Bootstrap Script (MacBook / secondary_node)
 # ==============================================================================
 # Run this 1-command script on your secondary Mac AFTER Syncthing finishes
-# syncing ~/agent_vault peer-to-peer from your primary_historian Mac mini.
+# syncing ~/agent_memory peer-to-peer from your primary_historian Mac mini.
 #
 # What it does (zero LLM tokens, 100% local, backup-first):
 #   1. Configures ~/.memorydeck/config.json as role = "secondary_node" (no .git commits)
@@ -676,18 +676,18 @@ pub fn generate_bootstrap_secondary_script(_cfg: &AppConfig, manifest: &AgentsMa
 # ==============================================================================
 set -euo pipefail
 
-VAULT="${{VAULT_PATH:-$HOME/agent_vault}}"
+MEMORY_ROOT="${{MEMORY_DIR:-$HOME/agent_memory}}"
 STATE="$HOME/.memorydeck"
 INDEX_DIR="$STATE/index"
 BACKUP_DIR="$STATE/backups/$(date +%Y%m%dT%H%M%S)_secondary_bootstrap"
 HOST_SHORT="$(scutil --get LocalHostName 2>/dev/null || hostname -s)"
 
 echo "▶ MemoryDeck Secondary Node Bootstrap"
-echo "  Host:  $HOST_SHORT"
-echo "  Vault: $VAULT"
+echo "  Host:   $HOST_SHORT"
+echo "  Memory: $MEMORY_ROOT"
 
-if [ ! -d "$VAULT" ] || [ ! -f "$VAULT/registry/agents.manifest.yaml" ]; then
-  echo "✗ Vault not found at $VAULT. Wait for Syncthing to finish syncing ~/agent_vault first."
+if [ ! -d "$MEMORY_ROOT" ] || [ ! -f "$MEMORY_ROOT/registry/agents.manifest.yaml" ]; then
+  echo "✗ Shared memory folder not found at $MEMORY_ROOT. Wait for Syncthing to finish syncing ~/agent_memory first."
   exit 1
 fi
 
@@ -696,7 +696,7 @@ mkdir -p "$STATE/backups" "$INDEX_DIR" "$BACKUP_DIR"
 # 1. Write machine-local MemoryDeck config (secondary_node — never runs git commits)
 cat > "$STATE/config.json" <<EOF
 {{
-  "vault_path": "$VAULT",
+  "vault_path": "$MEMORY_ROOT",
   "repo_path": "$HOME/code/memorydeck",
   "machine_role": "secondary_node",
   "hostname": "$HOST_SHORT",
@@ -734,7 +734,7 @@ elif [ -n "$UVX_ABS" ]; then
   cat > "$INDEX_DIR/config.json" <<EOF
 {{
   "projects": {{
-    "{project_name}": "$VAULT"
+    "{project_name}": "$MEMORY_ROOT"
   }},
   "default_project": "{project_name}",
   "ensure_frontmatter_on_sync": false,
@@ -758,12 +758,12 @@ for cli in "/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-cli" "$HOME/.
 done
 
 # 4. Zero-dependency Python 3 surgical fallback wirer (matches MemoryDeck manifest semantics)
-VAULT_ENV="$VAULT" MCP_ENV="$MCP_ABS" UVX_ENV="$UVX_ABS" INDEX_ENV="$INDEX_DIR" BACKUP_ENV="$BACKUP_DIR" python3 - <<'PY'
+MEMORY_ENV="$MEMORY_ROOT" MCP_ENV="$MCP_ABS" UVX_ENV="$UVX_ABS" INDEX_ENV="$INDEX_DIR" BACKUP_ENV="$BACKUP_DIR" python3 - <<'PY'
 import json, os, re, shutil
 from pathlib import Path
 
 home = Path.home()
-vault = Path(os.environ["VAULT_ENV"])
+memory_dir = Path(os.environ["MEMORY_ENV"])
 mcp_bin = os.environ["MCP_ENV"]
 uvx = os.environ["UVX_ENV"]
 index_dir = os.environ["INDEX_ENV"]
@@ -800,13 +800,13 @@ def merge_json(path: Path, root_key: str, entry: dict):
     backup(path)
     path.write_text(json.dumps(data, indent=2) + "\n")
 
-skills = [d.name for d in (vault / "03_skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()]
+skills = [d.name for d in (memory_dir / "03_skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()]
 if mcp_bin:
     mcp_entry = {{
         "command": mcp_bin,
-        "args": ["--vault", str(vault), "--index-dir", index_dir],
+        "args": ["--dir", str(memory_dir), "--index-dir", index_dir],
         "env": {{
-            "MEMORYDECK_VAULT_PATH": str(vault),
+            "MEMORYDECK_DIR": str(memory_dir),
             "MEMORYDECK_INDEX_DIR": index_dir,
             "MEMORYDECK_OLLAMA_URL": "http://127.0.0.1:11434",
             "MEMORYDECK_EMBED_MODEL": "nomic-embed-text",
@@ -828,18 +828,18 @@ else:
 
 # Wire Codex if detected
 if (home / ".codex").exists():
-    ensure_symlink(vault / "AGENTS.md", home / ".codex/AGENTS.md")
+    ensure_symlink(memory_dir / "AGENTS.md", home / ".codex/AGENTS.md")
     for sk in skills:
-        ensure_symlink(vault / "03_skills" / sk, home / ".codex/skills" / sk)
+        ensure_symlink(memory_dir / "03_skills" / sk, home / ".codex/skills" / sk)
     print("✓ Wired Codex rules & skills")
 
 # Wire Antigravity / Gemini if detected
 if (home / ".gemini").exists():
-    ensure_symlink(vault / "AGENTS.md", home / ".gemini/AGENTS.md")
-    ensure_symlink(vault / "AGENTS.md", home / ".gemini/config/AGENTS.md")
+    ensure_symlink(memory_dir / "AGENTS.md", home / ".gemini/AGENTS.md")
+    ensure_symlink(memory_dir / "AGENTS.md", home / ".gemini/config/AGENTS.md")
     for sk in skills:
-        ensure_symlink(vault / "03_skills" / sk, home / ".gemini/config/skills" / sk)
-        ensure_symlink(vault / "03_skills" / sk, home / ".agents/skills" / sk)
+        ensure_symlink(memory_dir / "03_skills" / sk, home / ".gemini/config/skills" / sk)
+        ensure_symlink(memory_dir / "03_skills" / sk, home / ".agents/skills" / sk)
     if mcp_entry:
         merge_json(home / ".gemini/config/mcp_config.json", "mcpServers", mcp_entry)
         merge_json(home / ".gemini/antigravity/mcp_config.json", "mcpServers", mcp_entry)
@@ -847,9 +847,9 @@ if (home / ".gemini").exists():
 
 # Wire Claude Code if detected
 if (home / ".claude").exists():
-    ensure_symlink(vault / "AGENTS.md", home / ".claude/CLAUDE.md")
+    ensure_symlink(memory_dir / "AGENTS.md", home / ".claude/CLAUDE.md")
     for sk in skills:
-        ensure_symlink(vault / "03_skills" / sk, home / ".claude/skills" / sk)
+        ensure_symlink(memory_dir / "03_skills" / sk, home / ".claude/skills" / sk)
     if mcp_entry:
         merge_json(home / ".claude.json", "mcpServers", mcp_entry)
     print("✓ Wired Claude Code rules, skills & MCP")
@@ -859,8 +859,8 @@ if (home / ".hermes").exists():
     def extract_compact(md_text: str) -> str:
         m = re.search(r"##\s+Hermes Compact Summary\s*\n(.*?)(?=\n##\s+|\Z)", md_text, re.S)
         return m.group(1).strip() if m else md_text.strip()
-    mem_c = extract_compact((vault / "MEMORY.md").read_text())
-    usr_c = extract_compact((vault / "USER.md").read_text())
+    mem_c = extract_compact((memory_dir / "MEMORY.md").read_text())
+    usr_c = extract_compact((memory_dir / "USER.md").read_text())
     (home / ".hermes/memories").mkdir(parents=True, exist_ok=True)
     if len(mem_c) <= 2200:
         backup(home / ".hermes/memories/MEMORY.md")

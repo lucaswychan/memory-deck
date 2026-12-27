@@ -1,6 +1,6 @@
 # Official MemoryDeck Agent Skills
 
-These official `agentskills.io` playbooks ship automatically inside `~/agent_vault/03_skills/` whenever you install and initialize **MemoryDeck**, and can also be installed directly from GitHub into any compatible coding agent:
+These official `agentskills.io` playbooks ship automatically inside `~/agent_memory/03_skills/` whenever you install and initialize **MemoryDeck**, and can also be installed directly from GitHub into any compatible coding agent:
 
 ```bash
 npx skills add lucaswychan/memory-deck
@@ -10,5 +10,5 @@ npx skills add lucaswychan/memory-deck
 
 | Skill | Purpose | MCP Tools Used |
 | :--- | :--- | :--- |
-| **`memorydeck-vault-hygiene`** | Teaches agents token-minimal recall, epistemic confidence & evidence tracking, atomic task claims, scoped journals, Dream consolidation, search-window size discipline, and clean separation between `02_memory/` and `06_sources/`. | `memorydeck_find`, `memorydeck_read`, `memorydeck_write`, `memorydeck_claim` |
+| **`memorydeck-memory-hygiene`** | Teaches agents token-minimal recall, epistemic confidence & evidence tracking, atomic task claims, scoped journals, Dream consolidation, search-window size discipline, and clean separation between `02_memory/` and `06_sources/`. | `memorydeck_find`, `memorydeck_read`, `memorydeck_write`, `memorydeck_claim` |
 | **`memorydeck-source-ingest`** | Turns raw papers, PDFs, reports, blog posts, docs, transcripts, or book notes into concise, graph-linked Markdown references inside `06_sources/` with LaTeX math, epistemic citations, and strict zero-fabrication rules. | `memorydeck_find`, `memorydeck_read`, `memorydeck_write` |

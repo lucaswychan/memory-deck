@@ -651,13 +651,13 @@ dashboard:
   enabled: true
 "#;
         let step1 =
-            inject_yaml_array_path(orig, "skills.external_dirs", "/Users/test/agent_vault/03_skills")
+            inject_yaml_array_path(orig, "skills.external_dirs", "/Users/test/agent_memory/03_skills")
                 .unwrap();
         // Idempotent second call
         let step1_again = inject_yaml_array_path(
             &step1,
             "skills.external_dirs",
-            "/Users/test/agent_vault/03_skills",
+            "/Users/test/agent_memory/03_skills",
         )
         .unwrap();
         assert_eq!(step1, step1_again);
@@ -677,7 +677,7 @@ dashboard:
         assert_eq!(parsed["skills"]["creation_nudge_interval"], 15);
         assert_eq!(
             parsed["skills"]["external_dirs"][0],
-            "/Users/test/agent_vault/03_skills"
+            "/Users/test/agent_memory/03_skills"
         );
         assert_eq!(
             parsed["mcp_servers"]["notion"]["url"],

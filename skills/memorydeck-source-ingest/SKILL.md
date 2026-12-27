@@ -1,11 +1,11 @@
 ---
 name: memorydeck-source-ingest
-description: "Organize any raw source (academic paper, PDF, research report, blog post, essay, technical doc, journal entry, transcript, book notes, or pasted text) into a concise, graph-linked Markdown reference note in MemoryDeck (~/agent_vault/06_sources/) separated from distilled agent memory, with structured takeaways, LaTeX math, [[wikilinks]], epistemic citations, and zero fabrication."
+description: "Organize any raw source (academic paper, PDF, research report, blog post, essay, technical doc, journal entry, transcript, book notes, or pasted text) into a concise, graph-linked Markdown reference note in MemoryDeck (~/agent_memory/06_sources/) separated from distilled agent memory, with structured takeaways, LaTeX math, [[wikilinks]], epistemic citations, and zero fabrication."
 ---
 
 # MemoryDeck Source Ingest (`memorydeck-source-ingest`)
 
-Turn any raw material the user gives you (a pasted article, paper, PDF, URL, research report, transcript, book notes, or file in `~/agent_vault/00_inbox/`) into a clean, reusable reference note stored in **`06_sources/`**, separated from distilled agent memory in `02_memory/`.
+Turn any raw material the user gives you (a pasted article, paper, PDF, URL, research report, transcript, book notes, or file in `~/agent_memory/00_inbox/`) into a clean, reusable reference note stored in **`06_sources/`**, separated from distilled agent memory in `02_memory/`.
 
 ## Why `06_sources/` is Separate from `02_memory/`
 - **`06_sources/` (Reference Library):** Organized external knowledge (papers, reports, blogs, docs, talks, books) preserved faithfully as reference material for future research and development.
@@ -57,7 +57,7 @@ Write clean Markdown with this layout (adapt headings to match the source):
 1. Choose a short, lowercase, hyphenated `slug` (e.g. `attention-is-all-you-need`, `stripe-idempotency-patterns`).
 2. Save organized reference sources via `memorydeck_write(kind="source", slug="...", title="...", body="...", tags=[...], supersedes="...")` so they land in `06_sources/<slug>.md`. Include 2–5 lowercase tags (including the source type such as `paper`, `report`, `blog`, or `book`).
 3. When also promoting a distilled rule or hypothesis into `02_memory/`, pass `confidence="confirmed"` (with `evidence="[[06_sources/<slug>]]"`) if empirically verified, or `confidence="hypothesis"` if it still needs testing.
-4. If the raw input came from `~/agent_vault/00_inbox/<file>`, move the original file to `~/agent_vault/00_inbox/processed/<file>` instead of deleting it.
+4. If the raw input came from `~/agent_memory/00_inbox/<file>`, move the original file to `~/agent_memory/00_inbox/processed/<file>` instead of deleting it.
 5. Only touch `MEMORY.md` or `01_context/` if the user explicitly asks to promote a durable root pointer, keeping `## Hermes Compact Summary` within `MEMORY.md <= 2,200` chars.
 
 ## Step 4: Report Back

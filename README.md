@@ -75,7 +75,7 @@ Benchmarked locally against a standard 16-tool Python Markdown MCP (`basic-memor
 
 Both `agentskills.io` playbooks install automatically with MemoryDeck (or via `npx skills add lucaswychan/memory-deck`):
 
-* **`memorydeck-vault-hygiene`:** Token-minimal recall, atomic task locks, scoped journals, and compact summary discipline.
+* **`memorydeck-memory-hygiene`:** Token-minimal recall, epistemic verification, atomic task locks, scoped journals, Dream consolidation, and compact summary discipline.
 * **`memorydeck-source-ingest`:** Turns raw papers, PDFs, reports, blog posts, or transcripts into cited Markdown notes in your Sources library with zero fabrication.
 
 ---

@@ -64,9 +64,9 @@ impl Default for AppConfig {
     fn default() -> Self {
         let home = home_dir();
         #[cfg(any(target_os = "ios", target_os = "android"))]
-        let vault_path = home.join("Documents/vault").to_string_lossy().to_string();
+        let vault_path = home.join("Documents/memory").to_string_lossy().to_string();
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        let vault_path = home.join("agent_vault").to_string_lossy().to_string();
+        let vault_path = home.join("agent_memory").to_string_lossy().to_string();
 
         let candidate_repo = home.join("code/memorydeck");
         let repo_path = if candidate_repo.join("src-tauri/Cargo.toml").is_file() {
@@ -161,7 +161,7 @@ pub fn detect_hostname() -> String {
 pub fn expand_path(raw: &str, vault_path: Option<&Path>) -> PathBuf {
     let mut s = raw.trim().to_string();
     if let Some(vp) = vault_path {
-        s = s.replace("<VAULT_PATH>", &vp.to_string_lossy());
+        s = s.replace("<MEMORY_DIR>", &vp.to_string_lossy());
     }
     if s == "~" {
         return home_dir();
@@ -183,7 +183,7 @@ pub fn load_config_readonly() -> AppConfig {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             {
                 cfg.vault_path = home_dir()
-                    .join("Documents/vault")
+                    .join("Documents/memory")
                     .to_string_lossy()
                     .to_string();
                 cfg.machine_role = MachineRole::SecondaryNode;

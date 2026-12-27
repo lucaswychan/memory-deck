@@ -948,8 +948,8 @@ pub fn delete_vault_note(vault_path: &Path, rel_path: &str) -> Result<String> {
     delete_vault_note_with_backup_root(vault_path, rel_path, &crate::config::backups_root())
 }
 
-/// First-run zero-config open-source vault initializer.
-/// Creates a clean, generic Obsidian-compatible vault when `~/agent_vault` does not exist yet.
+/// First-run zero-config open-source shared memory initializer.
+/// Creates a clean, generic Markdown memory folder when `~/agent_memory` does not exist yet.
 pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> {
     if vault_path.join("registry/agents.manifest.yaml").is_file() {
         return Ok(false);
@@ -962,7 +962,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
         "02_memory/facts",
         "02_memory/lessons",
         "02_memory/templates",
-        "03_skills/memorydeck-vault-hygiene",
+        "03_skills/memorydeck-memory-hygiene",
         "03_skills/memorydeck-source-ingest",
         "04_progress/claims",
         &format!("05_journals/{hostname}/memorydeck"),
@@ -989,13 +989,13 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
     write_if_missing(
         "AGENTS.md",
         "# Global Agent Operating Contract\n\n\
-         Shared rules and memory synced across all AI agents via **MemoryDeck** (`~/agent_vault`).\n\n\
+         Shared rules and memory synced across all AI agents via **MemoryDeck** (`~/agent_memory`).\n\n\
          ## 1. Shared Memory Protocol\n\
          - **Search first:** Call `memorydeck_find` before scanning raw files; fetch excerpts via `memorydeck_read(path, section|lines)`.\n\
          - **Store salience:** Save non-obvious decisions, tested rules, and subtle traps not readable from code or git; never hoard ephemeral state.\n\
          - **Close the loop:** Tag untested ideas `confidence=\"hypothesis\"`; once verified, update with `confidence=\"confirmed\"` and `evidence`.\n\
          - **Keep folders clean:** `memorydeck_write` for `02_memory/` (`supersedes` replaces ADRs), `kind=\"source\"` for `06_sources/`, `kind=\"journal\"` for logs, `memorydeck_claim` for parallel locks.\n\
-         - **Tiny root context:** Keep `MEMORY.md` a lean pointer map (`## Hermes Compact Summary <= 2,200` chars; `USER.md <= 1,375`). See `memorydeck-vault-hygiene`.\n\n\
+         - **Tiny root context:** Keep `MEMORY.md` a lean pointer map (`## Hermes Compact Summary <= 2,200` chars; `USER.md <= 1,375`). See `memorydeck-memory-hygiene`.\n\n\
          ## 2. Engineering Discipline\n\
          - State assumptions upfront; write minimal surgical code; verify checks before reporting success.\n",
     )?;
@@ -1005,7 +1005,7 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
         "# Shared Agent Memory\n\n\
          > Canonical root memory shared across all coding agents. Keep `## Hermes Compact Summary` under 2,200 characters.\n\n\
          ## Hermes Compact Summary\n\n\
-         Shared Memory Bank (MemoryDeck): Canonical rules, skills, memory, and claims live in `~/agent_vault`.\n\
+         Shared Memory Bank (MemoryDeck): Canonical rules, skills, memory, and claims live in `~/agent_memory`.\n\
          Query `memorydeck-memory` MCP (`memorydeck_find`) first. Store durable notes in `02_memory/`, reference sources in `06_sources/`, and scoped logs in `05_journals/<hostname>/<agent>/`.\n\n\
          ## Deeper Knowledge Pointers\n\n\
          - [[01_context/system_patterns]]\n\
@@ -1043,8 +1043,8 @@ pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> 
     )?;
 
     write_if_missing(
-        "03_skills/memorydeck-vault-hygiene/SKILL.md",
-        include_str!("../../skills/memorydeck-vault-hygiene/SKILL.md"),
+        "03_skills/memorydeck-memory-hygiene/SKILL.md",
+        include_str!("../../skills/memorydeck-memory-hygiene/SKILL.md"),
     )?;
 
     write_if_missing(
@@ -1290,7 +1290,7 @@ mod tests {
         assert!(delete_vault_note_with_backup_root(&vault, "AGENTS.md", &backups).is_err());
         assert!(delete_vault_note_with_backup_root(&vault, "registry/agents.manifest.yaml", &backups).is_err());
         assert!(delete_vault_note_with_backup_root(&vault, "02_memory/templates/memory_note.md", &backups).is_err());
-        assert!(delete_vault_note_with_backup_root(&vault, "03_skills/memorydeck-vault-hygiene/SKILL.md", &backups).is_err());
+        assert!(delete_vault_note_with_backup_root(&vault, "03_skills/memorydeck-memory-hygiene/SKILL.md", &backups).is_err());
         assert!(delete_vault_note_with_backup_root(&vault, "../outside.md", &backups).is_err());
 
         // Allowed memory note deletes cleanly after creating a restorable backup

@@ -167,7 +167,7 @@ for (const file of walk(path.join(ROOT, "src"))) {
   }
 }
 
-// 5: Banished UI copy check — ensure new Dream/Consolidation UI contains zero user-facing "vault" copy
+// 5: Banished UI copy & zero-legacy folder/skill guard across the entire repository
 const dreamUi = fs.readFileSync(path.join(ROOT, "src/components/ConsolidateDrawer.tsx"), "utf8");
 for (const [idx, line] of dreamUi.split("\n").entries()) {
   if (/^\s*(import|export|interface|type|const|onOpenVaultPath)/.test(line)) continue;
@@ -176,6 +176,28 @@ for (const [idx, line] of dreamUi.split("\n").entries()) {
     !textMatches,
     `src/components/ConsolidateDrawer.tsx:${idx + 1} contains banished user-facing 'vault' wording: ${line.trim()}`
   );
+}
+
+const legacyForbiddenRe = /agent_vault|vault-hygiene|--vault\b|MEMORYDECK_VAULT_PATH|<VAULT_PATH>|VAULT_MEMORY_POINTER/i;
+function walkAllText(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (["node_modules", "target", "dist", ".git", "assets"].includes(entry.name)) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkAllText(full, out);
+    else if (/\.(tsx|ts|css|rs|md|html|mjs|sh)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+}
+for (const target of ["src", "src-tauri/src", "skills", "docs", "README.md"]) {
+  const fullTarget = path.join(ROOT, target);
+  const files = fs.statSync(fullTarget).isDirectory() ? walkAllText(fullTarget) : [fullTarget];
+  for (const file of files) {
+    const rel = path.relative(ROOT, file);
+    const content = fs.readFileSync(file, "utf8");
+    const m = content.match(legacyForbiddenRe);
+    assertCheck(!m, `${rel} contains forbidden legacy reference '${m?.[0]}'`);
+  }
 }
 
 if (failures.length > 0) {

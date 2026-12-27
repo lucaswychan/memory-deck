@@ -389,7 +389,7 @@ fn evaluate_agent(
                 .map(|p| expand_path(p, Some(vault_path)).is_file())
                 .unwrap_or(false);
             if ok {
-                ("ok".to_string(), "Vault memory pointer active".to_string())
+                ("ok".to_string(), "Shared memory pointer active".to_string())
             } else {
                 ("warn".to_string(), "Pointer note not synced yet".to_string())
             }
@@ -874,7 +874,7 @@ pub fn sync_agents(
                         agent_id: agent.id.clone(),
                         category: "memory".to_string(),
                         status: "ok".to_string(),
-                        message: format!("Synced vault pointer -> {}", target.display()),
+                        message: format!("Synced memory pointer -> {}", target.display()),
                     });
                 }
             }

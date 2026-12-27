@@ -63,7 +63,7 @@ pub fn run() {
             let cfg = config::load_config();
             let vault_path = PathBuf::from(&cfg.vault_path);
 
-            // Start real-time notify watcher on ~/agent_vault
+            // Start real-time notify watcher on ~/agent_memory
             watcher::start_vault_watcher(app.handle().clone(), vault_path);
 
             // Build native macOS Menu Bar right-click menu

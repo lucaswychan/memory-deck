@@ -418,7 +418,7 @@ impl OAuthStore {
             access_token: access_token.clone(),
             refresh_token,
             client_id: client_id.clone(),
-            scope: "vault:read vault:write".to_string(),
+            scope: "memory:read memory:write".to_string(),
             expires_at: now + ACCESS_TOKEN_TTL_SECS,
         };
 
@@ -458,7 +458,7 @@ impl OAuthStore {
             "resource": format!("{origin}/mcp"),
             "authorization_servers": [origin],
             "bearer_methods_supported": ["header"],
-            "scopes_supported": ["vault:read", "vault:write", "mcp"]
+            "scopes_supported": ["memory:read", "memory:write", "mcp"]
         })
     }
 
@@ -474,7 +474,7 @@ impl OAuthStore {
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
             "code_challenge_methods_supported": ["S256", "plain"],
-            "scopes_supported": ["vault:read", "vault:write", "mcp"],
+            "scopes_supported": ["memory:read", "memory:write", "mcp"],
             "client_id_metadata_document_supported": true
         })
     }
@@ -491,11 +491,11 @@ impl OAuthStore {
                 "issuer": origin,
                 "authorization_servers": [origin],
                 "direct": {
-                    "scopes": ["vault:read", "vault:write", "mcp"]
+                    "scopes": ["memory:read", "memory:write", "mcp"]
                 },
                 "custom_scopes": {
-                    "vault:read": "Search and read notes from ~/agent_vault via MemoryDeck MCP",
-                    "vault:write": "Create structured memory notes, journals, and task claims in ~/agent_vault",
+                    "memory:read": "Search and read notes from ~/agent_memory via MemoryDeck MCP",
+                    "memory:write": "Create structured memory notes, journals, and task claims in ~/agent_memory",
                     "mcp": "Full MemoryDeck MCP tool access"
                 }
             },
@@ -740,7 +740,7 @@ impl OAuthStore {
                 let access_token = format!("md_at_{}", random_hex(24));
                 let refresh_token = format!("md_rt_{}", random_hex(24));
                 let scope = if pending.scope.is_empty() {
-                    "vault:read vault:write".to_string()
+                    "memory:read memory:write".to_string()
                 } else {
                     pending.scope.clone()
                 };
@@ -825,7 +825,7 @@ impl OAuthStore {
             params
                 .get("scope")
                 .map(|s| s.as_str())
-                .unwrap_or("vault:read vault:write"),
+                .unwrap_or("memory:read memory:write"),
         );
 
         let err_block = match error_msg {
@@ -882,7 +882,7 @@ impl OAuthStore {
 <body>
   <form class="card" method="POST" action="/oauth/authorize">
     <h1>Connect to MemoryDeck</h1>
-    <p>Enter your private MemoryDeck passcode (<code>~/.memorydeck/http_mcp_token</code>) to grant access to <code>~/agent_vault</code>.</p>
+    <p>Enter your private MemoryDeck passcode (<code>~/.memorydeck/http_mcp_token</code>) to grant access to <code>~/agent_memory</code>.</p>
     <div class="meta">Redirect: {redirect_uri}</div>
     {err_block}
     <input type="hidden" name="client_id" value="{client_id}" />
@@ -936,7 +936,7 @@ mod tests {
                 "https://vertexaisearch.cloud.google.com/oauth-redirect".into(),
                 None,
                 None,
-                "vault:read".into()
+                "memory:read".into()
             )
             .is_err());
 
@@ -950,7 +950,7 @@ mod tests {
                 "https://vertexaisearch.cloud.google.com/oauth-redirect".into(),
                 Some(challenge.into()),
                 Some("S256".into()),
-                "vault:read vault:write".into(),
+                "memory:read memory:write".into(),
             )
             .unwrap();
 

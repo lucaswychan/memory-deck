@@ -4,11 +4,11 @@
 
 1. **Zero-Token OS Synchronization:** Agents shouldn't burn context tokens or API spend syncing rules and skills. MemoryDeck uses native POSIX symlinks, backup-first surgical config mergers, and local file watchers.
 2. **Strict Separation of Synced Markdown vs. Machine-Local State:**
-   - `~/agent_vault` contains **only** plain UTF-8 Markdown, YAML manifests, and `.obsidian/app.json`.
+   - `~/agent_memory` contains **only** plain UTF-8 Markdown, YAML manifests, and `.obsidian/app.json`.
    - `~/.memorydeck/` contains machine-local state (`config.json`, `index/memorydeck_fts5.db`, `backups/<ts>/`, `bin/`).
    - `.stignore` guarantees Syncthing never replicates `.git` or SQLite WAL/SHM files across machines.
 3. **Single Git Historian (`primary_historian` vs. `secondary_node`):**
-   - Only one designated Mac commits/pushes `~/agent_vault/.git` (optionally scheduled via `~/Library/LaunchAgents/dev.memorydeck.historian.plist`).
+   - Only one designated Mac commits/pushes `~/agent_memory/.git` (optionally scheduled via `~/Library/LaunchAgents/dev.memorydeck.historian.plist`).
    - Secondary Macs sync Markdown peer-to-peer and build their own local SQLite hybrid index.
 4. **Native Hybrid Search (FTS5 + Local Ollama RRF):**
    - `memorydeck-mcp` builds a SQLite FTS5 (`porter unicode61`) full-text index plus an incremental `notes_embeddings` table keyed by FNV-1a content hash.

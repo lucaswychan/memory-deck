@@ -230,7 +230,7 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
 
   const isPrimary = snapshot.config.machine_role === "primary_historian";
   const activeConflict = snapshot.conflicts[safeConflictIdx];
-  const geminiCmd = `/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp --http --port 7842 --vault "${snapshot.config.vault_path}" --token "$(openssl rand -hex 24)"`;
+  const geminiCmd = `/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp --http --port 7842 --dir "${snapshot.config.vault_path}" --token "$(openssl rand -hex 24)"`;
 
   return (
     <div className="max-w-[820px] mx-auto px-12 pt-8 pb-16 space-y-10">
@@ -365,7 +365,7 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
             </summary>
             <div className="flex items-center gap-2 pt-2">
               <button
-                onClick={() => copyText("bash ~/agent_vault/scripts/bootstrap_secondary_mac.sh", "MacBook setup command")}
+                onClick={() => copyText("bash ~/agent_memory/scripts/bootstrap_secondary_mac.sh", "MacBook setup command")}
                 className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <ClipboardCopy className="w-3.5 h-3.5" />

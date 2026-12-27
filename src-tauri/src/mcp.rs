@@ -419,7 +419,7 @@ pub fn resolve_mcp_command(
         .unwrap_or_else(|| state_dir().join("bin").join("memorydeck-mcp"));
     let mut env = BTreeMap::new();
     env.insert(
-        "MEMORYDECK_VAULT_PATH".to_string(),
+        "MEMORYDECK_DIR".to_string(),
         vault_path.to_string_lossy().to_string(),
     );
     env.insert("MEMORYDECK_INDEX_DIR".to_string(), index_dir_str.clone());
@@ -437,7 +437,7 @@ pub fn resolve_mcp_command(
         server_id: spec.server_id.clone(),
         command: fts_bin.to_string_lossy().to_string(),
         args: vec![
-            "--vault".to_string(),
+            "--dir".to_string(),
             vault_path.to_string_lossy().to_string(),
             "--index-dir".to_string(),
             index_dir_str.clone(),
@@ -1715,7 +1715,7 @@ pub fn search_vault_hybrid(
     Ok((search_mode, fused))
 }
 
-/// Ensure `~/.memorydeck/index/` exists outside `~/agent_vault` and initialize the active engine.
+/// Ensure `~/.memorydeck/index/` exists outside `~/agent_memory` and initialize the active engine.
 pub fn ensure_mcp_index_ready(
     vault_path: &Path,
     repo_path: Option<&Path>,

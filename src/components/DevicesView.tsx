@@ -291,7 +291,7 @@ export function DevicesView({
   };
 
   const remoteStartCmd =
-    `/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp --http --port 7842 --vault "${snapshot.config.vault_path}" --token "$(openssl rand -hex 24)"`;
+    `/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp --http --port 7842 --dir "${snapshot.config.vault_path}" --token "$(openssl rand -hex 24)"`;
 
   return (
     <div className="h-full flex overflow-hidden">

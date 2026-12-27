@@ -264,9 +264,9 @@ struct CliOpts {
 fn parse_args() -> CliOpts {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut opts = CliOpts {
-        vault: env::var("MEMORYDECK_VAULT_PATH")
+        vault: env::var("MEMORYDECK_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| home_dir().join("agent_vault")),
+            .unwrap_or_else(|_| home_dir().join("agent_memory")),
         index_dir: env::var("MEMORYDECK_INDEX_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| default_index_dir()),
@@ -282,7 +282,7 @@ fn parse_args() -> CliOpts {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--vault" if i + 1 < args.len() => {
+            "--dir" if i + 1 < args.len() => {
                 opts.vault = PathBuf::from(&args[i + 1]);
                 i += 2;
             }
@@ -398,21 +398,11 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
             let mut tel_hit_paths: Vec<String> = Vec::new();
 
             let text_result: Result<String, String> = match name {
-                "memorydeck_find"
-                | "vault_find"
-                | "vault_search"
-                | "vault_list_notes"
-                | "vault_backlinks"
-                | "vault_status" => {
+                "memorydeck_find" => {
                     let mode = args
                         .get("mode")
                         .and_then(|v| v.as_str())
-                        .unwrap_or(match name {
-                            "vault_list_notes" => "list",
-                            "vault_backlinks" => "backlinks",
-                            "vault_status" => "status",
-                            _ => "search",
-                        });
+                        .unwrap_or("search");
                     match mode {
                         "list" => {
                             let st_f = args.get("status").and_then(|v| v.as_str());
@@ -560,7 +550,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         }
                     }
                 }
-                "memorydeck_read" | "vault_read" | "vault_read_note" => {
+                "memorydeck_read" => {
                     let rel = args
                         .get("path")
                         .or_else(|| args.get("rel_path"))
@@ -581,7 +571,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                     }
                     res
                 }
-                "memorydeck_write" | "vault_write" | "vault_write_memory" | "vault_write_journal" => {
+                "memorydeck_write" => {
                     let write_mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("create");
                     let body = args
                         .get("body")
@@ -620,11 +610,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                             .get("kind")
                             .or_else(|| args.get("type"))
                             .and_then(|v| v.as_str())
-                            .unwrap_or(if name == "vault_write_journal" {
-                                "journal"
-                            } else {
-                                "fact"
-                            });
+                            .unwrap_or("fact");
                         let slug = args
                             .get("slug")
                             .or_else(|| args.get("topic"))
@@ -691,19 +677,11 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         }
                     }
                 }
-                "memorydeck_claim"
-                | "vault_claim"
-                | "vault_claim_task"
-                | "vault_release_claim"
-                | "vault_list_claims" => {
+                "memorydeck_claim" => {
                     let op = args
                         .get("op")
                         .and_then(|v| v.as_str())
-                        .unwrap_or(match name {
-                            "vault_claim_task" => "lock",
-                            "vault_release_claim" => "release",
-                            _ => "list",
-                        });
+                        .unwrap_or("list");
                     let tid = args
                         .get("id")
                         .or_else(|| args.get("task_id"))
