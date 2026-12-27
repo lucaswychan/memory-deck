@@ -44,6 +44,8 @@ pub struct AppConfig {
     pub pinned_paths: Vec<String>,
     #[serde(default)]
     pub chat_app_profiles: BTreeMap<String, ChatAppProfileConfig>,
+    #[serde(default)]
+    pub keybindings: BTreeMap<String, String>,
 }
 
 fn default_snapshot_interval() -> u32 {
@@ -83,6 +85,7 @@ impl Default for AppConfig {
             syncthing_url: default_syncthing_url(),
             pinned_paths: Vec::new(),
             chat_app_profiles: BTreeMap::new(),
+            keybindings: BTreeMap::new(),
         }
     }
 }
@@ -239,4 +242,31 @@ pub fn resolve_binary_abs(binary: &str) -> Option<PathBuf> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_config_keybindings_roundtrip_and_backwards_compat() {
+        // Legacy config without `keybindings` field must deserialize with empty map
+        let legacy_json = r#"{
+            "vault_path": "/tmp/v",
+            "repo_path": "",
+            "machine_role": "primary_historian",
+            "hostname": "test-mac"
+        }"#;
+        let legacy: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.keybindings.is_empty());
+
+        // Custom overrides + explicit unbind ("") must round-trip cleanly
+        let mut cfg = legacy;
+        cfg.keybindings.insert("toggle_preview".into(), "Mod+E".into());
+        cfg.keybindings.insert("toggle_sidebar".into(), "".into());
+        let serialized = serde_json::to_string_pretty(&cfg).unwrap();
+        let reloaded: AppConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reloaded.keybindings.get("toggle_preview").map(|s| s.as_str()), Some("Mod+E"));
+        assert_eq!(reloaded.keybindings.get("toggle_sidebar").map(|s| s.as_str()), Some(""));
+    }
 }

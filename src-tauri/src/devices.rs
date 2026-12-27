@@ -1639,6 +1639,7 @@ mod tests {
             syncthing_url: "http://127.0.0.1:1".to_string(),
             pinned_paths: Vec::new(),
             chat_app_profiles: BTreeMap::new(),
+            keybindings: BTreeMap::new(),
         };
         let manifest = default_open_source_manifest();
 

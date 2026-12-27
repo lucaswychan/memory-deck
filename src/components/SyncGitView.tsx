@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ClipboardCopy, Download, GitCommitHorizontal, Plus, RefreshCw, Unlock, X } from "lucide-react";
+import { ArrowUpRight, ClipboardCopy, Download, GitCommitHorizontal, Keyboard, Plus, RefreshCw, Unlock, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, SyncthingStatus } from "../types";
 import { StatusDot } from "./AgentIcon";
@@ -9,6 +9,7 @@ interface SyncGitViewProps {
   snapshot: DashboardSnapshot;
   onOpenVaultPath?: (relPath: string) => void;
   onOpenDevices?: () => void;
+  onOpenShortcuts?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -19,7 +20,7 @@ function isStaleClaim(startedAt: string): boolean {
   return Date.now() - ts > 4 * 60 * 60 * 1000;
 }
 
-export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefresh, onNotify }: SyncGitViewProps) {
+export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenShortcuts, onRefresh, onNotify }: SyncGitViewProps) {
   const [syncthing, setSyncthing] = useState<SyncthingStatus | null>(null);
   const [loadingSync, setLoadingSync] = useState(false);
   const [commitMsg, setCommitMsg] = useState("");
@@ -597,6 +598,31 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onRefres
           </div>
         </div>
       </section>
+
+      {/* Keyboard Shortcuts Preference Row */}
+      {onOpenShortcuts && (
+        <section
+          className="pt-4 border-t flex items-center justify-between gap-4"
+          style={{ borderColor: "var(--hairline)" }}
+        >
+          <div>
+            <div className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+              Keyboard shortcuts
+            </div>
+            <p className="text-xs mt-0.5" style={{ color: "var(--ink-3)" }}>
+              Customize navigation, editing, and preview keybindings across MemoryDeck
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            className="h-8 px-3 rounded-lg btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+            <span>Customize keybindings</span>
+          </button>
+        </section>
+      )}
 
       {/* Remote HTTPS / Gemini & ChatGPT Live Web Memory Helper */}
       <details className="pt-4 border-t text-xs" style={{ borderColor: "var(--hairline)" }}>

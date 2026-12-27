@@ -114,6 +114,8 @@ export const api = {
   getBootstrapScript: () => invoke<string>("get_bootstrap_script_cmd"),
   exportBootstrapScript: () => invoke<string>("export_bootstrap_script_cmd"),
   updateAppConfig: (config: AppConfig) => invoke<AppConfig>("update_app_config_cmd", { config }),
+  saveKeybindings: (keybindings: Record<string, string>) =>
+    invoke<AppConfig>("save_keybindings_cmd", { keybindings }),
   togglePinNote: (relPath: string) => invoke<string[]>("toggle_pin_note_cmd", { relPath }),
   openVaultPathInDashboard: (relPath: string) =>
     invoke<void>("open_vault_path_in_dashboard_cmd", { relPath }),

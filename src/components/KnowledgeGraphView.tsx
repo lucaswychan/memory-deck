@@ -15,6 +15,7 @@ import type { DashboardSnapshot, GraphNode, ToastAction } from "../types";
 import { resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
 import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
 import { extractNoteTitle, slugifyTitle, toggleMarkdownCheckboxAtLine } from "../utils/slugify";
+import { matchesBinding, useKeybindings } from "../utils/keybindings";
 
 function isDeletableNotePath(relPath: string): boolean {
   if (!relPath || !relPath.endsWith(".md")) return false;
@@ -83,6 +84,7 @@ export function KnowledgeGraphView({
   onRefresh,
   onNotify,
 }: KnowledgeGraphViewProps) {
+  const kb = useKeybindings();
   const [viewMode, setViewMode] = useState<"notes" | "graph">("notes");
   const [filterType, setFilterType] = useState<"all" | "decision" | "fact" | "lesson">("all");
   const [filterQuery, setFilterQuery] = useState("");
@@ -365,45 +367,40 @@ export function KnowledgeGraphView({
     return () => svg.removeEventListener("wheel", onWheel);
   }, [viewMode]);
 
-  // VS Code keyboard ergonomics: ⌘F filter, ⌘⇧V Read/Edit, ⌘⌥V Split, ⌘S save, ⌘\ Notes/Graph, ⌘⌫ Delete, ↑/↓ navigate
+  // Customizable keyboard ergonomics: Filter, Read/Edit, Split, Save, Notes/Graph, Delete, ↑/↓ navigate
   useEffect(() => {
     if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
-      if (mod && !e.shiftKey && !e.altKey && key === "f" && viewMode === "notes" && !showCreate) {
+      if (matchesBinding(e, "filter") && viewMode === "notes" && !showCreate) {
         e.preventDefault();
         filterInputRef.current?.focus();
         filterInputRef.current?.select();
         return;
       }
-      if (mod && !e.shiftKey && !e.altKey && key === "s" && (isEditing || isEditDirty) && !showCreate) {
+      if (matchesBinding(e, "save") && (isEditing || isEditDirty) && !showCreate) {
         e.preventDefault();
         void handleSaveInlineEdit();
         return;
       }
-      if (mod && e.altKey && !e.shiftKey && (key === "v" || e.code === "KeyV") && selectedPath && !showCreate) {
+      if (matchesBinding(e, "toggle_split") && selectedPath && !showCreate) {
         e.preventDefault();
         setConfirmDelete(false);
         setStudioMode((m) => (m === "split" ? "read" : "split"));
         return;
       }
-      if (mod && e.shiftKey && !e.altKey && key === "v" && selectedPath && !showCreate) {
+      if (matchesBinding(e, "toggle_preview") && selectedPath && !showCreate) {
         e.preventDefault();
         setConfirmDelete(false);
         setStudioMode((m) => (m === "read" ? "edit" : "read"));
         return;
       }
-      if (mod && !e.shiftKey && !e.altKey && (e.key === "\\" || e.code === "Backslash") && !showCreate) {
+      if (matchesBinding(e, "toggle_graph") && !showCreate) {
         e.preventDefault();
         setViewMode((m) => (m === "notes" ? "graph" : "notes"));
         return;
       }
       if (
-        mod &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key === "Backspace" &&
+        matchesBinding(e, "delete_note") &&
         !showCreate &&
         !isEditing &&
         !isEditDirty &&
@@ -913,13 +910,13 @@ export function KnowledgeGraphView({
               {(
                 compact
                   ? [
-                      { id: "read" as const, label: "Read", hint: "Preview (⌘⇧V)" },
-                      { id: "edit" as const, label: "Edit", hint: "Edit (⌘⇧V)" },
+                      { id: "read" as const, label: "Read", hint: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
+                      { id: "edit" as const, label: "Edit", hint: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
                     ]
                   : [
-                      { id: "read" as const, label: "Read", hint: "Preview (⌘⇧V)" },
-                      { id: "edit" as const, label: "Edit", hint: "Edit (⌘⇧V)" },
-                      { id: "split" as const, label: "Split", hint: "Side by side (⌘⌥V)" },
+                      { id: "read" as const, label: "Read", hint: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
+                      { id: "edit" as const, label: "Edit", hint: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
+                      { id: "split" as const, label: "Split", hint: `Side by side${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}` },
                     ]
               ).map((m) => (
                 <button
@@ -958,7 +955,7 @@ export function KnowledgeGraphView({
                   type="button"
                   disabled={savingEdit}
                   onClick={handleSaveInlineEdit}
-                  title="Save note (⌘S)"
+                  title={`Save note${kb.compact("save") ? ` (${kb.compact("save")})` : ""}`}
                   className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
                 >
                   <Save className="w-3 h-3" />
@@ -970,7 +967,7 @@ export function KnowledgeGraphView({
                 <button
                   type="button"
                   onClick={() => setConfirmDelete((v) => !v)}
-                  title="Delete note (⌘⌫)"
+                  title={`Delete note${kb.compact("delete_note") ? ` (${kb.compact("delete_note")})` : ""}`}
                   className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center cursor-pointer"
                   style={{ color: "var(--err)" }}
                 >
@@ -1082,7 +1079,7 @@ export function KnowledgeGraphView({
           <div
             className="inline-flex p-0.5 rounded-lg text-xs"
             style={{ backgroundColor: "var(--surface-subtle)" }}
-            title="Toggle Notes / Graph (⌘\)"
+            title={`Toggle Notes / Graph${kb.compact("toggle_graph") ? ` (${kb.compact("toggle_graph")})` : ""}`}
           >
             {(["notes", "graph"] as const).map((m) => {
               const active = viewMode === m;
@@ -1090,7 +1087,7 @@ export function KnowledgeGraphView({
                 <button
                   key={m}
                   onClick={() => setViewMode(m)}
-                  title={`${m === "notes" ? "Notes" : "Graph"} view (⌘\\)`}
+                  title={`${m === "notes" ? "Notes" : "Graph"} view${kb.compact("toggle_graph") ? ` (${kb.compact("toggle_graph")})` : ""}`}
                   className="h-7 px-3 rounded-md capitalize font-medium cursor-pointer transition-colors"
                   style={{
                     backgroundColor: active ? "var(--surface)" : "transparent",
@@ -1106,7 +1103,7 @@ export function KnowledgeGraphView({
 
           <button
             onClick={() => setShowCreate(true)}
-            title="New memory note (⌘N)"
+            title={`New memory note${kb.compact("new_item") ? ` (${kb.compact("new_item")})` : ""}`}
             className="h-8 px-3 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -1172,7 +1169,7 @@ export function KnowledgeGraphView({
                   ref={filterInputRef}
                   value={filterQuery}
                   onChange={(e) => setFilterQuery(e.target.value)}
-                  placeholder="Filter notes or #tags (⌘F)"
+                  placeholder={`Filter notes or #tags${kb.compact("filter") ? ` (${kb.compact("filter")})` : ""}`}
                   className="w-full h-7 pl-7 pr-6 rounded-md border text-[11.5px]"
                   style={{
                     backgroundColor: "var(--surface)",

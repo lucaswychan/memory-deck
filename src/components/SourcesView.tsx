@@ -17,6 +17,7 @@ import type { DashboardSnapshot, ToastAction } from "../types";
 import { resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
 import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
 import { extractNoteTitle, slugifyTitle, toggleMarkdownCheckboxAtLine } from "../utils/slugify";
+import { matchesBinding, useKeybindings } from "../utils/keybindings";
 
 interface SourcesViewProps {
   snapshot: DashboardSnapshot;
@@ -47,6 +48,7 @@ export function SourcesView({
   onRefresh,
   onNotify,
 }: SourcesViewProps) {
+  const kb = useKeybindings();
   const [filterQuery, setFilterQuery] = useState("");
   const [activeTag, setActiveTag] = useState<string>("all");
   const [selectedPath, setSelectedPath] = useState<string>(
@@ -298,36 +300,31 @@ export function SourcesView({
   useEffect(() => {
     if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
-      if (mod && !e.shiftKey && !e.altKey && key === "f" && !showCreate) {
+      if (matchesBinding(e, "filter") && !showCreate) {
         e.preventDefault();
         filterInputRef.current?.focus();
         filterInputRef.current?.select();
         return;
       }
-      if (mod && !e.shiftKey && !e.altKey && key === "s" && (isEditing || isEditDirty) && !showCreate) {
+      if (matchesBinding(e, "save") && (isEditing || isEditDirty) && !showCreate) {
         e.preventDefault();
         void handleSaveInlineEdit();
         return;
       }
-      if (mod && e.altKey && !e.shiftKey && (key === "v" || e.code === "KeyV") && selectedPath && !showCreate) {
+      if (matchesBinding(e, "toggle_split") && selectedPath && !showCreate) {
         e.preventDefault();
         setConfirmDelete(false);
         setStudioMode((m) => (m === "split" ? "read" : "split"));
         return;
       }
-      if (mod && e.shiftKey && !e.altKey && key === "v" && selectedPath && !showCreate) {
+      if (matchesBinding(e, "toggle_preview") && selectedPath && !showCreate) {
         e.preventDefault();
         setConfirmDelete(false);
         setStudioMode((m) => (m === "read" ? "edit" : "read"));
         return;
       }
       if (
-        mod &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key === "Backspace" &&
+        matchesBinding(e, "delete_note") &&
         !showCreate &&
         !isEditing &&
         !isEditDirty &&
@@ -603,7 +600,7 @@ export function SourcesView({
           </button>
           <button
             onClick={() => setShowCreate(true)}
-            title="New reference source (⌘N)"
+            title={`New reference source${kb.compact("new_item") ? ` (${kb.compact("new_item")})` : ""}`}
             className="h-8 px-3 rounded-lg text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -669,7 +666,7 @@ export function SourcesView({
                 ref={filterInputRef}
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
-                placeholder="Filter sources or #tags (⌘F)"
+                placeholder={`Filter sources or #tags${kb.compact("filter") ? ` (${kb.compact("filter")})` : ""}`}
                 className="w-full h-7 pl-7 pr-6 rounded-md border text-[11.5px]"
                 style={{
                   backgroundColor: "var(--surface)",
@@ -861,9 +858,9 @@ export function SourcesView({
                       >
                         {(
                           [
-                            { id: "read", label: "Read", hint: "Preview (⌘⇧V)" },
-                            { id: "edit", label: "Edit", hint: "Edit (⌘⇧V)" },
-                            { id: "split", label: "Split", hint: "Side by side (⌘⌥V)" },
+                            { id: "read", label: "Read", hint: `Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
+                            { id: "edit", label: "Edit", hint: `Edit${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
+                            { id: "split", label: "Split", hint: `Side by side${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}` },
                           ] as const
                         ).map((m) => (
                           <button
@@ -902,7 +899,7 @@ export function SourcesView({
                             type="button"
                             disabled={savingEdit}
                             onClick={handleSaveInlineEdit}
-                            title="Save source (⌘S)"
+                            title={`Save source${kb.compact("save") ? ` (${kb.compact("save")})` : ""}`}
                             className="h-7 px-2.5 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
                           >
                             <Save className="w-3 h-3" />
@@ -914,7 +911,7 @@ export function SourcesView({
                           <button
                             type="button"
                             onClick={() => setConfirmDelete((v) => !v)}
-                            title="Delete source (⌘⌫)"
+                            title={`Delete source${kb.compact("delete_note") ? ` (${kb.compact("delete_note")})` : ""}`}
                             className="h-7 px-2 rounded-md btn-ghost text-xs inline-flex items-center cursor-pointer"
                             style={{ color: "var(--err)" }}
                           >

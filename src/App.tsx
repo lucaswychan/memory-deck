@@ -4,6 +4,7 @@ import { api } from "./api";
 import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport, ToastAction } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { OverviewView } from "./components/OverviewView";
+import { hydrateKeybindings, matchesBinding, useKeybindings } from "./utils/keybindings";
 
 // Split TrayPopover and MobileApp completely from Dashboard views so each runtime stays ultra-light
 const TrayPopover = lazy(() =>
@@ -96,6 +97,7 @@ function DashboardApp() {
   const [showPalette, setShowPalette] = useState(false);
   const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const kb = useKeybindings();
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return localStorage.getItem("memorydeck-sidebar-collapsed") === "true";
@@ -465,16 +467,34 @@ function DashboardApp() {
     };
   }, [refresh, handleOpenVaultPath]);
 
-  // VS Code macOS global keyboard shortcuts:
-  // ⌘⇧P (Command Palette), ⌘P / ⌘K (Quick Open), ⌘B (Toggle Sidebar),
-  // ⌘, (Settings/Sync), ⌘/ (Shortcuts), ⌘R (Refresh), ⌘1–⌘7 (Tabs), ⌘N (New)
+  useEffect(() => {
+    if (snapshot?.config) {
+      hydrateKeybindings(snapshot.config.keybindings);
+    }
+  }, [snapshot?.config]);
+
+  const handleSaveKeybindings = useCallback(
+    async (nextOverrides: Record<string, string>) => {
+      const prev = snapshot?.config.keybindings ?? {};
+      hydrateKeybindings(nextOverrides);
+      try {
+        const updatedCfg = await api.saveKeybindings(nextOverrides);
+        hydrateKeybindings(updatedCfg.keybindings);
+        setSnapshot((s) => (s ? { ...s, config: updatedCfg } : s));
+        const count = Object.keys(updatedCfg.keybindings ?? {}).length;
+        notify(count === 0 ? "Reset keyboard shortcuts to defaults" : "Saved keyboard shortcuts");
+      } catch (e) {
+        hydrateKeybindings(prev);
+        notify(`Could not save shortcuts: ${String(e)}`);
+      }
+    },
+    [snapshot?.config.keybindings, notify]
+  );
+
+  // Customizable macOS keyboard shortcuts (defaults match VS Code)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      const key = e.key.toLowerCase();
-
-      // ⌘⇧P: VS Code Command Palette (commands mode with `>`)
-      if (e.shiftKey && key === "p") {
+      if (matchesBinding(e, "command_palette")) {
         e.preventDefault();
         setShowShortcuts(false);
         if (showPalette && paletteInitialQuery === ">") {
@@ -486,11 +506,7 @@ function DashboardApp() {
         return;
       }
 
-      // Leave other Cmd+Shift+* shortcuts (like ⌘⇧V Toggle Edit/Preview) to active views!
-      if (e.shiftKey) return;
-
-      // ⌘K or ⌘P: Quick Open & Search
-      if (key === "k" || key === "p") {
+      if (matchesBinding(e, "quick_open") || matchesBinding(e, "search_commands")) {
         e.preventDefault();
         setShowShortcuts(false);
         if (showPalette && paletteInitialQuery === "") {
@@ -502,11 +518,13 @@ function DashboardApp() {
         return;
       }
 
-      // ⌘/: Keyboard Shortcuts reference (only when not focused inside a text editor/input)
-      if (key === "/" || e.code === "Slash") {
+      if (matchesBinding(e, "open_shortcuts")) {
         const el = document.activeElement as HTMLElement | null;
         const tag = (el?.tagName ?? "").toLowerCase();
-        if (tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable) {
+        if (
+          !showShortcuts &&
+          (tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable)
+        ) {
           return;
         }
         e.preventDefault();
@@ -515,36 +533,46 @@ function DashboardApp() {
         return;
       }
 
-      // Do not hijack navigation or workspace shortcuts while CommandPalette or any modal is open
       if (showPalette || showShortcuts || document.querySelector('[data-modal="true"]')) {
         return;
       }
 
-      // ⌘B: VS Code Toggle Primary Sidebar
-      if (key === "b") {
+      if (matchesBinding(e, "toggle_sidebar")) {
         e.preventDefault();
         setSidebarCollapsed((prev) => !prev);
         return;
       }
 
-      // ⌘,: VS Code / macOS Settings (Sync & Settings)
-      if (key === ",") {
+      if (matchesBinding(e, "open_settings")) {
         e.preventDefault();
         handleSelectTab("sync");
         return;
       }
 
-      if (key === "r") {
+      if (matchesBinding(e, "refresh")) {
         e.preventDefault();
         void refresh();
-      } else if (key >= "1" && key <= "7") {
-        const idx = Number(key) - 1;
-        const target = TAB_ORDER[idx];
-        if (target) {
+        return;
+      }
+
+      const tabBindings: Array<["tab_home" | "tab_agents" | "tab_playbooks" | "tab_memory" | "tab_sources" | "tab_devices" | "tab_sync", NavTab]> = [
+        ["tab_home", "home"],
+        ["tab_agents", "agents"],
+        ["tab_playbooks", "playbooks"],
+        ["tab_memory", "memory"],
+        ["tab_sources", "sources"],
+        ["tab_devices", "devices"],
+        ["tab_sync", "sync"],
+      ];
+      for (const [actId, target] of tabBindings) {
+        if (matchesBinding(e, actId)) {
           e.preventDefault();
           handleSelectTab(target);
+          return;
         }
-      } else if (key === "n") {
+      }
+
+      if (matchesBinding(e, "new_item")) {
         if (tab === "memory") {
           e.preventDefault();
           setCreateNoteSignal((n) => n + 1);
@@ -624,7 +652,7 @@ function DashboardApp() {
           <button
             type="button"
             onClick={() => setSidebarCollapsed(false)}
-            title="Show sidebar (⌘B)"
+            title={`Show sidebar${kb.compact("toggle_sidebar") ? ` (${kb.compact("toggle_sidebar")})` : ""}`}
             className="fixed top-1.5 left-[78px] z-20 p-1 rounded-md btn-ghost cursor-pointer"
           >
             <PanelLeftOpen className="w-3.5 h-3.5" />
@@ -770,6 +798,7 @@ function DashboardApp() {
                   snapshot={snapshot}
                   onOpenVaultPath={handleOpenVaultPath}
                   onOpenDevices={() => handleSelectTab("devices")}
+                  onOpenShortcuts={() => setShowShortcuts(true)}
                   onRefresh={refresh}
                   onNotify={notify}
                 />
@@ -835,7 +864,10 @@ function DashboardApp() {
 
       {showShortcuts && (
         <Suspense fallback={null}>
-          <ShortcutsModal onClose={() => setShowShortcuts(false)} />
+          <ShortcutsModal
+            onClose={() => setShowShortcuts(false)}
+            onSaveKeybindings={handleSaveKeybindings}
+          />
         </Suspense>
       )}
     </div>

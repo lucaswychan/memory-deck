@@ -14,6 +14,7 @@ import {
   Sun,
 } from "lucide-react";
 import type { DashboardSnapshot } from "../types";
+import { useKeybindings } from "../utils/keybindings";
 
 export type NavTab = "home" | "agents" | "playbooks" | "memory" | "sources" | "devices" | "sync";
 
@@ -49,6 +50,7 @@ export function Sidebar({
   memoryDirty = false,
   sourcesDirty = false,
 }: SidebarProps) {
+  const kb = useKeybindings();
   const newDetected = snapshot?.unconnected_detected.length ?? 0;
   const enabledCount = snapshot?.agents.filter((a) => a.enabled).length ?? 0;
   const conflicts = snapshot?.conflicts.length ?? 0;
@@ -66,21 +68,21 @@ export function Sidebar({
     {
       id: "home",
       label: "Home",
-      shortcut: "⌘1",
+      shortcut: kb.compact("tab_home"),
       icon: <Home className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: newDetected > 0 ? `+${newDetected}` : undefined,
     },
     {
       id: "agents",
       label: "Apps & Agents",
-      shortcut: "⌘2",
+      shortcut: kb.compact("tab_agents"),
       icon: <Blocks className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(enabledCount + snapshot.chat_apps.filter((c) => c.live_memory_connected).length) : undefined,
     },
     {
       id: "playbooks",
       label: "Rules & Skills",
-      shortcut: "⌘3",
+      shortcut: kb.compact("tab_playbooks"),
       icon: <BookOpen className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.skills.length) : undefined,
       dot: playbooksDirty,
@@ -88,7 +90,7 @@ export function Sidebar({
     {
       id: "memory",
       label: "Memory",
-      shortcut: "⌘4",
+      shortcut: kb.compact("tab_memory"),
       icon: <Network className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.memory_notes.length) : undefined,
       dot: memoryDirty,
@@ -96,7 +98,7 @@ export function Sidebar({
     {
       id: "sources",
       label: "Sources",
-      shortcut: "⌘5",
+      shortcut: kb.compact("tab_sources"),
       icon: <BookMarked className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.sources.length) : undefined,
       dot: sourcesDirty,
@@ -104,14 +106,14 @@ export function Sidebar({
     {
       id: "devices",
       label: "Devices",
-      shortcut: "⌘6",
+      shortcut: kb.compact("tab_devices"),
       icon: <Laptop className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: snapshot ? String(snapshot.devices_count) : undefined,
     },
     {
       id: "sync",
       label: "Sync",
-      shortcut: "⌘7",
+      shortcut: kb.compact("tab_sync"),
       icon: <GitBranch className="w-[15px] h-[15px]" strokeWidth={1.75} />,
       badge: conflicts > 0 ? `${conflicts}!` : dirtyGit > 0 ? String(dirtyGit) : undefined,
       alert: conflicts > 0,
@@ -140,7 +142,7 @@ export function Sidebar({
 
         <button
           onClick={onOpenPalette}
-          title="Quick Open & Command Palette (⌘K / ⌘P / ⌘⇧P)"
+          title={`Quick Open & Command Palette (${[kb.compact("search_commands"), kb.compact("quick_open"), kb.compact("command_palette")].filter(Boolean).join(" / ")})`}
           className="mt-3 w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-xs btn-subtle cursor-pointer"
           style={{ color: "var(--ink-2)" }}
         >
@@ -149,7 +151,7 @@ export function Sidebar({
             <span>Search</span>
           </span>
           <kbd className="text-[10.5px] tabular" style={{ color: "var(--ink-3)" }}>
-            ⌘K
+            {kb.compact("search_commands") || kb.compact("quick_open") || ""}
           </kbd>
         </button>
       </div>
@@ -161,7 +163,7 @@ export function Sidebar({
             <button
               key={item.id}
               onClick={() => onSelect(item.id)}
-              title={`${item.label} (${item.shortcut})`}
+              title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
               data-selected={isActive}
               className="row-interactive w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-[13px] cursor-pointer"
               style={{
@@ -215,14 +217,14 @@ export function Sidebar({
         <div className="flex items-center gap-0.5 shrink-0">
           <button
             onClick={onOpenShortcuts}
-            title="Keyboard shortcuts (⌘/)"
+            title={`Keyboard shortcuts${kb.compact("open_shortcuts") ? ` (${kb.compact("open_shortcuts")})` : ""}`}
             className="p-1.5 rounded-md btn-ghost cursor-pointer"
           >
             <Keyboard className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={onToggleSidebar}
-            title="Hide sidebar (⌘B)"
+            title={`Hide sidebar${kb.compact("toggle_sidebar") ? ` (${kb.compact("toggle_sidebar")})` : ""}`}
             className="p-1.5 rounded-md btn-ghost cursor-pointer"
           >
             <PanelLeftClose className="w-3.5 h-3.5" />

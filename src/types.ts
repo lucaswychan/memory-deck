@@ -14,6 +14,7 @@ export interface AppConfig {
   auto_snapshot_interval_minutes: number;
   syncthing_url: string;
   pinned_paths?: string[];
+  keybindings?: Record<string, string>;
 }
 
 export interface McpServerSpec {

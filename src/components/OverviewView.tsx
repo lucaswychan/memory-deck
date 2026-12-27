@@ -17,6 +17,7 @@ import type { DashboardSnapshot, McpSearchResponse, ToastAction } from "../types
 import { AgentIcon, StatusDot } from "./AgentIcon";
 import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
 import { extractNoteTitle } from "../utils/slugify";
+import { matchesBinding, useKeybindings } from "../utils/keybindings";
 
 interface OverviewViewProps {
   snapshot: DashboardSnapshot;
@@ -45,6 +46,7 @@ export function OverviewView({
   onNotify,
   syncing,
 }: OverviewViewProps) {
+  const kb = useKeybindings();
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchRes, setSearchRes] = useState<McpSearchResponse | null>(null);
@@ -91,10 +93,10 @@ export function OverviewView({
     };
   }, [query]);
 
-  // Cmd+F focuses Spotlight search; Escape closes Quick-Read Drawer (yielding to any upper modal)
+  // Filter shortcut focuses Spotlight search; Escape closes Quick-Read Drawer (yielding to any upper modal)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+      if (matchesBinding(e, "filter")) {
         if (document.querySelector('[data-modal="true"]')) return;
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -350,7 +352,7 @@ export function OverviewView({
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={onNewMemoryNote}
-            title="New memory note (⌘N)"
+            title={`New memory note${kb.compact("new_item") ? ` (${kb.compact("new_item")})` : ""}`}
             className="h-8 px-2.5 rounded-lg text-xs font-medium btn-subtle inline-flex items-center gap-1 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -513,7 +515,7 @@ export function OverviewView({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
-            placeholder="Search your shared memory by concept or keyword… (⌘F)"
+            placeholder={`Search your shared memory by concept or keyword…${kb.compact("filter") ? ` (${kb.compact("filter")})` : ""}`}
             className="w-full h-11 pl-10 pr-10 rounded-xl border text-[13.5px] transition-colors"
             style={{
               backgroundColor: "var(--surface)",

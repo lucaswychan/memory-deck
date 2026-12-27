@@ -240,6 +240,7 @@ pub fn run() {
             commands::get_dashboard_snapshot,
             commands::get_tray_snapshot_cmd,
             commands::bootstrap_fresh_vault_cmd,
+            commands::save_keybindings_cmd,
             commands::save_chat_app_tone_cmd,
             commands::mark_chat_app_synced_cmd,
             commands::import_chat_memories_cmd,

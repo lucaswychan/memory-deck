@@ -6,6 +6,7 @@ import { StatusDot } from "./AgentIcon";
 import { resolveWikilinkPath } from "./MarkdownView";
 import { MarkdownStudio, type StudioMode } from "./MarkdownStudio";
 import { toggleMarkdownCheckboxAtLine } from "../utils/slugify";
+import { matchesBinding, useKeybindings } from "../utils/keybindings";
 
 interface SkillsRulesViewProps {
   snapshot: DashboardSnapshot;
@@ -177,6 +178,7 @@ export function SkillsRulesView({
   const [pendingFileSwitch, setPendingFileSwitch] = useState<string | null>(null);
   const [diskChangedNotice, setDiskChangedNotice] = useState<string | null>(null);
   const lastSelfSaveRef = useRef<number>(0);
+  const kb = useKeybindings();
 
   const [showNewSkill, setShowNewSkill] = useState(false);
   const [newSlug, setNewSlug] = useState("");
@@ -314,25 +316,17 @@ export function SkillsRulesView({
   const isMarkdownFile = selectedFile.endsWith(".md");
   const isSkillFile = selectedFile.startsWith("03_skills/") && selectedFile.endsWith("/SKILL.md");
 
-  // VS Code shortcuts: ⌘S save, ⌘⇧V (and ⌘E) toggle Edit/Read, ⌘⌥V toggle Live Split Preview, Esc dismiss
+  // Customizable shortcuts: Save, Toggle Edit/Preview, Live Split Preview, Esc dismiss
   useEffect(() => {
     if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
-      if (mod && !e.shiftKey && !e.altKey && key === "s" && !showNewSkill) {
+      if (matchesBinding(e, "save") && !showNewSkill) {
         e.preventDefault();
         void handleSave();
-      } else if (mod && e.altKey && !e.shiftKey && (key === "v" || e.code === "KeyV") && isMarkdownFile && !showNewSkill) {
+      } else if (matchesBinding(e, "toggle_split") && isMarkdownFile && !showNewSkill) {
         e.preventDefault();
         setMode((m) => (m === "split" ? "edit" : "split"));
-      } else if (
-        mod &&
-        !e.altKey &&
-        ((e.shiftKey && key === "v") || (!e.shiftKey && key === "e")) &&
-        isMarkdownFile &&
-        !showNewSkill
-      ) {
+      } else if (matchesBinding(e, "toggle_preview") && isMarkdownFile && !showNewSkill) {
         e.preventDefault();
         setMode((m) => (m === "edit" ? "read" : "edit"));
       } else if (e.key === "Escape") {
@@ -521,7 +515,7 @@ export function SkillsRulesView({
             <button
               type="button"
               onClick={() => setShowNewSkill(true)}
-              title="Create new skill (⌘N)"
+              title={`Create new skill${kb.compact("new_item") ? ` (${kb.compact("new_item")})` : ""}`}
               className="p-1 -mr-1 rounded btn-ghost cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -589,13 +583,13 @@ export function SkillsRulesView({
               <div
                 className="inline-flex p-0.5 rounded-lg text-xs"
                 style={{ backgroundColor: "var(--surface-subtle)" }}
-                title="Edit / Split (⌘⌥V) / Preview (⌘⇧V)"
+                title={`Edit / Split${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""} / Preview${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}`}
               >
                 {(
                   [
-                    { id: "edit", label: "Edit", hint: "Edit Markdown (⌘⇧V)" },
-                    { id: "split", label: "Split", hint: "Live side by side preview (⌘⌥V)" },
-                    { id: "read", label: "Preview", hint: "Preview Markdown (⌘⇧V)" },
+                    { id: "edit", label: "Edit", hint: `Edit Markdown${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
+                    { id: "split", label: "Split", hint: `Live side by side preview${kb.compact("toggle_split") ? ` (${kb.compact("toggle_split")})` : ""}` },
+                    { id: "read", label: "Preview", hint: `Preview Markdown${kb.compact("toggle_preview") ? ` (${kb.compact("toggle_preview")})` : ""}` },
                   ] as const
                 ).map((m) => (
                   <button
@@ -875,13 +869,13 @@ export function SkillsRulesView({
             <span>
               {dirty
                 ? isMarkdownFile
-                  ? "Unsaved · ⌘⇧V preview · ⌘⌥V split · ⌘S save"
-                  : "Unsaved · ⌘S to save"
+                  ? ["Unsaved", kb.compact("toggle_preview") && `${kb.compact("toggle_preview")} preview`, kb.compact("toggle_split") && `${kb.compact("toggle_split")} split`, kb.compact("save") && `${kb.compact("save")} save`].filter(Boolean).join(" · ")
+                  : ["Unsaved", kb.compact("save") && `${kb.compact("save")} to save`].filter(Boolean).join(" · ")
                 : mode === "read" && isMarkdownFile
-                ? "⌘⇧V edit · ⌘⌥V split"
+                ? [kb.compact("toggle_preview") && `${kb.compact("toggle_preview")} edit`, kb.compact("toggle_split") && `${kb.compact("toggle_split")} split`].filter(Boolean).join(" · ")
                 : isMarkdownFile
-                ? "[[ link · ⌘⇧V preview · ⌘⌥V split · ⌘S save"
-                : "⌘S to save"}
+                ? ["[[ link", kb.compact("toggle_preview") && `${kb.compact("toggle_preview")} preview`, kb.compact("toggle_split") && `${kb.compact("toggle_split")} split`, kb.compact("save") && `${kb.compact("save")} save`].filter(Boolean).join(" · ")
+                : kb.compact("save") ? `${kb.compact("save")} to save` : ""}
             </span>
           )}
         </div>

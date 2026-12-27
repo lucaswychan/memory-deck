@@ -23,6 +23,7 @@ import {
 import { api } from "../api";
 import type { DashboardSnapshot, VaultSearchHit } from "../types";
 import type { NavTab } from "./Sidebar";
+import { useKeybindings } from "../utils/keybindings";
 
 interface CommandPaletteProps {
   snapshot: DashboardSnapshot;
@@ -79,6 +80,7 @@ export function CommandPalette({
   const [hits, setHits] = useState<VaultSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const kb = useKeybindings();
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -125,7 +127,7 @@ export function CommandPalette({
         id: "new-note",
         group: "command",
         label: "New memory note",
-        shortcut: "⌘N",
+        shortcut: kb.compact("new_item") || undefined,
         icon: <Plus className="w-3.5 h-3.5" />,
         run: () => {
           onNewMemoryNote();
@@ -186,7 +188,7 @@ export function CommandPalette({
         id: "toggle-sidebar",
         group: "command",
         label: sidebarCollapsed ? "Show primary sidebar" : "Hide primary sidebar",
-        shortcut: "⌘B",
+        shortcut: kb.compact("toggle_sidebar") || undefined,
         icon: <PanelLeft className="w-3.5 h-3.5" />,
         run: () => {
           onToggleSidebar();
@@ -197,7 +199,7 @@ export function CommandPalette({
         id: "shortcuts",
         group: "command",
         label: "Keyboard shortcuts",
-        shortcut: "⌘/",
+        shortcut: kb.compact("open_shortcuts") || undefined,
         icon: <Keyboard className="w-3.5 h-3.5" />,
         run: () => {
           onClose();
@@ -238,13 +240,13 @@ export function CommandPalette({
             },
           ]
         : []),
-      { id: "go-home", group: "command", label: "Go to Home", shortcut: "⌘1", icon: <Home className="w-3.5 h-3.5" />, run: () => { onNavigate("home"); onClose(); } },
-      { id: "go-agents", group: "command", label: "Go to Apps & Agents", shortcut: "⌘2", icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
-      { id: "go-playbooks", group: "command", label: "Go to Rules & Skills", shortcut: "⌘3", icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
-      { id: "go-memory", group: "command", label: "Go to Memory", shortcut: "⌘4", icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
-      { id: "go-sources", group: "command", label: "Go to Sources", shortcut: "⌘5", icon: <BookMarked className="w-3.5 h-3.5" />, run: () => { onNavigate("sources"); onClose(); } },
-      { id: "go-devices", group: "command", label: "Go to Devices", shortcut: "⌘6", icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
-      { id: "go-sync", group: "command", label: "Go to Sync & Settings", shortcut: "⌘,", icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
+      { id: "go-home", group: "command", label: "Go to Home", shortcut: kb.compact("tab_home") || undefined, icon: <Home className="w-3.5 h-3.5" />, run: () => { onNavigate("home"); onClose(); } },
+      { id: "go-agents", group: "command", label: "Go to Apps & Agents", shortcut: kb.compact("tab_agents") || undefined, icon: <Blocks className="w-3.5 h-3.5" />, run: () => { onNavigate("agents"); onClose(); } },
+      { id: "go-playbooks", group: "command", label: "Go to Rules & Skills", shortcut: kb.compact("tab_playbooks") || undefined, icon: <BookOpen className="w-3.5 h-3.5" />, run: () => { onNavigate("playbooks"); onClose(); } },
+      { id: "go-memory", group: "command", label: "Go to Memory", shortcut: kb.compact("tab_memory") || undefined, icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
+      { id: "go-sources", group: "command", label: "Go to Sources", shortcut: kb.compact("tab_sources") || undefined, icon: <BookMarked className="w-3.5 h-3.5" />, run: () => { onNavigate("sources"); onClose(); } },
+      { id: "go-devices", group: "command", label: "Go to Devices", shortcut: kb.compact("tab_devices") || undefined, icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
+      { id: "go-sync", group: "command", label: "Go to Sync & Settings", shortcut: kb.compact("open_settings") || undefined, icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
     ];
 
     const qLower = normalizedQuery.toLowerCase();
@@ -474,7 +476,7 @@ export function CommandPalette({
           style={{ borderColor: "var(--hairline)", color: "var(--ink-3)" }}
         >
           <span>↑↓ navigate · ↵ open · &gt; commands</span>
-          <span>⌘⇧P · esc</span>
+          <span>{[kb.compact("command_palette"), "esc"].filter(Boolean).join(" · ")}</span>
         </div>
       </div>
     </div>

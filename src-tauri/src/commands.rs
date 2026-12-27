@@ -356,6 +356,33 @@ pub async fn bootstrap_fresh_vault_cmd(
 }
 
 #[tauri::command]
+pub async fn save_keybindings_cmd(
+    keybindings: std::collections::BTreeMap<String, String>,
+) -> Result<AppConfig, String> {
+    run_blocking(move || {
+        let mut cfg = load_config();
+        let cleaned = keybindings
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let key = k.trim().to_string();
+                if key.is_empty() || key.len() > 64 {
+                    return None;
+                }
+                let val = v.trim().to_string();
+                if val.len() > 64 {
+                    return None;
+                }
+                Some((key, val))
+            })
+            .collect();
+        cfg.keybindings = cleaned;
+        save_config(&cfg).map_err(err_str)?;
+        Ok(cfg)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn save_chat_app_tone_cmd(app_id: String, tone_override: String) -> Result<(), String> {
     run_blocking(move || {
         let mut cfg = load_config();
