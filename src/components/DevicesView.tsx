@@ -699,8 +699,8 @@ export function DevicesView({
       {/* Right Device Inspector */}
       {selectedDevice && (
         <aside
-          className="w-[330px] shrink-0 border-l overflow-y-auto px-6 pt-8 pb-8 space-y-6 text-xs"
-          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+          className="glass-pane-detail w-[330px] shrink-0 border-l overflow-y-auto px-6 pt-8 pb-8 space-y-6 text-xs"
+          style={{ borderColor: "var(--hairline)" }}
         >
           <div>
             <h2 className="text-[15px] font-semibold" style={{ color: "var(--ink)" }}>
@@ -841,16 +841,11 @@ export function DevicesView({
           onClick={() => {
             if (!pairing) setShowPairModal(false);
           }}
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border overflow-hidden"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="glass-panel glass-bevel w-full max-w-md rounded-2xl overflow-hidden"
           >
             <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: "var(--hairline)" }}>
               <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>

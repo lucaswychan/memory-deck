@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ClipboardCopy, Download, GitCommitHorizontal, Keyboard, Plus, RefreshCw, Unlock, X } from "lucide-react";
+import { ArrowUpRight, GitCommitHorizontal, Plus, RefreshCw, Settings, Unlock, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, SyncthingStatus } from "../types";
 import { StatusDot } from "./AgentIcon";
@@ -9,7 +9,7 @@ interface SyncGitViewProps {
   snapshot: DashboardSnapshot;
   onOpenVaultPath?: (relPath: string) => void;
   onOpenDevices?: () => void;
-  onOpenShortcuts?: () => void;
+  onOpenSettings?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -20,12 +20,11 @@ function isStaleClaim(startedAt: string): boolean {
   return Date.now() - ts > 4 * 60 * 60 * 1000;
 }
 
-export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenShortcuts, onRefresh, onNotify }: SyncGitViewProps) {
+export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSettings, onRefresh, onNotify }: SyncGitViewProps) {
   const [syncthing, setSyncthing] = useState<SyncthingStatus | null>(null);
   const [loadingSync, setLoadingSync] = useState(false);
   const [commitMsg, setCommitMsg] = useState("");
   const [committing, setCommitting] = useState(false);
-  const [intervalMins, setIntervalMins] = useState(snapshot.git.auto_snapshot_interval_minutes || 30);
   const [selectedConflictIdx, setSelectedConflictIdx] = useState(0);
   const [mergedDraft, setMergedDraft] = useState("");
   const [showNewLock, setShowNewLock] = useState(false);
@@ -118,35 +117,6 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
     }
   };
 
-  const handleToggleAutoSnapshot = async (nextEnabled: boolean, customInterval?: number) => {
-    const mins = customInterval ?? intervalMins;
-    try {
-      await api.toggleAutoSnapshot(nextEnabled, mins);
-      await onRefresh();
-      onNotify(
-        nextEnabled ? `Automatic snapshots enabled (${mins} min)` : "Automatic snapshots paused"
-      );
-    } catch (err) {
-      onNotify(String(err));
-    }
-  };
-
-  const handleIntervalChange = async (nextMins: number) => {
-    setIntervalMins(nextMins);
-    if (snapshot.git.auto_snapshot_enabled) {
-      await handleToggleAutoSnapshot(true, nextMins);
-    }
-  };
-
-  const handleExportBootstrap = async () => {
-    try {
-      const p = await api.exportBootstrapScript();
-      onNotify(`Exported ${p}`);
-    } catch (err) {
-      onNotify(String(err));
-    }
-  };
-
   const handleCreateLock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTaskId.trim()) return;
@@ -193,44 +163,8 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
     }
   };
 
-  const handleToggleAutoDream = async (enabled: boolean) => {
-    try {
-      await api.toggleAutoDream(enabled);
-      await onRefresh();
-      onNotify(
-        enabled
-          ? "Enabled nightly consolidation check (03:30 HKT; stages review proposals)"
-          : "Disabled nightly consolidation check"
-      );
-    } catch (err) {
-      onNotify(String(err));
-    }
-  };
-
-  const copyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      onNotify(`Copied ${label}`);
-    } catch {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-        onNotify(`Copied ${label}`);
-      } catch {
-        onNotify(`Could not copy ${label}`);
-      }
-    }
-  };
-
   const isPrimary = snapshot.config.machine_role === "primary_historian";
   const activeConflict = snapshot.conflicts[safeConflictIdx];
-  const geminiCmd = `/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp --http --port 7842 --dir "${snapshot.config.vault_path}" --token "$(openssl rand -hex 24)"`;
 
   return (
     <div className="max-w-[820px] mx-auto px-12 pt-8 pb-16 space-y-10">
@@ -245,14 +179,26 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
               : "This Mac is a Companion Mac (syncs notes directly from your Primary Mac)."}
           </p>
         </div>
-        <button
-          onClick={loadSyncthing}
-          disabled={loadingSync}
-          className="h-8 px-2.5 rounded-lg btn-ghost text-xs inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loadingSync ? "animate-spin" : ""}`} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="h-8 px-3 rounded-full btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Sync settings</span>
+            </button>
+          )}
+          <button
+            onClick={loadSyncthing}
+            disabled={loadingSync}
+            className="h-8 px-2.5 rounded-full btn-ghost text-xs inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingSync ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </header>
 
       {/* Conflict Resolver — ONLY appears when a conflict actually exists */}
@@ -352,34 +298,13 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
             {onOpenDevices && (
               <button
                 onClick={onOpenDevices}
-                className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-7 px-3 rounded-full btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <span>Manage devices &amp; Peer Sync</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-          <details className="pt-1 text-xs">
-            <summary className="cursor-pointer" style={{ color: "var(--ink-3)" }}>
-              Advanced: Headless or SSH Mac setup script
-            </summary>
-            <div className="flex items-center gap-2 pt-2">
-              <button
-                onClick={() => copyText("bash ~/agent_memory/scripts/bootstrap_secondary_mac.sh", "MacBook setup command")}
-                className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <ClipboardCopy className="w-3.5 h-3.5" />
-                <span>Copy CLI command</span>
-              </button>
-              <button
-                onClick={handleExportBootstrap}
-                className="h-7 px-2.5 rounded-md btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export script</span>
-              </button>
-            </div>
-          </details>
         </div>
 
         <div className="space-y-3">
@@ -395,71 +320,38 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
           </div>
 
           {isPrimary ? (
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <form onSubmit={handleSnapshot} className="flex gap-2">
                 <input
                   value={commitMsg}
                   onChange={(e) => setCommitMsg(e.target.value)}
                   placeholder="Optional snapshot note…"
-                  className="flex-1 h-8 px-2.5 rounded-lg border text-xs"
-                  style={{
-                    backgroundColor: "var(--surface)",
-                    borderColor: "var(--hairline)",
-                    color: "var(--ink)",
-                  }}
+                  className="glass-search-capsule flex-1 h-8 px-3 rounded-full text-xs"
+                  style={{ color: "var(--ink)" }}
                 />
                 <button
                   type="submit"
                   disabled={committing}
-                  className="h-8 px-3 rounded-lg btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="h-8 px-3.5 rounded-full btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <GitCommitHorizontal className="w-3.5 h-3.5" />
                   <span>Snapshot</span>
                 </button>
               </form>
-
-              <div className="flex items-center justify-between text-xs">
-                <span style={{ color: "var(--ink-2)" }}>Automatic snapshots</span>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={intervalMins}
-                    onChange={(e) => handleIntervalChange(Number(e.target.value))}
-                    className="h-7 px-2 rounded-md text-xs btn-subtle cursor-pointer"
-                  >
-                    <option value={15}>Every 15m</option>
-                    <option value={30}>Every 30m</option>
-                    <option value={60}>Every 60m</option>
-                  </select>
+              <div className="text-[11.5px] flex items-center justify-between" style={{ color: "var(--ink-3)" }}>
+                <span>
+                  Auto snapshots: {snapshot.git.auto_snapshot_enabled ? `Every ${snapshot.git.auto_snapshot_interval_minutes}m` : "Off"} · Nightly Dream: {snapshot.config.auto_dream_enabled ? "On" : "Off"}
+                </span>
+                {onOpenSettings && (
                   <button
                     type="button"
-                    role="switch"
-                    aria-checked={snapshot.git.auto_snapshot_enabled}
-                    data-checked={snapshot.git.auto_snapshot_enabled}
-                    onClick={() => handleToggleAutoSnapshot(!snapshot.git.auto_snapshot_enabled)}
-                    className="switch-track"
+                    onClick={onOpenSettings}
+                    className="font-medium hover:underline cursor-pointer"
+                    style={{ color: "var(--accent)" }}
                   >
-                    <span className="switch-thumb" />
+                    Configure
                   </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-xs pt-1">
-                <div>
-                  <div style={{ color: "var(--ink-2)" }}>Nightly consolidation check (03:30 HKT)</div>
-                  <div className="text-[11px]" style={{ color: "var(--ink-3)" }}>
-                    Stages link &amp; drift proposals locally without modifying notes
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={Boolean(snapshot.config.auto_dream_enabled)}
-                  data-checked={Boolean(snapshot.config.auto_dream_enabled)}
-                  onClick={() => handleToggleAutoDream(!snapshot.config.auto_dream_enabled)}
-                  className="switch-track shrink-0"
-                >
-                  <span className="switch-thumb" />
-                </button>
+                )}
               </div>
             </div>
           ) : (
@@ -632,76 +524,16 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSh
         </div>
       </section>
 
-      {/* Keyboard Shortcuts Preference Row */}
-      {onOpenShortcuts && (
-        <section
-          className="pt-4 border-t flex items-center justify-between gap-4"
-          style={{ borderColor: "var(--hairline)" }}
-        >
-          <div>
-            <div className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-              Keyboard shortcuts
-            </div>
-            <p className="text-xs mt-0.5" style={{ color: "var(--ink-3)" }}>
-              Customize navigation, editing, and preview keybindings across MemoryDeck
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenShortcuts}
-            className="h-8 px-3 rounded-lg btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <Keyboard className="w-3.5 h-3.5" />
-            <span>Customize keybindings</span>
-          </button>
-        </section>
-      )}
-
-      {/* Remote HTTPS / Gemini & ChatGPT Live Web Memory Helper */}
-      <details className="pt-4 border-t text-xs" style={{ borderColor: "var(--hairline)" }}>
-        <summary className="cursor-pointer font-medium" style={{ color: "var(--ink-2)" }}>
-          Connect Gemini &amp; ChatGPT Web Apps (Secure Web Login + Live Memory)
-        </summary>
-        <div className="mt-3 space-y-2.5" style={{ color: "var(--ink-2)" }}>
-          <p className="leading-relaxed">
-            <span className="font-mono">memorydeck-mcp --http</span> includes built-in{" "}
-            <strong style={{ color: "var(--ink)" }}>Secure Web Login (OAuth 2.1)</strong>{" "}
-            locked by your private passcode. Expose port <span className="font-mono">7842</span> via Cloudflare Tunnel
-            or Tailscale Funnel, add <span className="font-mono">https://&lt;host&gt;/mcp</span> under Gemini
-            Connected Apps or ChatGPT Connectors, and approve with your passcode:
-          </p>
-          <div className="flex items-center gap-2">
-            <pre
-              className="flex-1 px-3 py-2 rounded-lg font-mono text-[11px] overflow-x-auto"
-              style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink)" }}
-            >
-              {geminiCmd}
-            </pre>
-            <button
-              onClick={() => copyText(geminiCmd, "HTTP MCP command")}
-              className="h-8 px-2.5 rounded-lg btn-subtle cursor-pointer shrink-0"
-            >
-              Copy
-            </button>
-          </div>
-        </div>
-      </details>
-
-      {/* Journal Quick-Read Drawer */}
+      {/* Journal Quick-Read Liquid Glass Drawer */}
       {readingJournalPath && (
         <div
           data-modal="true"
           onClick={() => setReadingJournalPath(null)}
-          className="fixed inset-0 z-40 bg-black/25 flex justify-end"
+          className="glass-modal-veil fixed inset-0 z-40 p-2.5 flex justify-end"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="animate-drawer-in w-full max-w-xl h-full border-l flex flex-col"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="animate-drawer-in glass-drawer glass-bevel w-full max-w-xl h-full rounded-2xl overflow-hidden flex flex-col"
           >
             <div
               className="px-6 pt-8 pb-3.5 border-b flex items-center justify-between gap-3"

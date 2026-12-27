@@ -30,25 +30,47 @@ use tauri::{
 };
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
-fn apply_macos_liquid_glass(
+pub fn apply_macos_liquid_glass(
     win: &tauri::WebviewWindow,
     radius: f64,
+    glass_style: &str,
+    transparency: u8,
     fallback_material: window_vibrancy::NSVisualEffectMaterial,
 ) {
     use window_vibrancy::{
-        apply_liquid_glass, apply_vibrancy, LiquidGlassOptions, NSGlassEffectViewStyle,
-        NSVisualEffectState,
+        apply_liquid_glass, apply_vibrancy, clear_liquid_glass, clear_vibrancy, LiquidGlassOptions,
+        NSGlassEffectViewStyle, NSVisualEffectState,
     };
+    let style_owned = glass_style.trim().to_ascii_lowercase();
+    let clamped = transparency.min(100);
     let win_for_glass = win.clone();
     let _ = win.with_webview(move |webview| {
+        // Idempotently clear any prior glass/vibrancy layer before re-applying
+        let _ = clear_liquid_glass(&win_for_glass);
+        let _ = clear_vibrancy(&win_for_glass);
+
         // Embed WKWebView directly inside NSGlassEffectView.contentView per Apple AppKit HIG
         let ns_view: &objc2_app_kit::NSView = unsafe { &*webview.inner().cast() };
-        let opts = LiquidGlassOptions::new(NSGlassEffectViewStyle::Regular)
+        let native_style = match style_owned.as_str() {
+            "regular" | "tinted" => NSGlassEffectViewStyle::Regular,
+            _ => NSGlassEffectViewStyle::Clear,
+        };
+        let mut opts = LiquidGlassOptions::new(native_style)
             .radius(radius)
-            .opaque(false)
+            .opaque(clamped == 0)
             .interactive(true)
             .content_view(ns_view);
-        if apply_liquid_glass(&win_for_glass, opts).is_err() {
+        if style_owned == "tinted" && clamped > 0 {
+            let tint_alpha = ((100u16 - u16::from(clamped)) * 90 / 100 + 28).min(140) as u8;
+            let is_dark = matches!(win_for_glass.theme(), Ok(tauri::Theme::Dark));
+            let tint = if is_dark {
+                (14, 22, 32, tint_alpha)
+            } else {
+                (234, 242, 248, tint_alpha)
+            };
+            opts = opts.tint_color(tint);
+        }
+        if apply_liquid_glass(&win_for_glass, opts).is_err() && clamped > 0 {
             // Graceful native AppKit vibrancy fallback on macOS 12-15
             let _ = apply_vibrancy(
                 &win_for_glass,
@@ -251,7 +273,9 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 apply_macos_liquid_glass(
                     &pop,
-                    18.0,
+                    22.0,
+                    &cfg.glass_style,
+                    cfg.glass_transparency,
                     window_vibrancy::NSVisualEffectMaterial::Popover,
                 );
                 let pop_clone = pop.clone();
@@ -267,6 +291,8 @@ pub fn run() {
                 apply_macos_liquid_glass(
                     &main_win,
                     26.0,
+                    &cfg.glass_style,
+                    cfg.glass_transparency,
                     window_vibrancy::NSVisualEffectMaterial::Sidebar,
                 );
                 let main_clone = main_win.clone();
@@ -338,6 +364,7 @@ pub fn run() {
             commands::open_main_dashboard_cmd,
             commands::hide_tray_popover_cmd,
             commands::set_app_theme_cmd,
+            commands::set_liquid_glass_cmd,
             commands::quit_app_cmd,
             mobile_commands::mobile_get_snapshot_cmd,
             mobile_commands::mobile_search_cmd,

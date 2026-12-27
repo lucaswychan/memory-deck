@@ -1312,11 +1312,80 @@ pub fn set_app_theme_cmd(app: AppHandle, dark: bool) -> Result<(), String> {
     } else {
         Some(tauri::Theme::Light)
     };
+    let cfg = load_config();
     for label in ["main", "tray-popover"] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.set_theme(theme);
+            #[cfg(target_os = "macos")]
+            if cfg.glass_style == "tinted" {
+                let (radius, mat) = if label == "main" {
+                    (26.0, window_vibrancy::NSVisualEffectMaterial::Sidebar)
+                } else {
+                    (22.0, window_vibrancy::NSVisualEffectMaterial::Popover)
+                };
+                crate::apply_macos_liquid_glass(
+                    &win,
+                    radius,
+                    &cfg.glass_style,
+                    cfg.glass_transparency,
+                    mat,
+                );
+            }
         }
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_liquid_glass_cmd(
+    app: AppHandle,
+    style: String,
+    transparency: u8,
+    persist: Option<bool>,
+) -> Result<(), String> {
+    let clean_style = match style.trim().to_ascii_lowercase().as_str() {
+        "regular" => "regular".to_string(),
+        "tinted" => "tinted".to_string(),
+        _ => "clear".to_string(),
+    };
+    let clean_transparency = transparency.min(100);
+
+    if persist.unwrap_or(true) {
+        let mut cfg = load_config();
+        cfg.glass_style = clean_style.clone();
+        cfg.glass_transparency = clean_transparency;
+        save_config(&cfg).map_err(err_str)?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(win) = app.get_webview_window("main") {
+            crate::apply_macos_liquid_glass(
+                &win,
+                26.0,
+                &clean_style,
+                clean_transparency,
+                window_vibrancy::NSVisualEffectMaterial::Sidebar,
+            );
+        }
+        if let Some(pop) = app.get_webview_window("tray-popover") {
+            crate::apply_macos_liquid_glass(
+                &pop,
+                22.0,
+                &clean_style,
+                clean_transparency,
+                window_vibrancy::NSVisualEffectMaterial::Popover,
+            );
+        }
+    }
+
+    let _ = app.emit(
+        "glass-settings-changed",
+        serde_json::json!({
+            "style": clean_style,
+            "transparency": clean_transparency,
+        }),
+    );
     Ok(())
 }
 

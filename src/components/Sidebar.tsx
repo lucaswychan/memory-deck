@@ -5,12 +5,12 @@ import {
   BookOpen,
   GitBranch,
   Home,
-  Keyboard,
   Laptop,
   Moon,
   Network,
   PanelLeftClose,
   Search,
+  Settings,
   Sun,
 } from "lucide-react";
 import type { DashboardSnapshot } from "../types";
@@ -23,7 +23,7 @@ interface SidebarProps {
   onSelect: (tab: NavTab) => void;
   snapshot: DashboardSnapshot | null;
   onOpenPalette: () => void;
-  onOpenShortcuts: () => void;
+  onOpenSettings: () => void;
   onToggleSidebar: () => void;
   dark: boolean;
   onToggleTheme: () => void;
@@ -42,7 +42,7 @@ export function Sidebar({
   onSelect,
   snapshot,
   onOpenPalette,
-  onOpenShortcuts,
+  onOpenSettings,
   onToggleSidebar,
   dark,
   onToggleTheme,
@@ -123,9 +123,9 @@ export function Sidebar({
   const vaultDisplay = formatShortPath(snapshot?.config.vault_path);
 
   return (
-    <aside className="glass-sidebar w-[222px] shrink-0 h-screen flex flex-col">
-      {/* Traffic lights drag & double-click zoom clearance */}
-      <div data-tauri-drag-region className="h-10 shrink-0" />
+    <aside className="glass-sidebar glass-bevel w-[220px] shrink-0 h-[calc(100vh-20px)] my-2.5 ml-2.5 mr-1.5 rounded-[20px] flex flex-col overflow-hidden">
+      {/* Traffic lights drag & double-click zoom clearance (fits inside floating glass island) */}
+      <div data-tauri-drag-region className="h-9 shrink-0" />
 
       <div className="px-3.5 pb-3">
         <div className="px-2 flex items-baseline justify-between">
@@ -140,7 +140,7 @@ export function Sidebar({
         <button
           onClick={onOpenPalette}
           title={`Quick Open & Command Palette (${[kb.compact("search_commands"), kb.compact("quick_open"), kb.compact("command_palette")].filter(Boolean).join(" / ")})`}
-          className="glass-search-capsule mt-3 w-full h-8 px-2.5 rounded-[10px] flex items-center justify-between text-xs cursor-pointer"
+          className="glass-search-capsule mt-3 w-full h-8 px-3 rounded-full flex items-center justify-between text-xs cursor-pointer"
           style={{ color: "var(--ink-2)" }}
         >
           <span className="flex items-center gap-2">
@@ -162,10 +162,10 @@ export function Sidebar({
               onClick={() => onSelect(item.id)}
               title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
               data-selected={isActive}
-              className="glass-nav-item w-full h-[33px] px-2.5 rounded-[10px] flex items-center justify-between text-[13px] cursor-pointer"
+              className="glass-nav-item w-full h-[34px] px-3 rounded-[12px] flex items-center justify-between text-[13px] cursor-pointer"
               style={{
                 color: isActive ? "var(--accent)" : "var(--ink-2)",
-                fontWeight: isActive ? 580 : 460,
+                fontWeight: isActive ? 590 : 470,
               }}
             >
               <span className="flex items-center gap-2.5 truncate">
@@ -201,11 +201,11 @@ export function Sidebar({
       </nav>
 
       <div
-        className="px-3.5 py-3 border-t flex items-center justify-between gap-1"
+        className="px-3 py-2.5 border-t flex items-center justify-between gap-1.5"
         style={{ borderColor: "var(--hairline)" }}
       >
         <span
-          className="text-[11px] font-mono truncate max-w-[110px]"
+          className="text-[11px] font-mono truncate max-w-[100px] pl-1"
           style={{ color: "var(--ink-3)" }}
           title={snapshot?.config.vault_path ?? "~/agent_memory"}
         >
@@ -219,15 +219,17 @@ export function Sidebar({
           }}
         >
           <button
-            onClick={onOpenShortcuts}
-            title={`Keyboard shortcuts${kb.compact("open_shortcuts") ? ` (${kb.compact("open_shortcuts")})` : ""}`}
+            onClick={onOpenSettings}
+            title={`Settings${kb.compact("open_settings") ? ` (${kb.compact("open_settings")})` : ""}`}
+            aria-label="Settings"
             className="p-1.5 rounded-full btn-ghost cursor-pointer"
           >
-            <Keyboard className="w-3.5 h-3.5" />
+            <Settings className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={onToggleSidebar}
             title={`Hide sidebar${kb.compact("toggle_sidebar") ? ` (${kb.compact("toggle_sidebar")})` : ""}`}
+            aria-label="Hide sidebar"
             className="p-1.5 rounded-full btn-ghost cursor-pointer"
           >
             <PanelLeftClose className="w-3.5 h-3.5" />
@@ -235,6 +237,7 @@ export function Sidebar({
           <button
             onClick={onToggleTheme}
             title={dark ? "Switch to light mode" : "Switch to dark mode"}
+            aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
             className="p-1.5 rounded-full btn-ghost cursor-pointer"
           >
             {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}

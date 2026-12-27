@@ -462,8 +462,8 @@ export function SkillsRulesView({
     <div className="h-full flex overflow-hidden">
       {/* Left Document Rail */}
       <aside
-        className="w-[228px] shrink-0 border-r overflow-y-auto px-3 pt-8 pb-10 space-y-6"
-        style={{ backgroundColor: "var(--canvas)", borderColor: "var(--hairline)" }}
+        className="glass-pane-list w-[228px] shrink-0 border-r overflow-y-auto px-3 pt-8 pb-10 space-y-6"
+        style={{ borderColor: "var(--hairline)" }}
       >
         <div className="space-y-0.5">
           <div className="px-2.5 pb-1.5 text-[11px] font-medium" style={{ color: "var(--ink-3)" }}>
@@ -561,7 +561,7 @@ export function SkillsRulesView({
       </aside>
 
       {/* Right Full-Height Distraction-Free Editorial Studio */}
-      <div className="flex-1 flex flex-col min-w-0" style={{ backgroundColor: "var(--surface)" }}>
+      <div className="glass-pane-detail flex-1 flex flex-col min-w-0">
         {/* Minimal Editor Header */}
         <div
           className="px-10 pt-8 pb-3 border-b flex flex-wrap items-center justify-between gap-3 relative shrink-0"
@@ -625,14 +625,7 @@ export function SkillsRulesView({
                 </button>
 
                 {showAgentMenu && (
-                  <div
-                    className="absolute right-0 mt-1.5 w-56 rounded-xl border p-2 z-30 space-y-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface)",
-                      borderColor: "var(--hairline-strong)",
-                      boxShadow: "var(--shadow-popover)",
-                    }}
-                  >
+                  <div className="glass-panel glass-bevel absolute right-0 mt-1.5 w-56 rounded-2xl p-2 z-30 space-y-1 text-xs">
                     <label className="px-2 py-1.5 rounded-md row-interactive flex items-center justify-between cursor-pointer font-medium">
                       <span>Enabled globally</span>
                       <input
@@ -888,16 +881,11 @@ export function SkillsRulesView({
           onClick={() => {
             if (!creatingSkill) setShowNewSkill(false);
           }}
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-xl border overflow-hidden"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="glass-panel glass-bevel w-full max-w-lg rounded-2xl overflow-hidden"
           >
             <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: "var(--hairline)" }}>
               <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>

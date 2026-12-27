@@ -4,7 +4,16 @@ import { api } from "./api";
 import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport, ToastAction } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { OverviewView } from "./components/OverviewView";
+import type { SettingsSection } from "./components/SettingsModal";
 import { hydrateKeybindings, matchesBinding, useKeybindings } from "./utils/keybindings";
+import {
+  applyLiquidGlassVars,
+  loadLocalGlassPrefs,
+  normalizeGlassStyle,
+  normalizeGlassTransparency,
+  saveLocalGlassPrefs,
+  type LiquidGlassPrefs,
+} from "./utils/liquidGlass";
 
 // Split TrayPopover and MobileApp completely from Dashboard views so each runtime stays ultra-light
 const TrayPopover = lazy(() =>
@@ -37,8 +46,8 @@ const OnboardingView = lazy(() =>
 const CommandPalette = lazy(() =>
   import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
 );
-const ShortcutsModal = lazy(() =>
-  import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal }))
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
 );
 const ConsolidateDrawer = lazy(() =>
   import("./components/ConsolidateDrawer").then((m) => ({ default: m.ConsolidateDrawer }))
@@ -99,7 +108,8 @@ function DashboardApp() {
   const [enablingPeer, setEnablingPeer] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
-  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [glassPrefs, setGlassPrefs] = useState<LiquidGlassPrefs>(() => loadLocalGlassPrefs());
   const kb = useKeybindings();
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -134,11 +144,12 @@ function DashboardApp() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("memorydeck-theme", dark ? "dark" : "light");
+    applyLiquidGlassVars(glassPrefs, dark);
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       document.documentElement.classList.add("desktop-glass");
       void api.setAppTheme(dark).catch(() => {});
     }
-  }, [dark]);
+  }, [dark, glassPrefs]);
 
   useEffect(() => {
     localStorage.setItem("memorydeck-sidebar-collapsed", sidebarCollapsed ? "true" : "false");
@@ -478,8 +489,56 @@ function DashboardApp() {
   useEffect(() => {
     if (snapshot?.config) {
       hydrateKeybindings(snapshot.config.keybindings);
+      if (
+        snapshot.config.glass_style !== undefined ||
+        snapshot.config.glass_transparency !== undefined
+      ) {
+        const next: LiquidGlassPrefs = {
+          style: normalizeGlassStyle(snapshot.config.glass_style),
+          transparency: normalizeGlassTransparency(snapshot.config.glass_transparency),
+        };
+        setGlassPrefs((prev) =>
+          prev.style === next.style && prev.transparency === next.transparency ? prev : next
+        );
+        saveLocalGlassPrefs(next);
+      }
     }
   }, [snapshot?.config]);
+
+  const handlePreviewGlass = useCallback((next: LiquidGlassPrefs) => {
+    const clean: LiquidGlassPrefs = {
+      style: normalizeGlassStyle(next.style),
+      transparency: normalizeGlassTransparency(next.transparency),
+    };
+    setGlassPrefs(clean);
+    saveLocalGlassPrefs(clean);
+  }, []);
+
+  const handleCommitGlass = useCallback(async (next: LiquidGlassPrefs) => {
+    const clean: LiquidGlassPrefs = {
+      style: normalizeGlassStyle(next.style),
+      transparency: normalizeGlassTransparency(next.transparency),
+    };
+    setGlassPrefs(clean);
+    saveLocalGlassPrefs(clean);
+    try {
+      await api.setLiquidGlass(clean.style, clean.transparency, true);
+      setSnapshot((s) =>
+        s
+          ? {
+              ...s,
+              config: {
+                ...s.config,
+                glass_style: clean.style,
+                glass_transparency: clean.transparency,
+              },
+            }
+          : s
+      );
+    } catch {
+      // Browser preview fallback: local CSS vars already applied
+    }
+  }, []);
 
   const handleSaveKeybindings = useCallback(
     async (nextOverrides: Record<string, string>) => {
@@ -504,7 +563,7 @@ function DashboardApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (matchesBinding(e, "command_palette")) {
         e.preventDefault();
-        setShowShortcuts(false);
+        setSettingsSection(null);
         if (showPalette && paletteInitialQuery === ">") {
           setShowPalette(false);
         } else {
@@ -516,7 +575,7 @@ function DashboardApp() {
 
       if (matchesBinding(e, "quick_open") || matchesBinding(e, "search_commands")) {
         e.preventDefault();
-        setShowShortcuts(false);
+        setSettingsSection(null);
         if (showPalette && paletteInitialQuery === "") {
           setShowPalette(false);
         } else {
@@ -526,34 +585,35 @@ function DashboardApp() {
         return;
       }
 
+      if (matchesBinding(e, "open_settings")) {
+        e.preventDefault();
+        setShowPalette(false);
+        setSettingsSection((prev) => (prev === "appearance" ? null : "appearance"));
+        return;
+      }
+
       if (matchesBinding(e, "open_shortcuts")) {
         const el = document.activeElement as HTMLElement | null;
         const tag = (el?.tagName ?? "").toLowerCase();
         if (
-          !showShortcuts &&
+          !settingsSection &&
           (tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable)
         ) {
           return;
         }
         e.preventDefault();
         setShowPalette(false);
-        setShowShortcuts((prev) => !prev);
+        setSettingsSection((prev) => (prev === "shortcuts" ? null : "shortcuts"));
         return;
       }
 
-      if (showPalette || showShortcuts || document.querySelector('[data-modal="true"]')) {
+      if (showPalette || settingsSection !== null || document.querySelector('[data-modal="true"]')) {
         return;
       }
 
       if (matchesBinding(e, "toggle_sidebar")) {
         e.preventDefault();
         setSidebarCollapsed((prev) => !prev);
-        return;
-      }
-
-      if (matchesBinding(e, "open_settings")) {
-        e.preventDefault();
-        handleSelectTab("sync");
         return;
       }
 
@@ -598,7 +658,7 @@ function DashboardApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [refresh, handleSelectTab, handleNewMemoryNote, tab, showPalette, paletteInitialQuery, showShortcuts]);
+  }, [refresh, handleSelectTab, handleNewMemoryNote, tab, showPalette, paletteInitialQuery, settingsSection]);
 
   if (snapshot && !snapshot.vault_initialized) {
     return (
@@ -639,7 +699,7 @@ function DashboardApp() {
             setPaletteInitialQuery("");
             setShowPalette(true);
           }}
-          onOpenShortcuts={() => setShowShortcuts(true)}
+          onOpenSettings={() => setSettingsSection("appearance")}
           onToggleSidebar={() => setSidebarCollapsed(true)}
           dark={dark}
           onToggleTheme={() => setDark((d) => !d)}
@@ -650,9 +710,9 @@ function DashboardApp() {
       )}
 
       <main
-        className={`glass-stage flex-1 flex flex-col min-w-0 h-[calc(100vh-16px)] my-2 mr-2 ${
-          sidebarCollapsed ? "ml-2" : "ml-0"
-        } rounded-[18px] overflow-hidden relative`}
+        className={`glass-stage glass-bevel flex-1 flex flex-col min-w-0 h-[calc(100vh-20px)] my-2.5 mr-2.5 ${
+          sidebarCollapsed ? "ml-2.5" : "ml-1.5"
+        } rounded-[20px] overflow-hidden relative`}
       >
         {/* Native macOS titlebar drag & double-click zoom region (Tauri v2 native handler) */}
         <div
@@ -731,7 +791,7 @@ function DashboardApp() {
                   requestedFile={requestedPlaybookPath}
                   onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
                   createSkillSignal={createSkillSignal}
-                  paletteOpen={showPalette || showShortcuts}
+                  paletteOpen={showPalette || settingsSection !== null}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onDirtyChange={setPlaybooksDirty}
@@ -748,7 +808,7 @@ function DashboardApp() {
                   requestedTag={requestedMemoryTag}
                   onConsumeRequestedTag={() => setRequestedMemoryTag(null)}
                   createNoteSignal={createNoteSignal}
-                  paletteOpen={showPalette || showShortcuts}
+                  paletteOpen={showPalette || settingsSection !== null}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onTogglePin={handleTogglePin}
@@ -764,7 +824,7 @@ function DashboardApp() {
                   requestedPath={requestedSourcePath}
                   onConsumeRequestedPath={() => setRequestedSourcePath(null)}
                   createSourceSignal={createSourceSignal}
-                  paletteOpen={showPalette || showShortcuts}
+                  paletteOpen={showPalette || settingsSection !== null}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onTogglePin={handleTogglePin}
@@ -812,7 +872,7 @@ function DashboardApp() {
                   snapshot={snapshot}
                   onOpenVaultPath={handleOpenVaultPath}
                   onOpenDevices={() => handleSelectTab("devices")}
-                  onOpenShortcuts={() => setShowShortcuts(true)}
+                  onOpenSettings={() => setSettingsSection("general")}
                   onRefresh={refresh}
                   onNotify={notify}
                 />
@@ -861,7 +921,8 @@ function DashboardApp() {
             onNewSkill={handleNewSkill}
             onToggleTheme={() => setDark((d) => !d)}
             onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
-            onOpenShortcuts={() => setShowShortcuts(true)}
+            onOpenSettings={() => setSettingsSection("appearance")}
+            onOpenShortcuts={() => setSettingsSection("shortcuts")}
             onOpenConsolidate={() => setShowConsolidate(true)}
             onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
             onSyncAllDevices={handleSyncAllDevices}
@@ -872,11 +933,21 @@ function DashboardApp() {
         </Suspense>
       )}
 
-      {showShortcuts && (
+      {settingsSection !== null && snapshot && (
         <Suspense fallback={null}>
-          <ShortcutsModal
-            onClose={() => setShowShortcuts(false)}
+          <SettingsModal
+            snapshot={snapshot}
+            initialSection={settingsSection}
+            dark={dark}
+            onSetDark={setDark}
+            glassPrefs={glassPrefs}
+            onPreviewGlass={handlePreviewGlass}
+            onCommitGlass={handleCommitGlass}
             onSaveKeybindings={handleSaveKeybindings}
+            onReindex={handleReindex}
+            onRefresh={refresh}
+            onNotify={notify}
+            onClose={() => setSettingsSection(null)}
           />
         </Suspense>
       )}

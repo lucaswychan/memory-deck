@@ -1,0 +1,846 @@
+import React, { useEffect, useState } from "react";
+import {
+  ClipboardCopy,
+  Download,
+  FolderOpen,
+  Keyboard,
+  Moon,
+  Palette,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import type { DashboardSnapshot, DreamBrief, LiquidGlassStyle, MachineRole } from "../types";
+import type { LiquidGlassPrefs } from "../utils/liquidGlass";
+import { ShortcutsPanel } from "./ShortcutsModal";
+
+export type SettingsSection = "appearance" | "general" | "dream" | "shortcuts";
+
+interface SettingsModalProps {
+  snapshot: DashboardSnapshot;
+  initialSection?: SettingsSection;
+  dark: boolean;
+  onSetDark: (dark: boolean) => void;
+  glassPrefs: LiquidGlassPrefs;
+  onPreviewGlass: (prefs: LiquidGlassPrefs) => void;
+  onCommitGlass: (prefs: LiquidGlassPrefs) => Promise<void>;
+  onSaveKeybindings: (nextOverrides: Record<string, string>) => Promise<void>;
+  onReindex: () => Promise<void>;
+  onRefresh: () => Promise<void>;
+  onNotify: (msg: string) => void;
+  onClose: () => void;
+}
+
+const GLASS_STYLES: Array<{
+  id: LiquidGlassStyle;
+  label: string;
+  subtitle: string;
+}> = [
+  {
+    id: "clear",
+    label: "Clear",
+    subtitle: "Crystal lensing with live desktop refraction",
+  },
+  {
+    id: "regular",
+    label: "Regular",
+    subtitle: "Balanced macOS Liquid Glass optics",
+  },
+  {
+    id: "tinted",
+    label: "Tinted",
+    subtitle: "Higher contrast frosted glass tint",
+  },
+];
+
+const TRANSPARENCY_PRESETS = [
+  { label: "Solid", value: 0 },
+  { label: "Frosted", value: 45 },
+  { label: "Balanced", value: 78 },
+  { label: "Crystal", value: 100 },
+];
+
+export function SettingsModal({
+  snapshot,
+  initialSection = "appearance",
+  dark,
+  onSetDark,
+  glassPrefs,
+  onPreviewGlass,
+  onCommitGlass,
+  onSaveKeybindings,
+  onReindex,
+  onRefresh,
+  onNotify,
+  onClose,
+}: SettingsModalProps) {
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+
+  // General & Sync form state
+  const [folderPath, setFolderPath] = useState(snapshot.config.vault_path);
+  const [syncthingUrl, setSyncthingUrl] = useState(snapshot.config.syncthing_url);
+  const [intervalMins, setIntervalMins] = useState(
+    snapshot.git.auto_snapshot_interval_minutes || 30
+  );
+  const [savingGeneral, setSavingGeneral] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+
+  // Dream settings state
+  const [dreamBrief, setDreamBrief] = useState<DreamBrief | null>(null);
+  const [selectedDreamAgent, setSelectedDreamAgent] = useState(snapshot.config.dream_agent ?? "");
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
+
+  useEffect(() => {
+    setFolderPath(snapshot.config.vault_path);
+    setSyncthingUrl(snapshot.config.syncthing_url);
+    setIntervalMins(snapshot.git.auto_snapshot_interval_minutes || 30);
+    setSelectedDreamAgent(snapshot.config.dream_agent ?? "");
+  }, [snapshot.config, snapshot.git.auto_snapshot_interval_minutes]);
+
+  useEffect(() => {
+    if (section !== "dream" || dreamBrief) return;
+    api
+      .getDreamBrief()
+      .then((b) => {
+        setDreamBrief(b);
+        setSelectedDreamAgent(b.preferred_dream_agent || snapshot.config.dream_agent || "");
+      })
+      .catch(() => {});
+  }, [section, dreamBrief, snapshot.config.dream_agent]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !recordingShortcut) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [recordingShortcut, onClose]);
+
+  const isPrimary = snapshot.config.machine_role === "primary_historian";
+  const remoteCmd = `/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp --http --port 7842 --dir "${snapshot.config.vault_path}" --token "$(openssl rand -hex 24)"`;
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(`Copied ${label}`);
+    } catch {
+      onNotify(`Could not copy ${label}`);
+    }
+  };
+
+  const handleSaveGeneral = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingGeneral(true);
+    try {
+      await api.updateAppConfig({
+        ...snapshot.config,
+        vault_path: folderPath.trim() || snapshot.config.vault_path,
+        syncthing_url: syncthingUrl.trim() || "http://127.0.0.1:8384",
+      });
+      await onRefresh();
+      onNotify("Saved general settings");
+    } catch (err) {
+      onNotify(`Could not save settings: ${String(err)}`);
+    } finally {
+      setSavingGeneral(false);
+    }
+  };
+
+  const handleRoleSwitch = async (nextRole: MachineRole) => {
+    if (snapshot.config.machine_role === nextRole) return;
+    try {
+      await api.updateAppConfig({ ...snapshot.config, machine_role: nextRole });
+      await onRefresh();
+      onNotify(
+        nextRole === "primary_historian"
+          ? "Switched to Primary Mac"
+          : "Switched to Companion Mac"
+      );
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleToggleAutoSnapshot = async (enabled: boolean, customInterval?: number) => {
+    const mins = customInterval ?? intervalMins;
+    try {
+      await api.toggleAutoSnapshot(enabled, mins);
+      await onRefresh();
+      onNotify(enabled ? `Automatic snapshots enabled (${mins} min)` : "Automatic snapshots paused");
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleToggleAutoDream = async (enabled: boolean) => {
+    try {
+      await api.toggleAutoDream(enabled);
+      await onRefresh();
+      onNotify(
+        enabled
+          ? "Enabled nightly consolidation check (03:30 HKT)"
+          : "Disabled nightly consolidation check"
+      );
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleSelectDreamAgent = async (agentId: string) => {
+    setSelectedDreamAgent(agentId);
+    try {
+      await api.setDreamAgent(agentId);
+      await onRefresh();
+      onNotify("Updated Dream consolidation agent");
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleExportBootstrap = async () => {
+    try {
+      const p = await api.exportBootstrapScript();
+      onNotify(`Exported ${p}`);
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const navItems: Array<{ id: SettingsSection; label: string; icon: React.ReactNode }> = [
+    { id: "appearance", label: "Appearance", icon: <Palette className="w-3.5 h-3.5" /> },
+    { id: "general", label: "General & Sync", icon: <SlidersHorizontal className="w-3.5 h-3.5" /> },
+    { id: "dream", label: "Dream & AI", icon: <Sparkles className="w-3.5 h-3.5" /> },
+    { id: "shortcuts", label: "Shortcuts", icon: <Keyboard className="w-3.5 h-3.5" /> },
+  ];
+
+  const transparencyLabel =
+    glassPrefs.transparency === 0
+      ? "Opaque"
+      : glassPrefs.transparency <= 35
+      ? "Subtle frost"
+      : glassPrefs.transparency <= 65
+      ? "Frosted glass"
+      : glassPrefs.transparency <= 88
+      ? "Liquid Glass"
+      : "Crystal clear";
+
+  return (
+    <div
+      data-modal="true"
+      onClick={() => {
+        if (!recordingShortcut) onClose();
+      }}
+      className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-5"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="glass-panel glass-bevel w-full max-w-[780px] h-[600px] max-h-[86vh] rounded-[22px] overflow-hidden flex"
+        style={{ color: "var(--ink)" }}
+      >
+        {/* Left macOS System Settings Sidebar */}
+        <aside
+          className="w-[196px] shrink-0 border-r p-3 flex flex-col gap-1"
+          style={{ borderColor: "var(--hairline)", backgroundColor: "var(--glass-pane-list)" }}
+        >
+          <div className="px-2.5 pt-1.5 pb-2.5">
+            <h2 className="text-[14px] font-semibold tracking-tight">Settings</h2>
+            <p className="text-[11px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+              MemoryDeck 1.0
+            </p>
+          </div>
+          {navItems.map((item) => {
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-selected={active}
+                onClick={() => setSection(item.id)}
+                className="glass-nav-item w-full h-9 px-3 rounded-[11px] flex items-center gap-2.5 text-[12.5px] cursor-pointer text-left"
+                style={{
+                  color: active ? "var(--accent)" : "var(--ink-2)",
+                  fontWeight: active ? 590 : 470,
+                }}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* Right Detail Panel */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          <div
+            className="px-6 py-4 border-b flex items-center justify-between shrink-0"
+            style={{ borderColor: "var(--hairline)" }}
+          >
+            <div>
+              <h3 className="text-[15px] font-semibold tracking-tight">
+                {navItems.find((n) => n.id === section)?.label}
+              </h3>
+              <p className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+                {section === "appearance"
+                  ? "Tune macOS Liquid Glass style, transparency, and light or dark mode"
+                  : section === "general"
+                  ? "Shared folder path, Mac role, snapshots, search index, and remote access"
+                  : section === "dream"
+                  ? "Choose your consolidation agent and automatic nightly hygiene schedule"
+                  : "Click any keybinding to record a new shortcut"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              className="p-1.5 rounded-full btn-ghost cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {section === "shortcuts" ? (
+            <ShortcutsPanel
+              onSaveKeybindings={onSaveKeybindings}
+              onRecordingChange={setRecordingShortcut}
+            />
+          ) : (
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+              {/* TAB 1: APPEARANCE & LIQUID GLASS */}
+              {section === "appearance" && (
+                <>
+                  {/* Theme Mode */}
+                  <section className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-semibold">Color mode</div>
+                        <div className="text-[11.5px]" style={{ color: "var(--ink-3)" }}>
+                          Adapts both the workspace and native macOS Liquid Glass optics
+                        </div>
+                      </div>
+                      <div
+                        className="p-0.5 rounded-full inline-flex items-center gap-0.5"
+                        style={{
+                          backgroundColor: "var(--glass-control)",
+                          boxShadow:
+                            "0 0 0 0.5px var(--glass-rim-outer), inset 0 1px 0 var(--glass-specular)",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSetDark(false)}
+                          className={`h-7 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                            !dark ? "glass-nav-item" : "btn-ghost"
+                          }`}
+                          data-selected={!dark}
+                          style={{ color: !dark ? "var(--accent)" : "var(--ink-2)" }}
+                        >
+                          <Sun className="w-3.5 h-3.5" />
+                          <span>Light</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSetDark(true)}
+                          className={`h-7 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                            dark ? "glass-nav-item" : "btn-ghost"
+                          }`}
+                          data-selected={dark}
+                          style={{ color: dark ? "var(--accent)" : "var(--ink-2)" }}
+                        >
+                          <Moon className="w-3.5 h-3.5" />
+                          <span>Dark</span>
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Liquid Glass Material Style (macOS 26/27 Clear vs Regular vs Tinted) */}
+                  <section
+                    className="pt-5 border-t space-y-3"
+                    style={{ borderColor: "var(--hairline)" }}
+                  >
+                    <div>
+                      <div className="text-xs font-semibold">Liquid Glass style</div>
+                      <div className="text-[11.5px]" style={{ color: "var(--ink-3)" }}>
+                        Choose between Clear refractive glass, balanced Regular, or high contrast Tinted
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {GLASS_STYLES.map((opt) => {
+                        const active = glassPrefs.style === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              const next: LiquidGlassPrefs = {
+                                style: opt.id,
+                                transparency: glassPrefs.transparency,
+                              };
+                              onPreviewGlass(next);
+                              void onCommitGlass(next);
+                            }}
+                            className="p-3 rounded-2xl text-left cursor-pointer transition-all relative overflow-hidden"
+                            style={{
+                              backgroundColor: active
+                                ? "var(--accent-soft)"
+                                : "var(--glass-control)",
+                              boxShadow: active
+                                ? "0 0 0 1.5px var(--accent), inset 0 1.5px 0 var(--glass-specular)"
+                                : "0 0 0 0.5px var(--glass-rim-outer), inset 0 1px 0 var(--glass-specular)",
+                            }}
+                          >
+                            {/* Visual mini swatch */}
+                            <div
+                              className="h-9 rounded-xl mb-2.5 relative overflow-hidden flex items-center px-2 gap-1.5"
+                              style={{
+                                background: dark
+                                  ? "linear-gradient(135deg, #0d3a54 0%, #3a2448 52%, #134a3a 100%)"
+                                  : "linear-gradient(135deg, #62a8cc 0%, #b589c4 52%, #6ab89b 100%)",
+                              }}
+                            >
+                              <div
+                                className="h-6 flex-1 rounded-lg"
+                                style={{
+                                  backgroundColor:
+                                    opt.id === "clear"
+                                      ? dark
+                                        ? "rgba(18, 24, 32, 0.22)"
+                                        : "rgba(255, 255, 255, 0.28)"
+                                      : opt.id === "regular"
+                                      ? dark
+                                        ? "rgba(18, 24, 32, 0.48)"
+                                        : "rgba(255, 255, 255, 0.55)"
+                                      : dark
+                                      ? "rgba(18, 24, 32, 0.78)"
+                                      : "rgba(244, 248, 252, 0.84)",
+                                  backdropFilter:
+                                    opt.id === "clear"
+                                      ? "blur(8px) saturate(200%)"
+                                      : opt.id === "regular"
+                                      ? "blur(14px) saturate(180%)"
+                                      : "blur(20px) saturate(140%)",
+                                  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.75)",
+                                }}
+                              />
+                            </div>
+                            <div
+                              className="text-xs font-semibold"
+                              style={{ color: active ? "var(--accent)" : "var(--ink)" }}
+                            >
+                              {opt.label}
+                            </div>
+                            <div
+                              className="text-[11px] mt-0.5 leading-snug"
+                              style={{ color: "var(--ink-3)" }}
+                            >
+                              {opt.subtitle}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Liquid Glass Transparency Slider */}
+                  <section
+                    className="pt-5 border-t space-y-3"
+                    style={{ borderColor: "var(--hairline)" }}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold">Glass transparency</div>
+                        <div className="text-[11.5px]" style={{ color: "var(--ink-3)" }}>
+                          Drag to adjust real time translucency, refraction clarity, and specular edge glint
+                        </div>
+                      </div>
+                      <span
+                        className="text-xs font-semibold tabular shrink-0"
+                        style={{ color: "var(--accent)" }}
+                      >
+                        {glassPrefs.transparency}% · {transparencyLabel}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5 pt-1">
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        aria-label="Liquid Glass transparency"
+                        value={glassPrefs.transparency}
+                        onChange={(e) => {
+                          onPreviewGlass({
+                            style: glassPrefs.style,
+                            transparency: Number(e.target.value),
+                          });
+                        }}
+                        onMouseUp={(e) => {
+                          void onCommitGlass({
+                            style: glassPrefs.style,
+                            transparency: Number((e.target as HTMLInputElement).value),
+                          });
+                        }}
+                        onTouchEnd={(e) => {
+                          void onCommitGlass({
+                            style: glassPrefs.style,
+                            transparency: Number((e.target as HTMLInputElement).value),
+                          });
+                        }}
+                        onKeyUp={(e) => {
+                          void onCommitGlass({
+                            style: glassPrefs.style,
+                            transparency: Number((e.target as HTMLInputElement).value),
+                          });
+                        }}
+                        className="glass-range w-full"
+                      />
+
+                      <div className="flex items-center justify-between gap-2">
+                        {TRANSPARENCY_PRESETS.map((p) => {
+                          const isNear = Math.abs(glassPrefs.transparency - p.value) <= 4;
+                          return (
+                            <button
+                              key={p.label}
+                              type="button"
+                              onClick={() => {
+                                const next: LiquidGlassPrefs = {
+                                  style: glassPrefs.style,
+                                  transparency: p.value,
+                                };
+                                onPreviewGlass(next);
+                                void onCommitGlass(next);
+                              }}
+                              className="h-6 px-2.5 rounded-full text-[11px] font-medium cursor-pointer transition-all"
+                              style={{
+                                backgroundColor: isNear
+                                  ? "var(--accent-soft)"
+                                  : "var(--glass-control)",
+                                color: isNear ? "var(--accent)" : "var(--ink-2)",
+                              }}
+                            >
+                              {p.label} ({p.value}%)
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {/* TAB 2: GENERAL & SYNC */}
+              {section === "general" && (
+                <>
+                  <form onSubmit={handleSaveGeneral} className="space-y-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold flex items-center gap-1.5">
+                        <FolderOpen className="w-3.5 h-3.5" style={{ color: "var(--ink-3)" }} />
+                        <span>Shared memory folder</span>
+                      </label>
+                      <input
+                        value={folderPath}
+                        onChange={(e) => setFolderPath(e.target.value)}
+                        className="glass-search-capsule w-full h-9 px-3 rounded-xl text-xs font-mono"
+                        style={{ color: "var(--ink)" }}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold block">
+                        Local Syncthing REST URL
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          value={syncthingUrl}
+                          onChange={(e) => setSyncthingUrl(e.target.value)}
+                          className="glass-search-capsule flex-1 h-9 px-3 rounded-xl text-xs font-mono"
+                          style={{ color: "var(--ink)" }}
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingGeneral}
+                          className="h-9 px-4 rounded-full btn-primary text-xs font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          {savingGeneral ? "Saving…" : "Save"}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+
+                  {/* Machine Role */}
+                  <section
+                    className="pt-5 border-t flex items-center justify-between gap-4"
+                    style={{ borderColor: "var(--hairline)" }}
+                  >
+                    <div>
+                      <div className="text-xs font-semibold">This Mac&apos;s role</div>
+                      <div className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+                        Primary Mac owns Git snapshots; Companion Mac syncs Markdown cleanly
+                      </div>
+                    </div>
+                    <div
+                      className="p-0.5 rounded-full inline-flex items-center gap-0.5 shrink-0"
+                      style={{
+                        backgroundColor: "var(--glass-control)",
+                        boxShadow:
+                          "0 0 0 0.5px var(--glass-rim-outer), inset 0 1px 0 var(--glass-specular)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void handleRoleSwitch("primary_historian")}
+                        data-selected={isPrimary}
+                        className={`h-7 px-3 rounded-full text-xs font-medium cursor-pointer ${
+                          isPrimary ? "glass-nav-item" : "btn-ghost"
+                        }`}
+                        style={{ color: isPrimary ? "var(--accent)" : "var(--ink-2)" }}
+                      >
+                        Primary Mac
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRoleSwitch("secondary_node")}
+                        data-selected={!isPrimary}
+                        className={`h-7 px-3 rounded-full text-xs font-medium cursor-pointer ${
+                          !isPrimary ? "glass-nav-item" : "btn-ghost"
+                        }`}
+                        style={{ color: !isPrimary ? "var(--accent)" : "var(--ink-2)" }}
+                      >
+                        Companion Mac
+                      </button>
+                    </div>
+                  </section>
+
+                  {/* Automatic Git Snapshots */}
+                  {isPrimary && (
+                    <section
+                      className="pt-5 border-t flex items-center justify-between gap-4"
+                      style={{ borderColor: "var(--hairline)" }}
+                    >
+                      <div>
+                        <div className="text-xs font-semibold">Automatic Git snapshots</div>
+                        <div className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+                          Commit memory changes automatically in the background
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          value={intervalMins}
+                          onChange={(e) => {
+                            const next = Number(e.target.value);
+                            setIntervalMins(next);
+                            if (snapshot.git.auto_snapshot_enabled) {
+                              void handleToggleAutoSnapshot(true, next);
+                            }
+                          }}
+                          className="h-7 px-2.5 rounded-full text-xs btn-subtle cursor-pointer"
+                        >
+                          <option value={15}>Every 15m</option>
+                          <option value={30}>Every 30m</option>
+                          <option value={60}>Every 60m</option>
+                        </select>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={snapshot.git.auto_snapshot_enabled}
+                          data-checked={snapshot.git.auto_snapshot_enabled}
+                          onClick={() =>
+                            void handleToggleAutoSnapshot(!snapshot.git.auto_snapshot_enabled)
+                          }
+                          className="switch-track"
+                        >
+                          <span className="switch-thumb" />
+                        </button>
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Local Search Index */}
+                  <section
+                    className="pt-5 border-t flex items-center justify-between gap-4"
+                    style={{ borderColor: "var(--hairline)" }}
+                  >
+                    <div>
+                      <div className="text-xs font-semibold">Local hybrid search index</div>
+                      <div className="text-[11.5px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
+                        {snapshot.ollama_status.model_ready
+                          ? `FTS5 + Ollama (${snapshot.ollama_status.active_model ?? "nomic-embed-text"}) · ${snapshot.ollama_status.indexed_vectors} vectors`
+                          : "SQLite FTS5 keyword search (Ollama vectors optional)"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={reindexing}
+                      onClick={async () => {
+                        setReindexing(true);
+                        try {
+                          await onReindex();
+                        } finally {
+                          setReindexing(false);
+                        }
+                      }}
+                      className="h-8 px-3 rounded-full btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${reindexing ? "animate-spin" : ""}`} />
+                      <span>{reindexing ? "Reindexing…" : "Reindex"}</span>
+                    </button>
+                  </section>
+
+                  {/* Remote Web & Companion Mac Scripts */}
+                  <section
+                    className="pt-5 border-t space-y-3"
+                    style={{ borderColor: "var(--hairline)" }}
+                  >
+                    <div className="text-xs font-semibold">Remote HTTPS &amp; Companion Mac CLI</div>
+                    <div className="flex items-center gap-2">
+                      <pre
+                        className="flex-1 px-3 py-2 rounded-xl font-mono text-[11px] overflow-x-auto"
+                        style={{ backgroundColor: "var(--surface-subtle)", color: "var(--ink)" }}
+                      >
+                        {remoteCmd}
+                      </pre>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(remoteCmd, "HTTP MCP command")}
+                        className="h-8 px-3 rounded-full btn-subtle text-xs font-medium cursor-pointer shrink-0"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyText(
+                            "bash ~/agent_memory/scripts/bootstrap_secondary_mac.sh",
+                            "Companion Mac command"
+                          )
+                        }
+                        className="h-7 px-3 rounded-full btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ClipboardCopy className="w-3.5 h-3.5" />
+                        <span>Copy Companion Mac script</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExportBootstrap()}
+                        className="h-7 px-3 rounded-full btn-ghost text-xs inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Export script</span>
+                      </button>
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {/* TAB 3: DREAM & AUTOMATION */}
+              {section === "dream" && (
+                <>
+                  <section className="space-y-2.5">
+                    <div>
+                      <div className="text-xs font-semibold">Dream consolidation agent</div>
+                      <div className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+                        Runs inside a sandboxed zero tool temp directory and stages diffs for your review
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(dreamBrief?.available_dream_agents ?? []).length === 0 ? (
+                        <div className="text-xs py-2" style={{ color: "var(--ink-3)" }}>
+                          Loading installed agents…
+                        </div>
+                      ) : (
+                        (dreamBrief?.available_dream_agents ?? []).map((ag) => {
+                          const selected =
+                            selectedDreamAgent === ag.id ||
+                            (!selectedDreamAgent &&
+                              dreamBrief?.preferred_dream_agent === ag.id);
+                          return (
+                            <button
+                              key={ag.id}
+                              type="button"
+                              onClick={() => void handleSelectDreamAgent(ag.id)}
+                              className="p-3 rounded-2xl text-left cursor-pointer transition-all"
+                              style={{
+                                backgroundColor: selected
+                                  ? "var(--accent-soft)"
+                                  : "var(--glass-control)",
+                                boxShadow: selected
+                                  ? "0 0 0 1.5px var(--accent), inset 0 1px 0 var(--glass-specular)"
+                                  : "0 0 0 0.5px var(--glass-rim-outer), inset 0 1px 0 var(--glass-specular)",
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className="text-xs font-semibold"
+                                  style={{ color: selected ? "var(--accent)" : "var(--ink)" }}
+                                >
+                                  {ag.label}
+                                </span>
+                                <span
+                                  className="text-[10.5px] font-medium uppercase"
+                                  style={{ color: "var(--ok)" }}
+                                >
+                                  {ag.kind === "ollama" ? "Local" : "CLI"}
+                                </span>
+                              </div>
+                              <div
+                                className="text-[11px] mt-0.5 truncate"
+                                style={{ color: "var(--ink-3)" }}
+                              >
+                                {ag.detail}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </section>
+
+                  <section
+                    className="pt-5 border-t flex items-center justify-between gap-4"
+                    style={{ borderColor: "var(--hairline)" }}
+                  >
+                    <div>
+                      <div className="text-xs font-semibold">
+                        Nightly consolidation check (03:30 HKT)
+                      </div>
+                      <div className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+                        Stages link repairs and drift proposals locally without modifying notes automatically
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      disabled={!isPrimary}
+                      aria-checked={Boolean(snapshot.config.auto_dream_enabled)}
+                      data-checked={Boolean(snapshot.config.auto_dream_enabled)}
+                      onClick={() =>
+                        void handleToggleAutoDream(!snapshot.config.auto_dream_enabled)
+                      }
+                      className="switch-track shrink-0 disabled:opacity-45"
+                    >
+                      <span className="switch-thumb" />
+                    </button>
+                  </section>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

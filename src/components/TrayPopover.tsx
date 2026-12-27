@@ -4,6 +4,13 @@ import { api } from "../api";
 import type { McpSearchResponse, TraySnapshot } from "../types";
 import { AgentIcon, StatusDot } from "./AgentIcon";
 import { slugifyTitle } from "../utils/slugify";
+import {
+  applyLiquidGlassVars,
+  loadLocalGlassPrefs,
+  normalizeGlassStyle,
+  normalizeGlassTransparency,
+  saveLocalGlassPrefs,
+} from "../utils/liquidGlass";
 
 export function TrayPopover() {
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
@@ -34,6 +41,7 @@ export function TrayPopover() {
       window.matchMedia?.("(prefers-color-scheme: dark)").matches;
     const isDark = saved ? saved === "dark" : prefersDark;
     document.documentElement.classList.toggle("dark", isDark);
+    applyLiquidGlassVars(loadLocalGlassPrefs(), isDark);
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       document.documentElement.classList.add("desktop-glass");
     }
@@ -66,7 +74,13 @@ export function TrayPopover() {
     };
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key === "memorydeck-theme") syncTheme();
+      if (
+        e.key === "memorydeck-theme" ||
+        e.key === "memorydeck-glass-style" ||
+        e.key === "memorydeck-glass-transparency"
+      ) {
+        syncTheme();
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -86,6 +100,15 @@ export function TrayPopover() {
     document.addEventListener("visibilitychange", refreshIfNeeded);
 
     const unsubs: Array<() => void> = [];
+    api
+      .onGlassSettingsChanged((ev) => {
+        saveLocalGlassPrefs({
+          style: normalizeGlassStyle(ev.style),
+          transparency: normalizeGlassTransparency(ev.transparency),
+        });
+        syncTheme();
+      })
+      .then((u) => unsubs.push(u));
     api
       .onTrayOpened(() => {
         void load();
@@ -255,7 +278,7 @@ export function TrayPopover() {
 
   return (
     <div
-      className="glass-popover-window h-screen w-screen flex flex-col overflow-hidden rounded-[18px]"
+      className="glass-popover-window glass-bevel h-screen w-screen flex flex-col overflow-hidden rounded-[22px]"
       style={{ color: "var(--ink)" }}
     >
       {/* Top 2-second status header */}

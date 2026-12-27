@@ -5,6 +5,8 @@ export interface ToastAction {
   onClick: () => void;
 }
 
+export type LiquidGlassStyle = "clear" | "regular" | "tinted";
+
 export interface AppConfig {
   vault_path: string;
   repo_path: string;
@@ -17,6 +19,8 @@ export interface AppConfig {
   syncthing_url: string;
   pinned_paths?: string[];
   keybindings?: Record<string, string>;
+  glass_style?: LiquidGlassStyle | string;
+  glass_transparency?: number;
 }
 
 export interface McpServerSpec {

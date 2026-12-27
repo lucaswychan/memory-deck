@@ -854,7 +854,7 @@ export function OverviewView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="animate-drawer-in glass-drawer w-full max-w-xl h-full rounded-2xl overflow-hidden flex flex-col"
+            className="animate-drawer-in glass-drawer glass-bevel w-full max-w-xl h-full rounded-2xl overflow-hidden flex flex-col"
           >
             <div
               className="px-6 pt-8 pb-3.5 border-b flex items-start justify-between gap-3"

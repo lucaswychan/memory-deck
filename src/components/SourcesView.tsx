@@ -653,8 +653,8 @@ export function SourcesView({
       {/* Two-Column Editorial Reference Library */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <aside
-          className="w-[288px] shrink-0 border-r flex flex-col overflow-hidden"
-          style={{ backgroundColor: "var(--canvas)", borderColor: "var(--hairline)" }}
+          className="glass-pane-list w-[288px] shrink-0 border-r flex flex-col overflow-hidden"
+          style={{ borderColor: "var(--hairline)" }}
         >
           <div className="px-3 pt-2.5 pb-2 space-y-2 border-b" style={{ borderColor: "var(--hairline)" }}>
             <div className="relative">
@@ -763,7 +763,7 @@ export function SourcesView({
         </aside>
 
         {/* Source Reference Reader / Studio */}
-        <div className="flex-1 overflow-y-auto px-10 py-8" style={{ backgroundColor: "var(--surface)" }}>
+        <div className="glass-pane-detail flex-1 overflow-y-auto px-10 py-8">
           <div className={`${studioMode === "split" ? "max-w-none" : "max-w-[70ch]"} space-y-5`}>
             {selectedPath ? (
               <>
@@ -1062,16 +1062,11 @@ export function SourcesView({
           onClick={() => {
             if (!creating) setShowCreate(false);
           }}
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-xl border overflow-hidden"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="glass-panel glass-bevel w-full max-w-lg rounded-2xl overflow-hidden"
           >
             <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: "var(--hairline)" }}>
               <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>

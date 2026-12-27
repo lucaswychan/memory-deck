@@ -581,8 +581,8 @@ export function RegistryView({
       {/* Right Inspector: Chat App Personality & Memory Manager OR Coding Agent Inspector */}
       {selectedChatApp ? (
         <aside
-          className="w-[400px] shrink-0 border-l overflow-y-auto px-6 pt-8 pb-10 space-y-6 text-xs"
-          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+          className="glass-pane-detail w-[400px] shrink-0 border-l overflow-y-auto px-6 pt-8 pb-10 space-y-6 text-xs"
+          style={{ borderColor: "var(--hairline)" }}
         >
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -828,8 +828,8 @@ export function RegistryView({
         </aside>
       ) : selectedAdapter ? (
         <aside
-          className="w-[340px] shrink-0 border-l overflow-y-auto px-6 pt-8 pb-8 space-y-6 text-xs"
-          style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+          className="glass-pane-detail w-[340px] shrink-0 border-l overflow-y-auto px-6 pt-8 pb-8 space-y-6 text-xs"
+          style={{ borderColor: "var(--hairline)" }}
         >
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -1096,16 +1096,11 @@ export function RegistryView({
           onClick={() => {
             if (!importingMem) setShowImportModal(false);
           }}
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-xl border overflow-hidden"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="glass-panel glass-bevel w-full max-w-lg rounded-2xl overflow-hidden"
           >
             <div
               className="px-5 py-3.5 border-b flex items-center justify-between"
@@ -1173,16 +1168,11 @@ export function RegistryView({
             setShowBackups(false);
             setConfirmRestoreId(null);
           }}
-          className="fixed inset-0 z-40 bg-black/25 flex justify-end"
+          className="glass-modal-veil fixed inset-0 z-40 p-2.5 flex justify-end"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="animate-drawer-in w-full max-w-md h-full border-l flex flex-col"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="animate-drawer-in glass-drawer glass-bevel w-full max-w-md h-full rounded-2xl overflow-hidden flex flex-col"
           >
             <div
               className="px-6 pt-8 pb-3.5 border-b flex items-center justify-between"

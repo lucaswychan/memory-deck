@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Sun,
   X,
@@ -39,6 +40,7 @@ interface CommandPaletteProps {
   onNewSkill: () => void;
   onToggleTheme: () => void;
   onToggleSidebar: () => void;
+  onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   onOpenConsolidate: () => void;
   onAutoDiscoverSyncAll: () => void;
@@ -71,6 +73,7 @@ export function CommandPalette({
   onNewSkill,
   onToggleTheme,
   onToggleSidebar,
+  onOpenSettings,
   onOpenShortcuts,
   onOpenConsolidate,
   onAutoDiscoverSyncAll,
@@ -210,6 +213,17 @@ export function CommandPalette({
         },
       },
       {
+        id: "open-settings",
+        group: "command",
+        label: "Open Settings (Appearance, Liquid Glass & Sync)",
+        shortcut: kb.compact("open_settings") || undefined,
+        icon: <Settings className="w-3.5 h-3.5" />,
+        run: () => {
+          onClose();
+          onOpenSettings();
+        },
+      },
+      {
         id: "shortcuts",
         group: "command",
         label: "Keyboard shortcuts",
@@ -260,7 +274,7 @@ export function CommandPalette({
       { id: "go-memory", group: "command", label: "Go to Memory", shortcut: kb.compact("tab_memory") || undefined, icon: <Network className="w-3.5 h-3.5" />, run: () => { onNavigate("memory"); onClose(); } },
       { id: "go-sources", group: "command", label: "Go to Sources", shortcut: kb.compact("tab_sources") || undefined, icon: <BookMarked className="w-3.5 h-3.5" />, run: () => { onNavigate("sources"); onClose(); } },
       { id: "go-devices", group: "command", label: "Go to Devices", shortcut: kb.compact("tab_devices") || undefined, icon: <Laptop className="w-3.5 h-3.5" />, run: () => { onNavigate("devices"); onClose(); } },
-      { id: "go-sync", group: "command", label: "Go to Sync & Settings", shortcut: kb.compact("open_settings") || undefined, icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
+      { id: "go-sync", group: "command", label: "Go to Sync & Journals", shortcut: kb.compact("tab_sync") || undefined, icon: <GitBranch className="w-3.5 h-3.5" />, run: () => { onNavigate("sync"); onClose(); } },
     ];
 
     const qLower = normalizedQuery.toLowerCase();
@@ -338,6 +352,7 @@ export function CommandPalette({
     onNewSkill,
     onToggleTheme,
     onToggleSidebar,
+    onOpenSettings,
     onOpenShortcuts,
     onAutoDiscoverSyncAll,
     onSyncAllDevices,
@@ -392,7 +407,7 @@ export function CommandPalette({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="glass-panel w-full max-w-lg rounded-2xl overflow-hidden"
+        className="glass-panel glass-bevel w-full max-w-lg rounded-2xl overflow-hidden"
       >
         <div className="px-4 py-3 border-b flex items-center gap-3" style={{ borderColor: "var(--hairline)" }}>
           <Search className="w-4 h-4 shrink-0" style={{ color: "var(--ink-3)" }} />

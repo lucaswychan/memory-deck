@@ -50,6 +50,18 @@ pub struct AppConfig {
     pub chat_app_profiles: BTreeMap<String, ChatAppProfileConfig>,
     #[serde(default)]
     pub keybindings: BTreeMap<String, String>,
+    #[serde(default = "default_glass_style")]
+    pub glass_style: String,
+    #[serde(default = "default_glass_transparency")]
+    pub glass_transparency: u8,
+}
+
+fn default_glass_style() -> String {
+    "clear".to_string()
+}
+
+fn default_glass_transparency() -> u8 {
+    78
 }
 
 fn default_snapshot_interval() -> u32 {
@@ -92,6 +104,8 @@ impl Default for AppConfig {
             pinned_paths: Vec::new(),
             chat_app_profiles: BTreeMap::new(),
             keybindings: BTreeMap::new(),
+            glass_style: default_glass_style(),
+            glass_transparency: default_glass_transparency(),
         }
     }
 }
@@ -265,14 +279,20 @@ mod tests {
         }"#;
         let legacy: AppConfig = serde_json::from_str(legacy_json).unwrap();
         assert!(legacy.keybindings.is_empty());
+        assert_eq!(legacy.glass_style, "clear");
+        assert_eq!(legacy.glass_transparency, 78);
 
-        // Custom overrides + explicit unbind ("") must round-trip cleanly
+        // Custom overrides + explicit unbind ("") + Liquid Glass prefs must round-trip cleanly
         let mut cfg = legacy;
         cfg.keybindings.insert("toggle_preview".into(), "Mod+E".into());
         cfg.keybindings.insert("toggle_sidebar".into(), "".into());
+        cfg.glass_style = "tinted".into();
+        cfg.glass_transparency = 45;
         let serialized = serde_json::to_string_pretty(&cfg).unwrap();
         let reloaded: AppConfig = serde_json::from_str(&serialized).unwrap();
         assert_eq!(reloaded.keybindings.get("toggle_preview").map(|s| s.as_str()), Some("Mod+E"));
         assert_eq!(reloaded.keybindings.get("toggle_sidebar").map(|s| s.as_str()), Some(""));
+        assert_eq!(reloaded.glass_style, "tinted");
+        assert_eq!(reloaded.glass_transparency, 45);
     }
 }

@@ -1203,8 +1203,8 @@ export function KnowledgeGraphView({
       {viewMode === "notes" ? (
         <div className="flex-1 flex min-h-0 overflow-hidden">
           <aside
-            className="w-[280px] shrink-0 border-r flex flex-col overflow-hidden"
-            style={{ backgroundColor: "var(--canvas)", borderColor: "var(--hairline)" }}
+            className="glass-pane-list w-[280px] shrink-0 border-r flex flex-col overflow-hidden"
+            style={{ borderColor: "var(--hairline)" }}
           >
             <div className="px-3 pt-2.5 pb-2 space-y-2 border-b" style={{ borderColor: "var(--hairline)" }}>
               <div className="relative">
@@ -1356,7 +1356,7 @@ export function KnowledgeGraphView({
           </aside>
 
           {/* Editorial Reader / Markdown Studio */}
-          <div className="flex-1 overflow-y-auto px-10 py-8" style={{ backgroundColor: "var(--surface)" }}>
+          <div className="glass-pane-detail flex-1 overflow-y-auto px-10 py-8">
             <div className={`${studioMode === "split" ? "max-w-none" : "max-w-[70ch]"} space-y-5`}>
               {selectedPath ? (
                 renderNoteMetaAndLinks(false)
@@ -1371,30 +1371,26 @@ export function KnowledgeGraphView({
       ) : (
         /* Interactive Zoomable, Pannable, Filterable & Draggable Constellation Graph */
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          <div className="flex-1 relative select-none" style={{ backgroundColor: "var(--canvas)" }}>
+          <div className="glass-pane-list flex-1 relative select-none">
             {/* Top-left floating graph search & controls */}
             <div className="absolute top-3.5 left-4 z-10 flex flex-wrap items-center gap-1.5">
               <div className="relative">
                 <Search
-                  className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2"
+                  className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none"
                   style={{ color: "var(--ink-3)" }}
                 />
                 <input
                   value={graphQuery}
                   onChange={(e) => setGraphQuery(e.target.value)}
                   placeholder="Highlight node…"
-                  className="h-7 w-40 pl-6 pr-5 rounded-lg border text-[11px]"
-                  style={{
-                    backgroundColor: "var(--surface)",
-                    borderColor: "var(--hairline-strong)",
-                    color: "var(--ink)",
-                  }}
+                  className="glass-pill h-7 w-40 pl-7 pr-6 rounded-full text-[11px]"
+                  style={{ color: "var(--ink)" }}
                 />
                 {graphQuery && (
                   <button
                     type="button"
                     onClick={() => setGraphQuery("")}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 btn-ghost rounded cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 btn-ghost rounded-full cursor-pointer z-10"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -1405,8 +1401,8 @@ export function KnowledgeGraphView({
                 type="button"
                 onClick={fitGraphToView}
                 title="Fit graph to view"
-                className="h-7 px-2 rounded-lg border text-[11px] btn-subtle inline-flex items-center gap-1 cursor-pointer"
-                style={{ borderColor: "var(--hairline-strong)", backgroundColor: "var(--surface)" }}
+                className="glass-pill h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                style={{ color: "var(--ink)" }}
               >
                 <Maximize2 className="w-3 h-3" />
                 <span>Fit</span>
@@ -1416,8 +1412,8 @@ export function KnowledgeGraphView({
                   type="button"
                   onClick={centerOnSelected}
                   title="Center on selected note"
-                  className="h-7 px-2 rounded-lg border text-[11px] btn-subtle inline-flex items-center gap-1 cursor-pointer"
-                  style={{ borderColor: "var(--hairline-strong)", backgroundColor: "var(--surface)" }}
+                  className="glass-pill h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  style={{ color: "var(--ink)" }}
                 >
                   <Crosshair className="w-3 h-3" />
                   <span>Center</span>
@@ -1430,8 +1426,8 @@ export function KnowledgeGraphView({
                     setVb(DEFAULT_VIEWBOX);
                     setDragOverrides({});
                   }}
-                  className="h-7 px-2 rounded-lg border text-[11px] btn-subtle inline-flex items-center gap-1 cursor-pointer"
-                  style={{ borderColor: "var(--hairline-strong)", backgroundColor: "var(--surface)" }}
+                  className="glass-pill h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  style={{ color: "var(--ink)" }}
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Reset</span>
@@ -1594,8 +1590,8 @@ export function KnowledgeGraphView({
           </div>
 
           <aside
-            className="w-[380px] shrink-0 border-l overflow-y-auto px-6 py-7 space-y-4"
-            style={{ backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }}
+            className="glass-pane-detail w-[380px] shrink-0 border-l overflow-y-auto px-6 py-7 space-y-4"
+            style={{ borderColor: "var(--hairline)" }}
           >
             {selectedPath ? (
               renderNoteMetaAndLinks(true)
@@ -1615,16 +1611,11 @@ export function KnowledgeGraphView({
           onClick={() => {
             if (!creating) setShowCreate(false);
           }}
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-xl border overflow-hidden"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--hairline-strong)",
-              boxShadow: "var(--shadow-popover)",
-            }}
+            className="glass-panel glass-bevel w-full max-w-lg rounded-2xl overflow-hidden"
           >
             <div className="px-5 py-3.5 border-b flex items-center justify-between" style={{ borderColor: "var(--hairline)" }}>
               <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>New memory note</h3>

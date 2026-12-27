@@ -150,6 +150,8 @@ export const api = {
   openMainDashboard: () => invoke<void>("open_main_dashboard_cmd"),
   hideTrayPopover: () => invoke<void>("hide_tray_popover_cmd"),
   setAppTheme: (dark: boolean) => invoke<void>("set_app_theme_cmd", { dark }),
+  setLiquidGlass: (style: string, transparency: number, persist = true) =>
+    invoke<void>("set_liquid_glass_cmd", { style, transparency, persist }),
   quitApp: () => invoke<void>("quit_app_cmd"),
   onVaultChanged: (cb: (ev: VaultChangeEvent) => void): Promise<UnlistenFn> =>
     listen<VaultChangeEvent>("vault-changed", (e) => cb(e.payload)),
@@ -159,4 +161,8 @@ export const api = {
     listen("tray-popover-opened", () => cb()),
   onTraySyncComplete: (cb: () => void): Promise<UnlistenFn> =>
     listen("tray-sync-complete", () => cb()),
+  onGlassSettingsChanged: (
+    cb: (ev: { style: string; transparency: number }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ style: string; transparency: number }>("glass-settings-changed", (e) => cb(e.payload)),
 };

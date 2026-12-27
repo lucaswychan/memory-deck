@@ -15,6 +15,12 @@ import {
   type KeybindingDef,
 } from "../utils/keybindings";
 
+export interface ShortcutsPanelProps {
+  onSaveKeybindings: (nextOverrides: Record<string, string>) => Promise<void>;
+  onRecordingChange?: (recording: boolean) => void;
+  onClose?: () => void;
+}
+
 interface ShortcutsModalProps {
   onClose: () => void;
   onSaveKeybindings: (nextOverrides: Record<string, string>) => Promise<void>;
@@ -26,7 +32,11 @@ const SECTION_ORDER: Array<KeybindingDef["section"]> = [
   "Memory & Sources",
 ];
 
-export function ShortcutsModal({ onClose, onSaveKeybindings }: ShortcutsModalProps) {
+export function ShortcutsPanel({
+  onSaveKeybindings,
+  onRecordingChange,
+  onClose,
+}: ShortcutsPanelProps) {
   const kb = useKeybindings();
   const [filter, setFilter] = useState("");
   const [recordingId, setRecordingId] = useState<KeybindingActionId | null>(null);
@@ -40,9 +50,14 @@ export function ShortcutsModal({ onClose, onSaveKeybindings }: ShortcutsModalPro
 
   // Pause global app shortcuts while recording a new chord
   useEffect(() => {
-    setKeybindingRecording(recordingId !== null);
-    return () => setKeybindingRecording(false);
-  }, [recordingId]);
+    const active = recordingId !== null;
+    setKeybindingRecording(active);
+    onRecordingChange?.(active);
+    return () => {
+      setKeybindingRecording(false);
+      onRecordingChange?.(false);
+    };
+  }, [recordingId, onRecordingChange]);
 
   const commitOverrides = useCallback(
     async (next: Record<string, string>) => {
@@ -161,10 +176,12 @@ export function ShortcutsModal({ onClose, onSaveKeybindings }: ShortcutsModalPro
       }
 
       if (e.key === "Escape") {
-        e.preventDefault();
         if (conflict) {
+          e.preventDefault();
+          e.stopPropagation();
           setConflict(null);
-        } else {
+        } else if (onClose) {
+          e.preventDefault();
           onClose();
         }
       }
@@ -188,42 +205,9 @@ export function ShortcutsModal({ onClose, onSaveKeybindings }: ShortcutsModalPro
   }, [filter, kb]);
 
   return (
-    <div
-      data-modal="true"
-      onClick={() => {
-        if (!recordingId) onClose();
-      }}
-      className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="glass-panel w-full max-w-xl rounded-2xl overflow-hidden flex flex-col max-h-[82vh]"
-      >
-        {/* Header */}
-        <div
-          className="px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0"
-          style={{ borderColor: "var(--hairline)" }}
-        >
-          <div>
-            <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
-              Keyboard shortcuts
-            </h3>
-            <p className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
-              Click any shortcut to record a new key combination. Saved automatically.
-            </p>
-          </div>
-          <button
-            type="button"
-            aria-label="Close"
-            onClick={onClose}
-            className="p-1 rounded btn-ghost cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Search + Conflict Banner */}
-        <div className="px-5 pt-3 pb-2 space-y-2.5 shrink-0 border-b" style={{ borderColor: "var(--hairline)" }}>
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Search + Conflict Banner */}
+      <div className="px-6 pt-3 pb-2.5 space-y-2.5 shrink-0 border-b" style={{ borderColor: "var(--hairline)" }}>
           <div className="relative">
             <Search
               className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -460,9 +444,54 @@ export function ShortcutsModal({ onClose, onSaveKeybindings }: ShortcutsModalPro
                 Reset all defaults
               </button>
             )}
-            <span>esc close</span>
+            {onClose && <span>esc close</span>}
           </div>
         </div>
+    </div>
+  );
+}
+
+export function ShortcutsModal({ onClose, onSaveKeybindings }: ShortcutsModalProps) {
+  const [recording, setRecording] = useState(false);
+
+  return (
+    <div
+      data-modal="true"
+      onClick={() => {
+        if (!recording) onClose();
+      }}
+      className="glass-modal-veil fixed inset-0 z-50 flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="glass-panel glass-bevel w-full max-w-xl rounded-2xl overflow-hidden flex flex-col max-h-[82vh]"
+      >
+        <div
+          className="px-6 py-3.5 border-b flex items-center justify-between gap-3 shrink-0"
+          style={{ borderColor: "var(--hairline)" }}
+        >
+          <div>
+            <h3 className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+              Keyboard shortcuts
+            </h3>
+            <p className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+              Click any shortcut to record a new key combination. Saved automatically.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+            className="p-1.5 rounded-full btn-ghost cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <ShortcutsPanel
+          onSaveKeybindings={onSaveKeybindings}
+          onRecordingChange={setRecording}
+          onClose={onClose}
+        />
       </div>
     </div>
   );

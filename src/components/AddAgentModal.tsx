@@ -157,7 +157,7 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="glass-panel w-full max-w-xl rounded-2xl overflow-hidden"
+        className="glass-panel glass-bevel w-full max-w-xl rounded-2xl overflow-hidden"
       >
         <div
           className="px-5 py-3.5 border-b flex items-center justify-between"
