@@ -6,7 +6,7 @@
     <title>MemoryDeck — One local memory bank and knowledge base for all AI agents</title>
     <meta
       name="description"
-      content="11 MB local-first macOS app and native Rust Hybrid MCP server uniting your shared AI agent memory bank and structured research knowledge base in plain Markdown across Claude Code, Codex, Antigravity, Gemini, Hermes, Cursor, Pi, and Zed."
+      content="12.8 MB local-first macOS Liquid Glass app, iPhone companion, and native Rust Hybrid MCP server uniting your shared AI agent memory bank and structured research knowledge base in plain Markdown across Claude Desktop, Gemini App, ChatGPT, Claude Code, Codex, Antigravity, Hermes, Cursor, Pi, and Zed."
     />
     <style>
       :root {
@@ -102,10 +102,11 @@
         position: sticky;
         top: 0;
         z-index: 20;
-        background: color-mix(in srgb, var(--canvas) 88%, transparent);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
+        background: color-mix(in srgb, var(--canvas) 74%, transparent);
+        backdrop-filter: saturate(190%) blur(24px);
+        -webkit-backdrop-filter: saturate(190%) blur(24px);
         border-bottom: 1px solid var(--hairline);
+        box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.22);
       }
 
       .nav {
@@ -606,10 +607,10 @@
       <div class="wrap hero" id="install">
         <h1>One local memory bank and knowledge base for all AI agents.</h1>
         <p class="hero-sub">
-          MemoryDeck keeps your agent memory (decisions, rules, skills, task locks) and your
-          structured research library (papers, reports, articles, docs) in plain local Markdown —
-          wired automatically across Claude Code, Codex, Antigravity, Gemini CLI, Gemini Web &amp;
-          Mobile, Hermes, Cursor, Pi, and Zed.
+          MemoryDeck keeps your shared agent memory (decisions, rules, skills, task locks) and your
+          structured research library (papers, reports, articles, docs) in one plain Markdown folder,
+          wired automatically across Claude Desktop, Gemini App, ChatGPT, Claude Code, Codex,
+          Antigravity, Gemini CLI, Hermes, Cursor, Pi, and Zed.
         </p>
 
         <div class="install-box">
@@ -620,7 +621,7 @@
               <button class="tab-btn" role="tab" aria-selected="false" data-tab="npx">npx</button>
               <button class="tab-btn" role="tab" aria-selected="false" data-tab="skills">Skills only</button>
             </div>
-            <span class="win-dim mono" id="install-note">macOS 12+ · Apple Silicon · 11 MB native app</span>
+            <span class="win-dim mono" id="install-note">macOS 12+ · Apple Silicon · 12.8 MB native Liquid Glass app</span>
           </div>
           <div class="install-body">
             <code class="install-cmd mono" id="install-cmd">brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck && brew install --cask memorydeck</code>
@@ -628,7 +629,7 @@
           </div>
         </div>
         <p class="meta-note">
-          MIT open-core · 11 MB native Rust app · Zero telemetry · Never mutates your Markdown · Opens directly in Obsidian whenever you want.
+          MIT open-core · 12.8 MB native Rust &amp; Liquid Glass macOS app + iPhone companion · Zero telemetry · Opens directly in Obsidian whenever you want.
         </p>
 
         <div id="demo" style="margin-top: 40px;">
@@ -664,15 +665,15 @@
               </p>
             </div>
             <div class="pillar">
-              <h3>78% leaner MCP, 11 MB footprint</h3>
+              <h3>78% leaner MCP, 12.8 MB native app</h3>
               <p>
-                Four unified Rust tools (<code>memorydeck_find</code>, <code>memorydeck_read</code>, <code>memorydeck_write</code>, <code>memorydeck_claim</code>) replace bloated 16-tool servers. Hybrid SQLite FTS5 + local Ollama search runs locally in 41 ms.
+                Four unified Rust tools (<code>memorydeck_find</code>, <code>memorydeck_read</code>, <code>memorydeck_write</code>, <code>memorydeck_claim</code>) replace bloated 16-tool servers. Hybrid SQLite FTS5 + optional Ollama search runs locally in 41 ms, with native KaTeX math rendering and Dream consolidation built in.
               </p>
             </div>
             <div class="pillar">
-              <h3>One-click multi-Mac &amp; cloud sync</h3>
+              <h3>Multi-Mac, Chat Apps &amp; iPhone companion</h3>
               <p>
-                Pair your Mac mini and MacBook right inside the Devices tab with zero CLI commands, sync all linked devices in one click, and connect Gemini Web &amp; Mobile over built-in OAuth 2.1.
+                Pair your Mac mini and MacBook inside the Devices tab with zero CLI commands, keep Claude Desktop, Gemini App, and ChatGPT synced over OAuth 2.1, and browse or capture notes from the installable iPhone companion.
               </p>
             </div>
           </div>
@@ -728,8 +729,8 @@
               <tr>
                 <td>macOS app bundle footprint</td>
                 <td class="num">~180 MB (Electron)</td>
-                <td class="num"><strong>11 MB (2.6 MB MCP)</strong></td>
-                <td class="num gain">16× lighter</td>
+                <td class="num"><strong>12.8 MB (2.6 MB MCP)</strong></td>
+                <td class="num gain">14× lighter</td>
               </tr>
             </tbody>
           </table>
@@ -845,7 +846,7 @@ cloudflared tunnel --url http://127.0.0.1:7842   # exposes https://&lt;host&gt;.
       const commands = {
         brew: {
           cmd: "brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck && brew install --cask memorydeck",
-          note: "Homebrew Cask · macOS 12+ Apple Silicon · 11 MB native app",
+          note: "Homebrew Cask · macOS 12+ Apple Silicon · 12.8 MB native Liquid Glass app",
         },
         curl: {
           cmd: "curl -fsSL https://raw.githubusercontent.com/lucaswychan/memory-deck/main/install.sh | bash",

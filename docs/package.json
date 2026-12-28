@@ -1,0 +1,14 @@
+{
+  "name": "memorydeck-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MemoryDeck product website server for Google Cloud Run and Antigravity Apps.",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}
