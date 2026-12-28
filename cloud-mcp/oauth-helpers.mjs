@@ -1,0 +1,127 @@
+export const MAX_OAUTH_STATE_LEN = 16384;
+export const MAX_OAUTH_CLIENT_ID_LEN = 2048;
+export const MAX_OAUTH_REDIRECT_URI_LEN = 4096;
+export const MAX_OAUTH_SCOPE_LEN = 1024;
+export const MAX_OAUTH_CODE_CHALLENGE_LEN = 256;
+
+const ALLOWED_AUTH_METHODS = new Set([
+  "none",
+  "client_secret_post",
+  "client_secret_basic",
+]);
+
+export function isValidRedirectUri(raw) {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:") return true;
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" ||
+        parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "[::1]")
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isFirestoreDocIdSafe(id) {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= 512 &&
+    !id.includes("/") &&
+    id !== "." &&
+    id !== ".."
+  );
+}
+
+export function resolveRegisterAuthMethod(requestedMethod) {
+  if (typeof requestedMethod === "string" && requestedMethod.length > 0) {
+    return ALLOWED_AUTH_METHODS.has(requestedMethod) ? requestedMethod : "client_secret_basic";
+  }
+  // RFC 7591 Section 2 default when token_endpoint_auth_method is omitted
+  return "client_secret_basic";
+}
+
+export function normalizeStringList(raw, fallback, maxItems = 10, maxItemLen = 128) {
+  if (!Array.isArray(raw)) return fallback;
+  const cleaned = raw
+    .filter((v) => typeof v === "string" && v.trim().length > 0 && v.length <= maxItemLen)
+    .map((v) => v.trim())
+    .slice(0, maxItems);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+/**
+ * Validate OAuth /oauth/approve inputs WITHOUT silently truncating or mutating
+ * cryptographic parameters like `state` (which Google Gemini populates with an
+ * encrypted Keymaster AEAD ciphertext that routinely exceeds 512 characters).
+ */
+export function validateOAuthApprovePayload(body) {
+  if (!body || typeof body !== "object") {
+    return { error: "Invalid JSON payload." };
+  }
+
+  const clientId = typeof body.client_id === "string" ? body.client_id.trim() : "";
+  if (!clientId || clientId.length > MAX_OAUTH_CLIENT_ID_LEN) {
+    return { error: "Invalid client_id." };
+  }
+
+  const redirectUri = typeof body.redirect_uri === "string" ? body.redirect_uri.trim() : "";
+  if (
+    !redirectUri ||
+    redirectUri.length > MAX_OAUTH_REDIRECT_URI_LEN ||
+    !isValidRedirectUri(redirectUri)
+  ) {
+    return { error: "Invalid redirect_uri." };
+  }
+
+  // RFC 6749 Section 4.1.2: MUST preserve `state` byte-for-byte verbatim (never trim or slice!)
+  if (body.state !== undefined && body.state !== null && typeof body.state !== "string") {
+    return { error: "Invalid OAuth state parameter." };
+  }
+  const state = typeof body.state === "string" ? body.state : "";
+  if (state.length > MAX_OAUTH_STATE_LEN) {
+    return {
+      error: `OAuth state parameter exceeds maximum length (${MAX_OAUTH_STATE_LEN}).`,
+    };
+  }
+
+  const codeChallenge =
+    typeof body.code_challenge === "string" ? body.code_challenge.trim() : "";
+  if (codeChallenge.length > MAX_OAUTH_CODE_CHALLENGE_LEN) {
+    return { error: "Invalid PKCE code_challenge." };
+  }
+  const codeChallengeMethod =
+    body.code_challenge_method === "plain" ? "plain" : "S256";
+
+  const rawScope = typeof body.scope === "string" ? body.scope.trim() : "";
+  if (rawScope.length > MAX_OAUTH_SCOPE_LEN) {
+    return { error: "Requested scope exceeds maximum length." };
+  }
+  const scope = rawScope || "mcp memory:read memory:write";
+
+  return {
+    value: {
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge,
+      codeChallengeMethod,
+      scope,
+    },
+  };
+}
+
+export function buildOAuthRedirectUrl(redirectUri, code, state) {
+  const target = new URL(redirectUri);
+  target.searchParams.set("code", code);
+  if (state) {
+    target.searchParams.set("state", state);
+  }
+  return target.toString();
+}

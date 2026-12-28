@@ -10,7 +10,8 @@
   },
   "scripts": {
     "build": "esbuild src/app.js --bundle --format=esm --minify --outfile=public/app.bundle.js",
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "firebase-admin": "^13.2.0"

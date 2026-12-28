@@ -6,6 +6,14 @@ import { fileURLToPath } from "node:url";
 import { initializeApp, getApps } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import {
+  buildOAuthRedirectUrl,
+  isFirestoreDocIdSafe,
+  isValidRedirectUri,
+  normalizeStringList,
+  resolveRegisterAuthMethod,
+  validateOAuthApprovePayload,
+} from "./oauth-helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "public");
@@ -228,24 +236,6 @@ function getRequestOrigin(req) {
   const proto =
     fwdProto === "https" || (!isLocal && process.env.K_SERVICE) ? "https" : "http";
   return { origin: `${proto}://${host}`, host };
-}
-
-function isValidRedirectUri(raw) {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol === "https:") return true;
-    if (
-      parsed.protocol === "http:" &&
-      (parsed.hostname === "localhost" ||
-        parsed.hostname === "127.0.0.1" ||
-        parsed.hostname === "[::1]")
-    ) {
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
 }
 
 function securityHeaders(extra = {}) {
@@ -945,6 +935,12 @@ async function handleJsonRpcItem(uid, item) {
   };
 }
 
+async function getRegisteredOAuthClient(clientId) {
+  if (!isFirestoreDocIdSafe(clientId)) return null;
+  const snap = await db.collection("mcp_oauth_clients").doc(clientId).get();
+  return snap.exists ? snap.data() : null;
+}
+
 async function handleOAuthRegister(req, res) {
   let body;
   try {
@@ -956,7 +952,7 @@ async function handleOAuthRegister(req, res) {
   const clientName = clampString(body.client_name, 120, "MCP Client");
   const rawUris = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
   const redirectUris = rawUris
-    .filter((u) => typeof u === "string" && u.length <= 2048 && isValidRedirectUri(u))
+    .filter((u) => typeof u === "string" && u.length <= 4096 && isValidRedirectUri(u))
     .slice(0, 10);
 
   if (redirectUris.length === 0) {
@@ -966,10 +962,13 @@ async function handleOAuthRegister(req, res) {
     });
   }
 
-  const allowedAuthMethods = new Set(["none", "client_secret_post", "client_secret_basic"]);
-  const authMethod = allowedAuthMethods.has(body.token_endpoint_auth_method)
-    ? body.token_endpoint_auth_method
-    : "none";
+  const authMethod = resolveRegisterAuthMethod(body.token_endpoint_auth_method);
+  const grantTypes = normalizeStringList(body.grant_types, [
+    "authorization_code",
+    "refresh_token",
+  ]);
+  const responseTypes = normalizeStringList(body.response_types, ["code"]);
+  const scope = typeof body.scope === "string" && body.scope.trim() ? body.scope.trim().slice(0, 1024) : "";
 
   const clientId = `md_cli_${randomHex(12)}`;
   const clientSecret = authMethod === "none" ? "" : `md_sec_${randomHex(24)}`;
@@ -989,10 +988,13 @@ async function handleOAuthRegister(req, res) {
     client_id_issued_at: Math.floor(Date.now() / 1000),
     client_name: clientName,
     redirect_uris: redirectUris,
-    grant_types: ["authorization_code", "refresh_token"],
-    response_types: ["code"],
+    grant_types: grantTypes,
+    response_types: responseTypes,
     token_endpoint_auth_method: authMethod,
   };
+  if (scope) {
+    resp.scope = scope;
+  }
   if (clientSecret) {
     resp.client_secret = clientSecret;
     resp.client_secret_expires_at = 0;
@@ -1008,34 +1010,38 @@ async function handleOAuthApprove(req, res) {
 
   let body;
   try {
-    body = JSON.parse(await readBody(req, 32 * 1024));
+    body = JSON.parse(await readBody(req, 64 * 1024));
   } catch {
     return sendJson(req, res, 400, { error: "Invalid JSON payload." });
   }
 
-  const clientId = clampString(body.client_id, 120);
-  const redirectUri = clampString(body.redirect_uri, 2048);
-  const state = clampString(body.state, 512);
-  const codeChallenge = clampString(body.code_challenge, 256);
-  const codeChallengeMethod =
-    body.code_challenge_method === "plain" ? "plain" : "S256";
-  const scope = clampString(body.scope, 200, "mcp memory:read memory:write");
-
-  if (!clientId || !redirectUri || !isValidRedirectUri(redirectUri)) {
-    return sendJson(req, res, 400, { error: "Invalid client_id or redirect_uri." });
+  const validated = validateOAuthApprovePayload(body);
+  if (validated.error) {
+    return sendJson(req, res, 400, { error: validated.error });
   }
-  if (!codeChallenge) {
-    return sendJson(req, res, 400, { error: "PKCE code_challenge is required." });
-  }
+  const {
+    clientId,
+    redirectUri,
+    state,
+    codeChallenge,
+    codeChallengeMethod,
+    scope,
+  } = validated.value;
 
-  const clientSnap = await db.collection("mcp_oauth_clients").doc(clientId).get();
-  if (clientSnap.exists) {
-    const client = clientSnap.data();
+  const client = await getRegisteredOAuthClient(clientId);
+  if (client) {
     if (!Array.isArray(client.redirectUris) || !client.redirectUris.includes(redirectUri)) {
       return sendJson(req, res, 400, { error: "redirect_uri does not match registered client." });
     }
   } else if (!clientId.startsWith("https://")) {
     return sendJson(req, res, 400, { error: "Unknown OAuth client_id." });
+  }
+
+  const isConfidential = Boolean(
+    client?.clientSecretHash && client?.tokenEndpointAuthMethod !== "none"
+  );
+  if (!codeChallenge && !isConfidential) {
+    return sendJson(req, res, 400, { error: "PKCE code_challenge is required." });
   }
 
   const rawCode = `md_code_${randomHex(24)}`;
@@ -1055,10 +1061,8 @@ async function handleOAuthApprove(req, res) {
     expiresAt,
   });
 
-  const target = new URL(redirectUri);
-  target.searchParams.set("code", rawCode);
-  if (state) target.searchParams.set("state", state);
-  return sendJson(req, res, 200, { redirectTo: target.toString() });
+  const redirectTo = buildOAuthRedirectUrl(redirectUri, rawCode, state);
+  return sendJson(req, res, 200, { redirectTo });
 }
 
 function parseTokenRequestParams(rawBody, contentType) {
@@ -1109,7 +1113,7 @@ async function handleOAuthToken(req, res) {
     const code = String(params.code || "").trim();
     const redirectUri = String(params.redirect_uri || "").trim();
     const codeVerifier = String(params.code_verifier || "").trim();
-    if (!code || !codeVerifier) {
+    if (!code) {
       return sendJson(req, res, 400, { error: "invalid_request" });
     }
 
@@ -1133,20 +1137,24 @@ async function handleOAuthToken(req, res) {
       return sendJson(req, res, 400, { error: "invalid_grant" });
     }
 
-    const clientSnap = await db.collection("mcp_oauth_clients").doc(codeData.clientId).get();
-    const clientInfo = clientSnap.exists ? clientSnap.data() : null;
-    if (clientInfo?.clientSecretHash) {
+    const clientInfo = await getRegisteredOAuthClient(codeData.clientId);
+    if (clientInfo?.clientSecretHash && clientInfo?.tokenEndpointAuthMethod !== "none") {
       if (!clientSecret || !safeTimingEqual(sha256Hex(clientSecret), clientInfo.clientSecretHash)) {
         return sendJson(req, res, 401, { error: "invalid_client" });
       }
     }
 
-    const expectedChallenge =
-      codeData.codeChallengeMethod === "plain"
-        ? codeVerifier
-        : sha256Base64Url(codeVerifier);
-    if (!safeTimingEqual(expectedChallenge, codeData.codeChallenge)) {
-      return sendJson(req, res, 400, { error: "invalid_grant" });
+    if (codeData.codeChallenge) {
+      if (!codeVerifier) {
+        return sendJson(req, res, 400, { error: "invalid_request" });
+      }
+      const expectedChallenge =
+        codeData.codeChallengeMethod === "plain"
+          ? codeVerifier
+          : sha256Base64Url(codeVerifier);
+      if (!safeTimingEqual(expectedChallenge, codeData.codeChallenge)) {
+        return sendJson(req, res, 400, { error: "invalid_grant" });
+      }
     }
 
     const now = Timestamp.now();
@@ -1397,6 +1405,7 @@ const server = http.createServer(async (req, res) => {
 
     if (
       (pathname === "/.well-known/oauth-authorization-server" ||
+        pathname === "/.well-known/oauth-authorization-server/mcp" ||
         pathname === "/.well-known/openid-configuration") &&
       (req.method === "GET" || req.method === "HEAD")
     ) {

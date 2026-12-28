@@ -16,5 +16,6 @@ coverage/
 *.log
 *.tmp
 /src/
+/test/
 /firestore.rules
 /firebase-blueprint.json
