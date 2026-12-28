@@ -1264,6 +1264,15 @@ mod tests {
             );
         }
 
+        // Invariant: memorydeck-source-ingest must be 100% portable over MemoryDeck MCP with zero local disk path coupling
+        let ingest_skill = include_str!("../../skills/memorydeck-source-ingest/SKILL.md");
+        assert!(!ingest_skill.contains("~/agent_memory"));
+        assert!(!ingest_skill.contains("/Users/"));
+        assert!(!ingest_skill.contains("00_inbox/processed"));
+        assert!(ingest_skill.contains("memorydeck_find"));
+        assert!(ingest_skill.contains("memorydeck_read"));
+        assert!(ingest_skill.contains("memorydeck_write"));
+
         // Verify colon-containing descriptions are quoted safely by create_vault_skill
         let rel = create_vault_skill(
             &vault,

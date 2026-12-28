@@ -439,7 +439,7 @@ export function SourcesView({
 
   const handleCopyIngestPrompt = async () => {
     const prompt =
-      "Organize the attached or pasted source into my MemoryDeck knowledge library (06_sources/) using the memorydeck-source-ingest skill. Save it via memorydeck_write(kind=\"source\"), connect related notes with [[note-links]], and never fabricate missing details.";
+      "Organize the attached or pasted source into my MemoryDeck reference library (06_sources/) using the memorydeck-source-ingest skill. Use MemoryDeck MCP tools only (memorydeck_find to check related notes/duplicates, memorydeck_read for bounded excerpts, and memorydeck_write(kind=\"source\") to save—never rely on local disk paths), connect related notes with [[note-links]], and never fabricate missing details.";
     try {
       await navigator.clipboard.writeText(prompt);
       onNotify("Copied agent ingest prompt to clipboard");
