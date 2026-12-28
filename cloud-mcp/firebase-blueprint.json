@@ -1,0 +1,377 @@
+{
+  "entities": {
+    "Note": {
+      "title": "Memory Note",
+      "description": "A structured MemoryDeck Markdown note stored in the user's cloud vault (memory, source, or journal).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the note owner",
+          "maxLength": 128
+        },
+        "relPath": {
+          "type": "string",
+          "description": "Vault-relative Markdown path (e.g. 02_memory/decisions/example.md)",
+          "maxLength": 260
+        },
+        "folder": {
+          "type": "string",
+          "description": "Top-level vault folder (02_memory, 06_sources, or 05_journals)",
+          "maxLength": 40
+        },
+        "kind": {
+          "type": "string",
+          "description": "Note kind (decision, fact, lesson, source, or journal)",
+          "maxLength": 20
+        },
+        "slug": {
+          "type": "string",
+          "description": "URL-safe note slug",
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Human-readable note title",
+          "maxLength": 200
+        },
+        "body": {
+          "type": "string",
+          "description": "Markdown body content",
+          "maxLength": 50000
+        },
+        "tags": {
+          "type": "array",
+          "description": "Short topic tags (up to 20 tags)",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "status": {
+          "type": "string",
+          "description": "Note lifecycle status (active or superseded)",
+          "maxLength": 20
+        },
+        "confidence": {
+          "type": "string",
+          "description": "Epistemic confidence (confirmed, hypothesis, or unspecified)",
+          "maxLength": 20
+        },
+        "evidence": {
+          "type": "string",
+          "description": "Optional citation or verification evidence",
+          "maxLength": 2000
+        },
+        "agent": {
+          "type": "string",
+          "description": "Authoring agent or client identifier",
+          "maxLength": 80
+        },
+        "supersededBy": {
+          "type": "string",
+          "description": "Relative path of superseding note, or empty string",
+          "maxLength": 260
+        },
+        "supersedes": {
+          "type": "string",
+          "description": "Relative path of superseded note, or empty string",
+          "maxLength": 260
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when the note was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when the note was last modified"
+        }
+      },
+      "required": [
+        "ownerId",
+        "relPath",
+        "folder",
+        "kind",
+        "slug",
+        "title",
+        "body",
+        "tags",
+        "status",
+        "confidence",
+        "evidence",
+        "agent",
+        "supersededBy",
+        "supersedes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Claim": {
+      "title": "Task Claim",
+      "description": "An atomic per-task coordination lock in 04_progress/claims/.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the claim owner",
+          "maxLength": 128
+        },
+        "taskId": {
+          "type": "string",
+          "description": "Task identifier",
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Claim status (in_progress or released)",
+          "maxLength": 20
+        },
+        "claimedByAgent": {
+          "type": "string",
+          "description": "Agent holding or releasing the lock",
+          "maxLength": 80
+        },
+        "claimedOnMachine": {
+          "type": "string",
+          "description": "Origin machine or client label",
+          "maxLength": 120
+        },
+        "branch": {
+          "type": "string",
+          "description": "Associated git branch",
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional status note",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when the claim was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when the claim was last updated"
+        }
+      },
+      "required": [
+        "ownerId",
+        "taskId",
+        "status",
+        "claimedByAgent",
+        "claimedOnMachine",
+        "branch",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "McpToken": {
+      "title": "MCP Access Token",
+      "description": "Server-managed hashed MCP personal access, OAuth access, or refresh token.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the token owner",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable token label",
+          "maxLength": 100
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Non-secret leading token prefix for display",
+          "maxLength": 24
+        },
+        "scope": {
+          "type": "string",
+          "description": "Granted MCP scopes",
+          "maxLength": 200
+        },
+        "clientId": {
+          "type": "string",
+          "description": "Associated OAuth client ID or manual",
+          "maxLength": 120
+        },
+        "tokenKind": {
+          "type": "string",
+          "description": "Token kind (pat, access, or refresh)",
+          "maxLength": 20
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Whether the token has been revoked"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when issued"
+        },
+        "lastUsedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when last used"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when token expires"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "prefix",
+        "scope",
+        "clientId",
+        "tokenKind",
+        "revoked",
+        "createdAt",
+        "lastUsedAt",
+        "expiresAt"
+      ]
+    },
+    "McpOAuthClient": {
+      "title": "MCP OAuth Client",
+      "description": "Server-managed RFC 7591 dynamically registered OAuth 2.1 MCP client.",
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "description": "Issued OAuth client identifier",
+          "maxLength": 120
+        },
+        "clientSecretHash": {
+          "type": "string",
+          "description": "SHA-256 hash of client secret, or empty for public clients",
+          "maxLength": 128
+        },
+        "clientName": {
+          "type": "string",
+          "description": "Display name of the MCP client",
+          "maxLength": 120
+        },
+        "redirectUris": {
+          "type": "array",
+          "description": "Registered redirect URIs",
+          "items": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        },
+        "tokenEndpointAuthMethod": {
+          "type": "string",
+          "description": "Token endpoint authentication method",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when registered"
+        }
+      },
+      "required": [
+        "clientId",
+        "clientSecretHash",
+        "clientName",
+        "redirectUris",
+        "tokenEndpointAuthMethod",
+        "createdAt"
+      ]
+    },
+    "McpOAuthCode": {
+      "title": "MCP OAuth Authorization Code",
+      "description": "Server-managed short-lived PKCE authorization code.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of approving user",
+          "maxLength": 128
+        },
+        "clientId": {
+          "type": "string",
+          "description": "OAuth client ID",
+          "maxLength": 120
+        },
+        "redirectUri": {
+          "type": "string",
+          "description": "Exact redirect URI bound to the code",
+          "maxLength": 2048
+        },
+        "codeChallenge": {
+          "type": "string",
+          "description": "PKCE code challenge",
+          "maxLength": 256
+        },
+        "codeChallengeMethod": {
+          "type": "string",
+          "description": "PKCE method (S256 or plain)",
+          "maxLength": 16
+        },
+        "scope": {
+          "type": "string",
+          "description": "Approved scopes",
+          "maxLength": 200
+        },
+        "used": {
+          "type": "boolean",
+          "description": "Whether the single-use code has been exchanged"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when issued"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore timestamp when expired"
+        }
+      },
+      "required": [
+        "ownerId",
+        "clientId",
+        "redirectUri",
+        "codeChallenge",
+        "codeChallengeMethod",
+        "scope",
+        "used",
+        "createdAt",
+        "expiresAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/notes/{noteId}": {
+      "schema": "Note",
+      "description": "Per-user structured MemoryDeck notes (memory, sources, journals)"
+    },
+    "/claims/{claimId}": {
+      "schema": "Claim",
+      "description": "Per-user atomic task coordination locks"
+    },
+    "/mcp_tokens/{tokenHash}": {
+      "schema": "McpToken",
+      "description": "Server-owned hashed MCP personal access and OAuth tokens"
+    },
+    "/mcp_oauth_clients/{clientId}": {
+      "schema": "McpOAuthClient",
+      "description": "Server-owned dynamically registered OAuth 2.1 MCP clients"
+    },
+    "/mcp_oauth_codes/{codeHash}": {
+      "schema": "McpOAuthCode",
+      "description": "Server-owned short-lived PKCE OAuth authorization codes"
+    }
+  }
+}

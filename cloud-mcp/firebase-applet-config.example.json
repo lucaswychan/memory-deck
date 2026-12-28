@@ -1,0 +1,11 @@
+{
+  "apiKey": "YOUR_FIREBASE_WEB_API_KEY",
+  "appId": "1:000000000000:web:0000000000000000000000",
+  "authDomain": "YOUR_PROJECT_ID.firebaseapp.com",
+  "messagingSenderId": "000000000000",
+  "projectId": "YOUR_PROJECT_ID",
+  "projectNumber": "000000000000",
+  "storageBucket": "YOUR_PROJECT_ID.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "memorydeck-mcp-db"
+}

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MemoryDeck Cloud MCP</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">MD</span>
+          <div>
+            <h1>MemoryDeck Cloud MCP</h1>
+            <p class="subtitle">Shared memory bank &amp; 4-tool Streamable HTTP MCP endpoint for all AI agents</p>
+          </div>
+        </div>
+        <div id="auth-controls" class="auth-controls"></div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="status-banner" class="banner" role="status" hidden></div>
+      <div id="auth-fallback" class="banner banner-warn" role="alert" hidden></div>
+
+      <section id="oauth-view" class="card oauth-card" hidden>
+        <h2>Authorize MCP Client Access</h2>
+        <p class="muted">
+          An external AI app is requesting permission to read and write your personal MemoryDeck vault via MCP.
+        </p>
+        <dl class="meta-grid">
+          <dt>Client</dt>
+          <dd><code id="oauth-client-id"></code></dd>
+          <dt>Redirect URI</dt>
+          <dd><code id="oauth-redirect-uri"></code></dd>
+          <dt>Requested Scopes</dt>
+          <dd><code id="oauth-scope"></code></dd>
+        </dl>
+        <div class="row-actions">
+          <button id="btn-oauth-approve" class="btn btn-primary" type="button">
+            Sign in with Google &amp; Approve
+          </button>
+          <button id="btn-oauth-deny" class="btn btn-ghost" type="button">Deny</button>
+        </div>
+      </section>
+
+      <div id="dashboard-view">
+        <section class="grid-two">
+          <div class="card">
+            <div class="card-head">
+              <h2>MCP Endpoint &amp; Client Setup</h2>
+              <span class="badge">Streamable HTTP + OAuth 2.1</span>
+            </div>
+            <div class="endpoint-bar">
+              <code id="endpoint-url"></code>
+              <button id="btn-copy-endpoint" class="btn btn-ghost btn-sm" type="button">Copy URL</button>
+            </div>
+            <div class="tabs" role="tablist">
+              <button class="tab active" data-client-tab="gemini" type="button">Gemini</button>
+              <button class="tab" data-client-tab="antigravity" type="button">Antigravity</button>
+              <button class="tab" data-client-tab="claude" type="button">Claude</button>
+              <button class="tab" data-client-tab="codex" type="button">Codex</button>
+              <button class="tab" data-client-tab="cursor" type="button">Cursor</button>
+            </div>
+            <pre class="code-box"><code id="client-snippet"></code></pre>
+            <div class="card-actions">
+              <button id="btn-copy-snippet" class="btn btn-ghost btn-sm" type="button">Copy Config</button>
+              <button id="btn-test-mcp" class="btn btn-secondary btn-sm" type="button">Run Live MCP Check</button>
+            </div>
+            <pre id="mcp-test-output" class="code-box code-output">Click "Run Live MCP Check" to verify tools/list and vault status over /mcp.</pre>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Access Tokens</h2>
+              <span class="badge">Revocable Bearer</span>
+            </div>
+            <p class="muted">
+              Create per-agent Bearer tokens for IDE and terminal clients, or connect Gemini and Claude directly via OAuth 2.1.
+            </p>
+            <form id="token-form" class="inline-form">
+              <input
+                id="token-name"
+                type="text"
+                maxlength="100"
+                placeholder="Agent label (e.g. MacBook Claude Code)"
+                required
+              />
+              <button class="btn btn-primary" type="submit">Create Token</button>
+            </form>
+            <div id="new-token-box" class="token-reveal" hidden>
+              <div>
+                <div class="token-label">Copy this token now (shown once):</div>
+                <code id="new-token-value"></code>
+              </div>
+              <button id="btn-copy-new-token" class="btn btn-ghost btn-sm" type="button">Copy</button>
+            </div>
+            <div id="tokens-list" class="stack-list"></div>
+          </div>
+        </section>
+
+        <section class="grid-two">
+          <div class="card">
+            <div class="card-head">
+              <h2>Shared Memory Vault (<span id="notes-count">0</span>)</h2>
+              <div class="filter-bar">
+                <select id="vault-folder" aria-label="Filter folder">
+                  <option value="all">All folders</option>
+                  <option value="02_memory">02_memory</option>
+                  <option value="06_sources">06_sources</option>
+                  <option value="05_journals">05_journals</option>
+                </select>
+                <input id="vault-search" type="search" placeholder="Filter notes..." />
+              </div>
+            </div>
+            <div id="notes-list" class="stack-list"></div>
+          </div>
+
+          <div class="stack-col">
+            <div class="card">
+              <h2>Write Memory Note</h2>
+              <form id="note-form" class="form-stack">
+                <div class="form-row">
+                  <label>
+                    Kind
+                    <select id="note-kind">
+                      <option value="decision">decision (02_memory)</option>
+                      <option value="fact">fact (02_memory)</option>
+                      <option value="lesson">lesson (02_memory)</option>
+                      <option value="source">source (06_sources)</option>
+                      <option value="journal">journal (05_journals)</option>
+                    </select>
+                  </label>
+                  <label>
+                    Confidence
+                    <select id="note-confidence">
+                      <option value="confirmed">confirmed</option>
+                      <option value="hypothesis">hypothesis</option>
+                      <option value="unspecified">unspecified</option>
+                    </select>
+                  </label>
+                </div>
+                <label>
+                  Title
+                  <input id="note-title" type="text" maxlength="200" placeholder="Short, searchable title" required />
+                </label>
+                <label>
+                  Body (Markdown)
+                  <textarea id="note-body" rows="5" maxlength="50000" placeholder="Key context, rationale, or [[note-links]]..." required></textarea>
+                </label>
+                <div class="form-row">
+                  <label>
+                    Tags (comma-separated)
+                    <input id="note-tags" type="text" placeholder="architecture, mcp, sync" />
+                  </label>
+                  <label>
+                    Evidence / Source
+                    <input id="note-evidence" type="text" maxlength="2000" placeholder="Optional link or commit ref" />
+                  </label>
+                </div>
+                <button class="btn btn-primary" type="submit">Save Note</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h2>Task Claims</h2>
+              <form id="claim-form" class="form-stack">
+                <div class="form-row">
+                  <input id="claim-id" type="text" maxlength="120" placeholder="Task ID (e.g. feat-oauth-sync)" required />
+                  <input id="claim-branch" type="text" maxlength="120" value="main" placeholder="Branch" />
+                </div>
+                <div class="inline-form">
+                  <input id="claim-note" type="text" maxlength="1000" placeholder="Optional note" />
+                  <button class="btn btn-secondary" type="submit">Lock Task</button>
+                </div>
+              </form>
+              <div id="claims-list" class="stack-list"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <script type="module" src="/app.bundle.js"></script>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "memorydeck-cloud-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MemoryDeck Cloud MCP server (Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 + Web Hub).",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --format=esm --minify --outfile=public/app.bundle.js",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "firebase": "^11.4.0"
+  }
+}

@@ -1,0 +1,180 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection notes (ID: <ownerId>__<24-hex-hash>) -> fields:
+//   ownerId: string (required, immutable, 1..128)
+//   relPath: string (required, 1..260)
+//   folder: string (required, enum: 02_memory | 06_sources | 05_journals)
+//   kind: string (required, enum: decision | fact | lesson | source | journal)
+//   slug: string (required, 1..120, ^[a-zA-Z0-9_-]+$)
+//   title: string (required, 1..200)
+//   body: string (required, 1..50000)
+//   tags: list (required, <= 20 unique items)
+//   status: string (required, enum: active | superseded)
+//   confidence: string (required, enum: confirmed | hypothesis | unspecified)
+//   evidence: string (required, 0..2000)
+//   agent: string (required, 1..80)
+//   supersededBy: string (required, 0..260)
+//   supersedes: string (required, 0..260)
+//   createdAt: timestamp (required, immutable)
+//   updatedAt: timestamp (required)
+// - Collection claims (ID: <ownerId>__<24-hex-hash>) -> fields:
+//   ownerId: string (required, immutable, 1..128)
+//   taskId: string (required, immutable, 1..120, ^[a-zA-Z0-9._-]+$)
+//   status: string (required, enum: in_progress | released)
+//   claimedByAgent: string (required, 1..80)
+//   claimedOnMachine: string (required, 1..120)
+//   branch: string (required, 1..120)
+//   note: string (required, 0..1000)
+//   createdAt: timestamp (required, immutable)
+//   updatedAt: timestamp (required)
+// - Server-owned collections (Admin SDK only):
+//   mcp_tokens/{tokenHash}, mcp_oauth_clients/{clientId}, mcp_oauth_codes/{codeHash}
+//
+// Access Matrix:
+// - notes: get/list/delete: owner only (resource.data.ownerId == request.auth.uid);
+//          create: owner only (request.resource.data.ownerId == request.auth.uid, noteId scoped to uid);
+//          update: owner only (ownerId, createdAt immutable; full schema validation)
+// - claims: get/list/delete: owner only (resource.data.ownerId == request.auth.uid);
+//           create: owner only (request.resource.data.ownerId == request.auth.uid, claimId scoped to uid);
+//           update: owner only (ownerId, taskId, createdAt immutable; full schema validation)
+// - mcp_tokens, mcp_oauth_clients, mcp_oauth_codes: server only (deny all client read/write)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isOwnerScopedId(docId) {
+      return docId.split('__').size() == 2
+        && docId.split('__')[0] == request.auth.uid
+        && docId.split('__')[1].matches('^[a-f0-9]{24}$');
+    }
+
+    function isValidNote(data) {
+      return hasRequiredFields([
+          'ownerId', 'relPath', 'folder', 'kind', 'slug', 'title', 'body',
+          'tags', 'status', 'confidence', 'evidence', 'agent',
+          'supersededBy', 'supersedes', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'relPath', 'folder', 'kind', 'slug', 'title', 'body',
+          'tags', 'status', 'confidence', 'evidence', 'agent',
+          'supersededBy', 'supersedes', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.relPath, 260)
+        && data.folder in ['02_memory', '06_sources', '05_journals']
+        && data.kind in ['decision', 'fact', 'lesson', 'source', 'journal']
+        && isNonEmptyString(data.slug, 120)
+        && data.slug.matches('^[a-zA-Z0-9_-]+$')
+        && isNonEmptyString(data.title, 200)
+        && isNonEmptyString(data.body, 50000)
+        && data.tags is list
+        && data.tags.size() <= 20
+        && data.tags.toSet().size() == data.tags.size()
+        && data.status in ['active', 'superseded']
+        && data.confidence in ['confirmed', 'hypothesis', 'unspecified']
+        && isBoundedString(data.evidence, 2000)
+        && isNonEmptyString(data.agent, 80)
+        && isBoundedString(data.supersededBy, 260)
+        && isBoundedString(data.supersedes, 260)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClaim(data) {
+      return hasRequiredFields([
+          'ownerId', 'taskId', 'status', 'claimedByAgent',
+          'claimedOnMachine', 'branch', 'note', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'taskId', 'status', 'claimedByAgent',
+          'claimedOnMachine', 'branch', 'note', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.taskId, 120)
+        && data.taskId.matches('^[a-zA-Z0-9._-]+$')
+        && data.status in ['in_progress', 'released']
+        && isNonEmptyString(data.claimedByAgent, 80)
+        && isNonEmptyString(data.claimedOnMachine, 120)
+        && isNonEmptyString(data.branch, 120)
+        && isBoundedString(data.note, 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /notes/{noteId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isAuthenticated()
+        && isOwnerScopedId(noteId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidNote(request.resource.data);
+
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && isValidNote(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /claims/{claimId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isAuthenticated()
+        && isOwnerScopedId(claimId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidClaim(request.resource.data);
+
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && isValidClaim(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'taskId', 'createdAt']);
+
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /mcp_tokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /mcp_oauth_clients/{clientId} {
+      allow read, write: if false;
+    }
+
+    match /mcp_oauth_codes/{codeHash} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
