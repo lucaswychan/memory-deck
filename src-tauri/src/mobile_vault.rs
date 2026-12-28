@@ -494,35 +494,37 @@ pub fn build_mobile_snapshot(
     }
 
     // 4. 03_skills/ portable SKILL.md playbooks
+    // Fall back to default manifest so Native iOS offline vaults (which only sync .md files)
+    // still scan and display every synced 03_skills/*/SKILL.md playbook.
     let manifest_opt = load_manifest(vault).ok();
-    if let Some(ref m) = manifest_opt {
-        for sk in scan_skills(vault, m).unwrap_or_default() {
-            if !seen.insert(sk.rel_path.clone()) {
-                continue;
-            }
-            let full = vault.join(&sk.rel_path);
-            let raw = fs::read_to_string(&full).unwrap_or_default();
-            let mtime = file_mtime_unix(&full);
-            notes.push(MobileNoteSummary {
-                dirty: false,
-                is_conflict: false,
-                rel_path: sk.rel_path,
-                title: sk.name,
-                folder: "skill".to_string(),
-                note_type: "skill".to_string(),
-                status: if sk.validation.valid { "active" } else { "invalid" }.to_string(),
-                superseded_by: String::new(),
-                confidence: String::new(),
-                evidence: String::new(),
-                tags: vec!["skill".to_string()],
-                updated_at: chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0)
-                    .map(|dt| dt.with_timezone(&Local).to_rfc3339())
-                    .unwrap_or_default(),
-                mtime_unix: mtime,
-                content_hash: canonical_content_hash(&raw),
-                snippet: sk.description,
-            });
+    let fallback_manifest = crate::manifest::default_open_source_manifest();
+    let effective_manifest = manifest_opt.as_ref().unwrap_or(&fallback_manifest);
+    for sk in scan_skills(vault, effective_manifest).unwrap_or_default() {
+        if !seen.insert(sk.rel_path.clone()) {
+            continue;
         }
+        let full = vault.join(&sk.rel_path);
+        let raw = fs::read_to_string(&full).unwrap_or_default();
+        let mtime = file_mtime_unix(&full);
+        notes.push(MobileNoteSummary {
+            dirty: false,
+            is_conflict: false,
+            rel_path: sk.rel_path,
+            title: sk.name,
+            folder: "skill".to_string(),
+            note_type: "skill".to_string(),
+            status: if sk.validation.valid { "active" } else { "invalid" }.to_string(),
+            superseded_by: String::new(),
+            confidence: String::new(),
+            evidence: String::new(),
+            tags: vec!["skill".to_string()],
+            updated_at: chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0)
+                .map(|dt| dt.with_timezone(&Local).to_rfc3339())
+                .unwrap_or_default(),
+            mtime_unix: mtime,
+            content_hash: canonical_content_hash(&raw),
+            snippet: sk.description,
+        });
     }
 
     // Also include 01_context/ notes and any conflict copies inside 02_memory/ or 06_sources/
@@ -1381,17 +1383,34 @@ mod tests {
         let ios_vault = dir.path().join("ios_vault");
         let ios_idx = dir.path().join("ios_idx");
         fs::create_dir_all(mac_vault.join("06_sources")).unwrap();
+        fs::create_dir_all(mac_vault.join("03_skills/memorydeck-source-ingest")).unwrap();
         fs::write(
             mac_vault.join("06_sources/attention.md"),
             "---\ntitle: \"Attention Is All You Need\"\ntype: \"source\"\ntags: [paper]\n---\n\n# Attention\nTransformer self-attention mechanism.\n",
         )
         .unwrap();
+        fs::write(
+            mac_vault.join("03_skills/memorydeck-source-ingest/SKILL.md"),
+            "---\nname: memorydeck-source-ingest\ndescription: \"Ingest raw sources via MemoryDeck MCP.\"\n---\n\n# Source Ingest\nUse memorydeck_write.\n",
+        )
+        .unwrap();
 
         let bundle = build_mobile_bundle(&mac_vault, 0);
-        assert_eq!(bundle.files.len(), 1);
+        assert_eq!(bundle.files.len(), 2);
         let rep = ios_apply_remote_bundle(&ios_vault, &ios_idx, &bundle).unwrap();
-        assert_eq!(rep.files_written, 1);
-        assert!(rep.total_indexed >= 1);
+        assert_eq!(rep.files_written, 2);
+        assert!(rep.total_indexed >= 2);
+
+        // Regression test: Native iOS offline vault has no registry/agents.manifest.yaml yet must still list & read synced skills
+        let snap = build_mobile_snapshot(&ios_vault, &ios_idx, None, None, None, &HashSet::new());
+        let synced_skill = snap
+            .notes
+            .iter()
+            .find(|n| n.folder == "skill" && n.rel_path == "03_skills/memorydeck-source-ingest/SKILL.md")
+            .expect("expected 03_skills playbook in offline iOS snapshot without manifest");
+        assert_eq!(synced_skill.title, "memorydeck-source-ingest");
+        let skill_payload = read_mobile_note(&ios_vault, "03_skills/memorydeck-source-ingest/SKILL.md").unwrap();
+        assert!(skill_payload.content.contains("Use memorydeck_write."));
 
         let search = search_mobile_vault(&ios_vault, &ios_idx, None, None, "transformer", 5, None, None).unwrap();
         assert_eq!(search.hits.len(), 1);

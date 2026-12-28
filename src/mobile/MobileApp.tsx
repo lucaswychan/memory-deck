@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   X,
 } from "lucide-react";
 import { resolveWikilinkPath } from "../components/MarkdownView";
@@ -30,9 +31,9 @@ import { CaptureSheet } from "./CaptureSheet";
 import { MagneticGlassButton } from "./MagneticGlassButton";
 import { useEdgeSwipeBack } from "./useEdgeSwipeBack";
 
-type MobileTab = "recall" | "memory" | "sources" | "sync";
+type MobileTab = "recall" | "memory" | "sources" | "skills" | "sync";
 type ThemePref = "system" | "light" | "dark";
-const MOBILE_TAB_ORDER: MobileTab[] = ["recall", "memory", "sources", "sync"];
+const MOBILE_TAB_ORDER: MobileTab[] = ["recall", "memory", "sources", "skills", "sync"];
 
 const CORE_PILLS: Array<{ path: string; label: string; dot: string }> = [
   { path: "MEMORY.md", label: "Memory", dot: "var(--accent)" },
@@ -170,7 +171,6 @@ export function MobileApp() {
   // Memory & Sources filters
   const [memFilter, setMemFilter] = useState<"all" | "decision" | "fact" | "lesson" | "root">("all");
   const [activeOnly, setActiveOnly] = useState(false);
-  const [srcSegment, setSrcSegment] = useState<"sources" | "skills">("sources");
   const [srcTag, setSrcTag] = useState<string>("all");
 
   // Slide-over Reader Backstack
@@ -874,6 +874,7 @@ export function MobileApp() {
     recall: "Recall",
     memory: "Memory",
     sources: "Sources",
+    skills: "Skills",
     sync: "Sync",
   };
 
@@ -1367,152 +1368,159 @@ export function MobileApp() {
         )}
 
         {/* ============================================================ */}
-        {/* TAB 3: SOURCES & SKILLS                                      */}
+        {/* TAB 3: SOURCES                                               */}
         {/* ============================================================ */}
         {tab === "sources" && (
           <div key="tab-sources" className={`space-y-3.5 pt-1 ${tabAnimClass}`}>
-            <LiquidGlassTrack
-              orientation="horizontal"
-              variant="pill"
-              ariaLabel="Sources or Skills"
-              value={srcSegment}
-              liveSelect
-              onChange={setSrcSegment}
-              className="h-10 p-1 rounded-full grid grid-cols-2 gap-0.5"
-              style={{ backgroundColor: "var(--sidebar)" }}
-              itemClassName="rounded-full text-[13.5px] font-medium transition-colors"
-              itemStyle={({ highlighted }) => ({
-                color: highlighted ? "var(--accent)" : "var(--ink-2)",
-              })}
-              options={[
-                { id: "sources", content: () => `Sources (${sourceNotes.length})` },
-                { id: "skills", content: () => `Skills (${skillNotes.length})` },
-              ]}
-            />
-
-            {srcSegment === "sources" ? (
-              <>
-                {sourceTags.length > 0 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                    <button
-                      type="button"
-                      onClick={() => setSrcTag("all")}
-                      className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-medium cursor-pointer border"
-                      style={{
-                        backgroundColor: srcTag === "all" ? "var(--accent-sources-solid)" : "var(--surface)",
-                        borderColor: srcTag === "all" ? "var(--accent-sources-solid)" : "var(--hairline)",
-                        color: srcTag === "all" ? "#ffffff" : "var(--ink-2)",
-                      }}
-                    >
-                      All
-                    </button>
-                    {sourceTags.map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => setSrcTag(t)}
-                        className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-mono cursor-pointer border"
-                        style={{
-                          backgroundColor: srcTag === t ? "var(--accent-sources-solid)" : "var(--surface)",
-                          borderColor: srcTag === t ? "var(--accent-sources-solid)" : "var(--hairline)",
-                          color: srcTag === t ? "#ffffff" : "var(--ink-2)",
-                        }}
-                      >
-                        #{t}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div
-                  className="rounded-[16px] border overflow-hidden divide-y"
+            {sourceTags.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setSrcTag("all")}
+                  className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-medium cursor-pointer border"
                   style={{
-                    backgroundColor: "var(--surface)",
-                    borderColor: "var(--hairline)",
+                    backgroundColor: srcTag === "all" ? "var(--accent-sources-solid)" : "var(--surface)",
+                    borderColor: srcTag === "all" ? "var(--accent-sources-solid)" : "var(--hairline)",
+                    color: srcTag === "all" ? "#ffffff" : "var(--ink-2)",
                   }}
                 >
-                  {filteredSources.length === 0 ? (
-                    <div className="px-4 py-9 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
-                      No organized sources yet. Tap + above to file a paper, article, or book note.
-                    </div>
-                  ) : (
-                    filteredSources.map((s) => {
-                      const preview = cleanSnippet(s.snippet);
-                      return (
-                        <button
-                          key={s.rel_path}
-                          type="button"
-                          onClick={() => void openNoteAtPath(s.rel_path)}
-                          className="mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
-                              {s.title}
-                            </div>
-                            {preview && (
-                              <div className="text-[13px] leading-[1.4] line-clamp-2" style={{ color: "var(--ink-2)" }}>
-                                {preview}
-                              </div>
-                            )}
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] pt-0.5" style={{ color: "var(--ink-3)" }}>
-                              {s.tags.slice(0, 3).map((t) => (
-                                <span key={t} className="font-mono">
-                                  #{t}
-                                </span>
-                              ))}
-                              {s.tags.length > 0 && <span>·</span>}
-                              <span className="tabular">{formatRelativeHkt(s.mtime_unix, clockSec)}</span>
-                            </div>
-                          </div>
-                          <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
-                        </button>
-                      );
-                    })
-                  )}
+                  All
+                </button>
+                {sourceTags.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setSrcTag(t)}
+                    className="mobile-press shrink-0 h-8 px-3 rounded-full text-[12.5px] font-mono cursor-pointer border"
+                    style={{
+                      backgroundColor: srcTag === t ? "var(--accent-sources-solid)" : "var(--surface)",
+                      borderColor: srcTag === t ? "var(--accent-sources-solid)" : "var(--hairline)",
+                      color: srcTag === t ? "#ffffff" : "var(--ink-2)",
+                    }}
+                  >
+                    #{t}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div
+              className="rounded-[16px] border overflow-hidden divide-y"
+              style={{
+                backgroundColor: "var(--surface)",
+                borderColor: "var(--hairline)",
+              }}
+            >
+              {filteredSources.length === 0 ? (
+                <div className="px-4 py-9 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
+                  No organized sources yet. Tap + above to file a paper, article, or book note.
                 </div>
-              </>
-            ) : (
-              <div
-                className="rounded-[16px] border overflow-hidden divide-y"
-                style={{
-                  backgroundColor: "var(--surface)",
-                  borderColor: "var(--hairline)",
-                }}
-              >
-                {skillNotes.length === 0 ? (
-                  <div className="px-4 py-9 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
-                    No skills synced yet.
-                  </div>
-                ) : (
-                  skillNotes.map((sk) => (
+              ) : (
+                filteredSources.map((s) => {
+                  const preview = cleanSnippet(s.snippet);
+                  return (
                     <button
-                      key={sk.rel_path}
+                      key={s.rel_path}
                       type="button"
-                      onClick={() => void openNoteAtPath(sk.rel_path)}
+                      onClick={() => void openNoteAtPath(s.rel_path)}
                       className="mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
                     >
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{
-                              backgroundColor: sk.status === "active" ? "var(--ok)" : "var(--err)",
-                            }}
-                          />
-                          <span className="text-[14.5px] font-mono font-medium truncate">
-                            {sk.title}
-                          </span>
+                        <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
+                          {s.title}
                         </div>
-                        <div className="text-[13px] leading-[1.4] line-clamp-2" style={{ color: "var(--ink-2)" }}>
-                          {sk.snippet}
+                        {preview && (
+                          <div className="text-[13px] leading-[1.4] line-clamp-2" style={{ color: "var(--ink-2)" }}>
+                            {preview}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] pt-0.5" style={{ color: "var(--ink-3)" }}>
+                          {s.tags.slice(0, 3).map((t) => (
+                            <span key={t} className="font-mono">
+                              #{t}
+                            </span>
+                          ))}
+                          {s.tags.length > 0 && <span>·</span>}
+                          <span className="tabular">{formatRelativeHkt(s.mtime_unix, clockSec)}</span>
                         </div>
                       </div>
                       <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
                     </button>
-                  ))
-                )}
-              </div>
-            )}
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 4: SKILLS                                                */}
+        {/* ============================================================ */}
+        {tab === "skills" && (
+          <div key="tab-skills" className={`space-y-3.5 pt-1 ${tabAnimClass}`}>
+            <div className="px-1 flex items-center justify-between text-[13px]">
+              <span className="font-medium" style={{ color: "var(--ink-3)" }}>
+                Portable agent playbooks
+              </span>
+              <span className="text-[12px] tabular" style={{ color: "var(--ink-3)" }}>
+                {skillNotes.length} {skillNotes.length === 1 ? "skill" : "skills"}
+              </span>
+            </div>
+
+            <div
+              className="rounded-[16px] border overflow-hidden divide-y"
+              style={{
+                backgroundColor: "var(--surface)",
+                borderColor: "var(--hairline)",
+              }}
+            >
+              {skillNotes.length === 0 ? (
+                <div className="px-4 py-9 text-center space-y-1.5 text-[13.5px]" style={{ color: "var(--ink-3)" }}>
+                  <div>No skills synced yet.</div>
+                  <div className="text-[12px]">
+                    Pull to refresh or tap Sync now to download your shared skills.
+                  </div>
+                </div>
+              ) : (
+                skillNotes.map((sk) => (
+                  <button
+                    key={sk.rel_path}
+                    type="button"
+                    onClick={() => void openNoteAtPath(sk.rel_path)}
+                    className="mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: sk.status === "active" ? "var(--ok)" : "var(--err)",
+                          }}
+                        />
+                        <span className="text-[14.5px] font-mono font-medium truncate">
+                          {sk.title}
+                        </span>
+                      </div>
+                      {sk.snippet && (
+                        <div className="text-[13px] leading-[1.4] line-clamp-2" style={{ color: "var(--ink-2)" }}>
+                          {sk.snippet}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5 text-[11.5px] tabular pt-0.5" style={{ color: "var(--ink-3)" }}>
+                        <span>{sk.status === "active" ? "Valid YAML" : "Check YAML"}</span>
+                        {sk.mtime_unix > 0 && (
+                          <>
+                            <span>·</span>
+                            <span>{formatRelativeHkt(sk.mtime_unix, clockSec)}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
+                  </button>
+                ))
+              )}
+            </div>
           </div>
         )}
 
@@ -1880,7 +1888,7 @@ export function MobileApp() {
                 });
               }
             }}
-            className="ios-liquid-dock pointer-events-auto mx-auto max-w-[390px] rounded-[28px] p-1.5 grid grid-cols-4 gap-1"
+            className="ios-liquid-dock pointer-events-auto mx-auto max-w-[404px] rounded-[28px] p-1.5 grid grid-cols-5 gap-0.5"
             itemClassName="min-h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 transition-colors"
             itemStyle={({ highlighted }) => ({
               color: highlighted ? "var(--accent)" : "var(--ink-3)",
@@ -1890,6 +1898,7 @@ export function MobileApp() {
                 { id: "recall", label: "Recall", icon: Search },
                 { id: "memory", label: "Memory", icon: Layers },
                 { id: "sources", label: "Sources", icon: BookOpen },
+                { id: "skills", label: "Skills", icon: Sparkles },
                 { id: "sync", label: "Sync", icon: ArrowLeftRight },
               ] as const
             ).map((item) => {

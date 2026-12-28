@@ -102,7 +102,9 @@ export function NoteReaderSheet({
 
   const noteType =
     parsed.meta.type ||
-    (note?.rel_path.startsWith("06_sources/")
+    (note?.rel_path.startsWith("03_skills/")
+      ? "skill"
+      : note?.rel_path.startsWith("06_sources/")
       ? "source"
       : note?.rel_path && CORE_LABELS[note.rel_path]
       ? "pinned"
@@ -114,7 +116,7 @@ export function NoteReaderSheet({
       ? "var(--accent)"
       : noteType === "source"
       ? "var(--accent-sources)"
-      : noteType === "fact"
+      : noteType === "fact" || noteType === "skill"
       ? "var(--ok)"
       : noteType === "lesson"
       ? "var(--warn)"
@@ -330,6 +332,12 @@ export function NoteReaderSheet({
               >
                 {title}
               </h1>
+
+              {noteType === "skill" && parsed.meta.description && (
+                <p className="text-[13.5px] leading-[1.48]" style={{ color: "var(--ink-2)" }}>
+                  {parsed.meta.description}
+                </p>
+              )}
 
               {parsed.tags.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
