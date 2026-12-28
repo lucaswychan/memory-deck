@@ -8,7 +8,7 @@
 
 An 11.5 MB native macOS app, iPhone companion, and 2.6 MB Rust search server that keeps your shared memory, rules & skills, and organized research sources in one plain Markdown folder, synced across **Claude Desktop**, **Gemini App**, **ChatGPT**, **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **Hermes**, **Pi**, and **Zed**.
 
-[Demo Video (45s)](#walkthrough--guide) · [Illustrated Guide (PDF)](docs/assets/memorydeck-intro.pdf) · [Product Page](https://lucaswychan.github.io/memory-deck/) · [Full Reference](docs/reference.md)
+[Demo Video (45s)](#walkthrough--guide) · [Illustrated Guide (PDF)](docs/assets/memorydeck-intro.pdf) · [Product Page](https://memorydeck.cloud.run/) · [Full Reference](docs/reference.md)
 
 </div>
 

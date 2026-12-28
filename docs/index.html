@@ -3,6 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2312181f'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='-apple-system,sans-serif' font-size='18' font-weight='700' fill='%23f6f8fa'%3EM%3C/text%3E%3C/svg%3E"
+    />
     <title>MemoryDeck — One local memory bank and knowledge base for all AI agents</title>
     <meta
       name="description"
@@ -68,6 +72,7 @@
         font-size: 15px;
         line-height: 1.6;
         -webkit-font-smoothing: antialiased;
+        overflow-x: clip;
       }
 
       h1, h2, h3, h4 {
@@ -76,6 +81,7 @@
         letter-spacing: -0.025em;
         font-weight: 600;
         color: var(--ink);
+        text-wrap: balance;
       }
 
       a {
@@ -87,6 +93,10 @@
         font-family: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
       }
 
+      p code, li code, td code {
+        overflow-wrap: break-word;
+      }
+
       .tabular {
         font-variant-numeric: tabular-nums;
       }
@@ -94,7 +104,8 @@
       .wrap {
         max-width: 980px;
         margin: 0 auto;
-        padding: 0 24px;
+        padding-left: max(24px, env(safe-area-inset-left, 0px));
+        padding-right: max(24px, env(safe-area-inset-right, 0px));
       }
 
       /* Navigation */
@@ -124,6 +135,7 @@
         font-weight: 600;
         font-size: 14px;
         letter-spacing: -0.015em;
+        flex-shrink: 0;
       }
 
       .brand-mark {
@@ -185,12 +197,13 @@
 
       /* Hero */
       .hero {
-        padding: 76px 0 56px;
+        padding-top: 76px;
+        padding-bottom: 56px;
       }
 
       .hero h1 {
-        font-size: clamp(32px, 4.8vw, 48px);
-        line-height: 1.09;
+        font-size: clamp(28px, 6.8vw, 48px);
+        line-height: 1.1;
         max-width: 720px;
         margin-bottom: 18px;
       }
@@ -206,6 +219,7 @@
       /* Installer box */
       .install-box {
         max-width: 720px;
+        width: 100%;
         background: var(--surface);
         border: 1px solid var(--hairline-strong);
         border-radius: 10px;
@@ -225,6 +239,7 @@
 
       .tab-group {
         display: inline-flex;
+        flex-wrap: wrap;
         gap: 4px;
       }
 
@@ -251,6 +266,7 @@
         justify-content: space-between;
         gap: 12px;
         padding: 14px 16px;
+        min-width: 0;
       }
 
       .install-cmd {
@@ -258,8 +274,10 @@
         line-height: 1.5;
         color: var(--ink);
         overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
         white-space: nowrap;
         flex: 1;
+        min-width: 0;
       }
 
       .copy-btn {
@@ -282,6 +300,35 @@
         margin-top: 12px;
         font-size: 12.5px;
         color: var(--ink-3);
+      }
+
+      .demo-section {
+        margin-top: 40px;
+      }
+
+      .demo-frame {
+        border-radius: 14px;
+        overflow: hidden;
+        border: 1px solid var(--hairline-strong);
+        box-shadow: var(--shadow);
+        background: #d8e2e7;
+      }
+
+      .demo-bar {
+        margin-top: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 13px;
+        color: var(--ink-2);
+      }
+
+      .table-wrap {
+        width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
       }
 
       /* Product frame mockup */
@@ -551,7 +598,7 @@
 
       footer {
         border-top: 1px solid var(--hairline);
-        padding: 32px 0 48px;
+        padding: 32px 0 calc(48px + env(safe-area-inset-bottom, 0px));
         font-size: 13px;
         color: var(--ink-3);
       }
@@ -565,12 +612,143 @@
       }
 
       @media (max-width: 780px) {
+        .wrap {
+          padding-left: max(20px, env(safe-area-inset-left, 0px));
+          padding-right: max(20px, env(safe-area-inset-right, 0px));
+        }
+        .nav {
+          height: 54px;
+          gap: 12px;
+        }
+        .nav-links {
+          gap: 14px;
+        }
+        .nav-links a:not(.keep) {
+          display: none;
+        }
+        .hero {
+          padding-top: 32px;
+          padding-bottom: 40px;
+        }
+        .hero h1 {
+          margin-bottom: 14px;
+        }
+        .hero-sub {
+          font-size: 15.5px;
+          line-height: 1.55;
+          margin-bottom: 24px;
+        }
+        .install-tabs {
+          padding: 8px 10px;
+          gap: 6px;
+        }
+        .tab-btn {
+          padding: 5px 8px;
+          font-size: 12px;
+        }
+        #install-note {
+          font-size: 11.5px;
+          line-height: 1.4;
+          width: 100%;
+        }
+        .install-body {
+          padding: 12px 12px;
+          gap: 10px;
+        }
+        .install-cmd {
+          font-size: 12px;
+        }
+        .demo-section {
+          margin-top: 28px;
+        }
+        .demo-frame {
+          border-radius: 12px;
+        }
+        .demo-bar {
+          flex-direction: column;
+          align-items: flex-start;
+        }
+        section {
+          padding: 48px 0;
+        }
+        .sec-title {
+          font-size: 21px;
+        }
+        .sec-lead {
+          font-size: 14.5px;
+          margin-bottom: 24px;
+        }
         .grid-3,
         .pricing-grid {
           grid-template-columns: 1fr;
+          gap: 20px;
         }
         .agent-list {
           grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px 14px;
+          padding: 12px 0 24px;
+        }
+        .bench-table {
+          font-size: 13px;
+          min-width: 0;
+        }
+        .bench-table thead {
+          display: none;
+        }
+        .bench-table,
+        .bench-table tbody,
+        .bench-table tr,
+        .bench-table td {
+          display: block;
+          width: 100%;
+        }
+        .bench-table tr {
+          background: var(--surface);
+          border: 1px solid var(--hairline-strong);
+          border-radius: 10px;
+          padding: 12px 14px;
+          margin-bottom: 10px;
+        }
+        .bench-table tr:last-child {
+          margin-bottom: 0;
+        }
+        .bench-table td {
+          border-bottom: none;
+          padding: 3px 0;
+        }
+        .bench-table td:first-child {
+          font-weight: 600;
+          color: var(--ink);
+          padding: 0 0 8px;
+          margin-bottom: 6px;
+          border-bottom: 1px solid var(--hairline);
+        }
+        .bench-table td.num {
+          display: flex;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: 12px;
+          text-align: right;
+          white-space: nowrap;
+        }
+        .bench-table td.num::before {
+          content: attr(data-label);
+          color: var(--ink-3);
+          font-size: 12px;
+          font-weight: 400;
+          text-align: left;
+          white-space: normal;
+        }
+        .callout {
+          padding: 18px 16px;
+        }
+        .callout pre {
+          font-size: 12px;
+          padding: 10px 12px;
+          -webkit-overflow-scrolling: touch;
+        }
+        .tier {
+          padding: 20px;
         }
         .window-frame {
           grid-template-columns: 1fr;
@@ -578,8 +756,8 @@
         .win-sidebar {
           display: none;
         }
-        .nav-links a:not(.keep) {
-          display: none;
+        footer {
+          padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
         }
       }
     </style>
@@ -598,7 +776,7 @@
           <a href="#benchmarks">Benchmarks</a>
           <a href="#gemini">Gemini App</a>
           <a href="https://github.com/lucaswychan/memory-deck" class="keep">GitHub</a>
-          <a href="#install" class="btn btn-primary">Install</a>
+          <a href="#install" class="btn btn-primary keep">Install</a>
         </nav>
       </div>
     </header>
@@ -632,8 +810,8 @@
           MIT open-core · 12.8 MB native Rust &amp; Liquid Glass macOS app + iPhone companion · Zero telemetry · Opens directly in Obsidian whenever you want.
         </p>
 
-        <div id="demo" style="margin-top: 40px;">
-          <div style="border-radius: 14px; overflow: hidden; border: 1px solid var(--hairline-strong); box-shadow: var(--shadow); background: #d8e2e7;">
+        <div id="demo" class="demo-section">
+          <div class="demo-frame">
             <video
               controls
               playsinline
@@ -644,7 +822,7 @@
               <source src="assets/memorydeck-demo.mp4" type="video/mp4" />
             </video>
           </div>
-          <div style="margin-top: 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; font-size: 13px; color: var(--ink-2);">
+          <div class="demo-bar">
             <span>45-second walkthrough: auto-discovery, 41 ms hybrid recall, separated research sources, shared skills, and multi-Mac sync.</span>
             <a href="assets/memorydeck-intro.pdf" target="_blank" rel="noopener" class="btn btn-subtle">Read 4-Page Illustrated Guide (PDF)</a>
           </div>
@@ -686,54 +864,56 @@
           <p class="sec-lead">
             Benchmarked locally on Apple Silicon against a standard Python 16-tool Markdown MCP server on the same knowledge base.
           </p>
-          <table class="bench-table tabular">
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th class="num">Typical 16-tool MCP</th>
-                <th class="num">MemoryDeck v1.0</th>
-                <th class="num">Improvement</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>MCP tool schema tax per turn</td>
-                <td class="num">~2,150 tok</td>
-                <td class="num"><strong>476 tok</strong></td>
-                <td class="num gain">−78%</td>
-              </tr>
-              <tr>
-                <td>Global rules (<code>AGENTS.md</code>) per turn</td>
-                <td class="num">~610 tok</td>
-                <td class="num"><strong>293 tok</strong></td>
-                <td class="num gain">−52%</td>
-              </tr>
-              <tr>
-                <td>Search payload (top 5 notes)</td>
-                <td class="num">862 tok</td>
-                <td class="num"><strong>271 tok</strong></td>
-                <td class="num gain">−69%</td>
-              </tr>
-              <tr>
-                <td>Warm hybrid search (FTS5 + Ollama RRF)</td>
-                <td class="num">1,839 ms</td>
-                <td class="num"><strong>41 ms</strong></td>
-                <td class="num gain">44× faster</td>
-              </tr>
-              <tr>
-                <td>Cold MCP startup &amp; handshake</td>
-                <td class="num">8,283 ms</td>
-                <td class="num"><strong>64 ms</strong></td>
-                <td class="num gain">129× faster</td>
-              </tr>
-              <tr>
-                <td>macOS app bundle footprint</td>
-                <td class="num">~180 MB (Electron)</td>
-                <td class="num"><strong>12.8 MB (2.6 MB MCP)</strong></td>
-                <td class="num gain">14× lighter</td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="table-wrap">
+            <table class="bench-table tabular">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th class="num">Typical 16-tool MCP</th>
+                  <th class="num">MemoryDeck v1.0</th>
+                  <th class="num">Improvement</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>MCP tool schema tax per turn</td>
+                  <td class="num" data-label="Typical 16-tool MCP">~2,150 tok</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>476 tok</strong></td>
+                  <td class="num gain" data-label="Improvement">−78%</td>
+                </tr>
+                <tr>
+                  <td>Global rules (<code>AGENTS.md</code>) per turn</td>
+                  <td class="num" data-label="Typical 16-tool MCP">~610 tok</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>293 tok</strong></td>
+                  <td class="num gain" data-label="Improvement">−52%</td>
+                </tr>
+                <tr>
+                  <td>Search payload (top 5 notes)</td>
+                  <td class="num" data-label="Typical 16-tool MCP">862 tok</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>271 tok</strong></td>
+                  <td class="num gain" data-label="Improvement">−69%</td>
+                </tr>
+                <tr>
+                  <td>Warm hybrid search (FTS5 + Ollama RRF)</td>
+                  <td class="num" data-label="Typical 16-tool MCP">1,839 ms</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>41 ms</strong></td>
+                  <td class="num gain" data-label="Improvement">44× faster</td>
+                </tr>
+                <tr>
+                  <td>Cold MCP startup &amp; handshake</td>
+                  <td class="num" data-label="Typical 16-tool MCP">8,283 ms</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>64 ms</strong></td>
+                  <td class="num gain" data-label="Improvement">129× faster</td>
+                </tr>
+                <tr>
+                  <td>macOS app bundle footprint</td>
+                  <td class="num" data-label="Typical 16-tool MCP">~180 MB (Electron)</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>12.8 MB (2.6 MB MCP)</strong></td>
+                  <td class="num gain" data-label="Improvement">14× lighter</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 

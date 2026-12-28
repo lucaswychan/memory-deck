@@ -6,7 +6,7 @@ cask "memorydeck" do
       verified: "github.com/lucaswychan/memory-deck/"
   name "MemoryDeck"
   desc "One local Markdown memory bank, knowledge base, and Rust MCP server for all AI agents"
-  homepage "https://lucaswychan.github.io/memory-deck/"
+  homepage "https://memorydeck.cloud.run/"
 
   depends_on macos: ">= :monterey"
   depends_on arch: :arm64

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "One local Markdown memory bank, knowledge base, and native Rust MCP server for all AI agents.",
   "license": "MIT",
-  "homepage": "https://lucaswychan.github.io/memory-deck/",
+  "homepage": "https://memorydeck.cloud.run/",
   "repository": {
     "type": "git",
     "url": "https://github.com/lucaswychan/memory-deck.git"
