@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowLeftRight,
   ClipboardCopy,
+  Cloud,
   Download,
   FolderOpen,
   Keyboard,
@@ -13,7 +15,13 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { DashboardSnapshot, DreamBrief, LiquidGlassStyle, MachineRole } from "../types";
+import type {
+  CloudMcpStatus,
+  DashboardSnapshot,
+  DreamBrief,
+  LiquidGlassStyle,
+  MachineRole,
+} from "../types";
 import type { LiquidGlassPrefs } from "../utils/liquidGlass";
 import { ShortcutsPanel } from "./ShortcutsModal";
 import { LiquidGlassTrack } from "./LiquidGlassTrack";
@@ -91,6 +99,12 @@ export function SettingsModal({
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [reindexing, setReindexing] = useState(false);
 
+  // Cloud MCP & Two-Way Sync state
+  const [cloudStatus, setCloudStatus] = useState<CloudMcpStatus | null>(null);
+  const [cloudUrl, setCloudUrl] = useState(snapshot.manifest.mcp_server.remote_url ?? "");
+  const [cloudToken, setCloudToken] = useState("");
+  const [cloudBusy, setCloudBusy] = useState<"connect" | "sync" | "disconnect" | null>(null);
+
   // Dream settings state
   const [dreamBrief, setDreamBrief] = useState<DreamBrief | null>(null);
   const [selectedDreamAgent, setSelectedDreamAgent] = useState(snapshot.config.dream_agent ?? "");
@@ -105,6 +119,17 @@ export function SettingsModal({
     setIntervalMins(snapshot.git.auto_snapshot_interval_minutes || 30);
     setSelectedDreamAgent(snapshot.config.dream_agent ?? "");
   }, [snapshot.config, snapshot.git.auto_snapshot_interval_minutes]);
+
+  useEffect(() => {
+    if (section !== "general") return;
+    api
+      .getCloudMcpStatus()
+      .then((st) => {
+        setCloudStatus(st);
+        setCloudUrl((prev) => (prev.trim() ? prev : st.url));
+      })
+      .catch(() => {});
+  }, [section]);
 
   useEffect(() => {
     if (section !== "dream" || dreamBrief) return;
@@ -215,6 +240,65 @@ export function SettingsModal({
       onNotify(`Exported ${p}`);
     } catch (err) {
       onNotify(String(err));
+    }
+  };
+
+  const handleConnectCloudMcp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetUrl = cloudUrl.trim();
+    if (!targetUrl) {
+      onNotify("Enter your Cloud MCP URL first");
+      return;
+    }
+    setCloudBusy("connect");
+    try {
+      const res = await api.connectCloudMcp(targetUrl, cloudToken.trim(), true, true);
+      setCloudStatus(res.status);
+      setCloudUrl(res.status.url);
+      setCloudToken("");
+      await onRefresh();
+      const syncText = res.cloud_sync ? `, notes: ${res.cloud_sync.summary}` : "";
+      onNotify(
+        `Connected Cloud MCP (${res.probe.latency_ms} ms), migrated ${res.sync_report.synced_agents} agents${syncText}`
+      );
+    } catch (err) {
+      onNotify(`Cloud MCP connection failed: ${String(err)}`);
+    } finally {
+      setCloudBusy(null);
+    }
+  };
+
+  const handleSyncCloudNow = async () => {
+    setCloudBusy("sync");
+    try {
+      const rep = await api.syncCloudBidirectional();
+      const st = await api.getCloudMcpStatus();
+      setCloudStatus(st);
+      await onRefresh();
+      onNotify(
+        rep.errors.length > 0
+          ? `Cloud sync finished with warnings: ${rep.summary}`
+          : `Cloud sync complete: ${rep.summary}`
+      );
+    } catch (err) {
+      onNotify(`Cloud sync failed: ${String(err)}`);
+    } finally {
+      setCloudBusy(null);
+    }
+  };
+
+  const handleDisconnectCloudMcp = async () => {
+    setCloudBusy("disconnect");
+    try {
+      const rep = await api.disconnectCloudMcp();
+      const st = await api.getCloudMcpStatus();
+      setCloudStatus(st);
+      await onRefresh();
+      onNotify(`Switched ${rep.synced_agents} agents back to local Rust MCP`);
+    } catch (err) {
+      onNotify(`Could not switch back to local MCP: ${String(err)}`);
+    } finally {
+      setCloudBusy(null);
     }
   };
 
@@ -643,6 +727,139 @@ export function SettingsModal({
                       </div>
                     </section>
                   )}
+
+                  {/* Cloud MCP & Two-Way Sync */}
+                  <section
+                    className="pt-5 border-t space-y-3"
+                    style={{ borderColor: "var(--hairline)" }}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold flex items-center gap-1.5">
+                          <Cloud className="w-3.5 h-3.5" style={{ color: "var(--accent)" }} />
+                          <span>Cloud MCP &amp; Two Way Sync</span>
+                        </div>
+                        <div className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
+                          Route local agents to your remote Streamable HTTP MCP server and keep local Markdown in sync
+                        </div>
+                      </div>
+                      <span
+                        className="h-6 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0"
+                        style={{
+                          backgroundColor:
+                            cloudStatus?.active_in_manifest && cloudStatus?.configured
+                              ? "var(--ok-soft, rgba(34,197,94,0.12))"
+                              : "var(--glass-control)",
+                          color:
+                            cloudStatus?.active_in_manifest && cloudStatus?.configured
+                              ? "var(--ok)"
+                              : "var(--ink-2)",
+                        }}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full"
+                          style={{
+                            backgroundColor:
+                              cloudStatus?.active_in_manifest && cloudStatus?.configured
+                                ? "var(--ok)"
+                                : cloudStatus?.configured
+                                ? "var(--accent)"
+                                : "var(--ink-3)",
+                          }}
+                        />
+                        {cloudStatus?.active_in_manifest && cloudStatus?.configured
+                          ? "Cloud MCP active"
+                          : cloudStatus?.configured
+                          ? "Credentials saved"
+                          : "Local Rust MCP"}
+                      </span>
+                    </div>
+
+                    <form onSubmit={handleConnectCloudMcp} className="space-y-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium block" style={{ color: "var(--ink-2)" }}>
+                          Cloud MCP endpoint URL
+                        </label>
+                        <input
+                          type="url"
+                          value={cloudUrl}
+                          onChange={(e) => setCloudUrl(e.target.value)}
+                          placeholder="https://your-service.run.app/mcp"
+                          className="glass-search-capsule w-full h-9 px-3 rounded-xl text-xs font-mono"
+                          style={{ color: "var(--ink)" }}
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium block" style={{ color: "var(--ink-2)" }}>
+                          Personal Access Token (stored locally in ~/.memorydeck/cloud_mcp.json)
+                        </label>
+                        <input
+                          type="password"
+                          value={cloudToken}
+                          onChange={(e) => setCloudToken(e.target.value)}
+                          placeholder={
+                            cloudStatus?.has_token
+                              ? `Saved (${cloudStatus.token_preview}) — leave blank to keep`
+                              : "Paste Bearer token from your Cloud MCP hub"
+                          }
+                          autoComplete="off"
+                          className="glass-search-capsule w-full h-9 px-3 rounded-xl text-xs font-mono"
+                          style={{ color: "var(--ink)" }}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="submit"
+                          disabled={cloudBusy !== null}
+                          className="h-8 px-3.5 rounded-full btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Cloud className="w-3.5 h-3.5" />
+                          <span>
+                            {cloudBusy === "connect"
+                              ? "Connecting & migrating…"
+                              : cloudStatus?.active_in_manifest
+                              ? "Reverify & Resync All Agents"
+                              : "Connect & Migrate All Agents"}
+                          </span>
+                        </button>
+
+                        {cloudStatus?.configured && (
+                          <button
+                            type="button"
+                            disabled={cloudBusy !== null}
+                            onClick={() => void handleSyncCloudNow()}
+                            className="h-8 px-3 rounded-full btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <ArrowLeftRight
+                              className={`w-3.5 h-3.5 ${cloudBusy === "sync" ? "animate-pulse" : ""}`}
+                            />
+                            <span>
+                              {cloudBusy === "sync" ? "Syncing…" : "Sync Cloud ↔ Local Now"}
+                            </span>
+                          </button>
+                        )}
+
+                        {cloudStatus?.active_in_manifest && (
+                          <button
+                            type="button"
+                            disabled={cloudBusy !== null}
+                            onClick={() => void handleDisconnectCloudMcp()}
+                            className="h-8 px-3 rounded-full btn-ghost text-xs font-medium cursor-pointer disabled:opacity-50"
+                          >
+                            {cloudBusy === "disconnect" ? "Switching…" : "Use Local MCP"}
+                          </button>
+                        )}
+                      </div>
+
+                      {cloudStatus?.last_summary && (
+                        <div className="text-[11px] pt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
+                          Last cloud sync: {cloudStatus.last_summary}
+                        </div>
+                      )}
+                    </form>
+                  </section>
 
                   {/* Local Search Index */}
                   <section

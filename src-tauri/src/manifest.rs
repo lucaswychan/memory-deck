@@ -24,13 +24,15 @@ pub struct McpServerSpec {
     #[serde(default = "default_server_id")]
     pub server_id: String,
     #[serde(default = "default_engine")]
-    pub engine: String, // "memorydeck-fts5" | "basic-memory"
+    pub engine: String, // "memorydeck-fts5" | "basic-memory" | "remote-http"
     #[serde(default = "default_fallback_engine")]
     pub fallback_engine: String,
     #[serde(default = "default_project_name")]
     pub project_name: String,
     #[serde(default)]
     pub uvx_path: Option<String>,
+    #[serde(default)]
+    pub remote_url: Option<String>,
     #[serde(default = "default_index_dir_str")]
     pub index_dir: String,
     #[serde(default = "default_ollama_url")]
@@ -543,6 +545,7 @@ pub fn default_open_source_manifest() -> AgentsManifest {
             fallback_engine: default_fallback_engine(),
             project_name: default_project_name(),
             uvx_path: None,
+            remote_url: None,
             index_dir: default_index_dir_str(),
             ollama_url: default_ollama_url(),
             embedding_model: default_embedding_model(),

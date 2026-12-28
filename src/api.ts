@@ -5,6 +5,9 @@ import type {
   AgentsManifest,
   AppConfig,
   BudgetMetrics,
+  CloudConnectOutcome,
+  CloudMcpStatus,
+  CloudSyncReport,
   DashboardSnapshot,
   DevicesOverview,
   DreamApplyResult,
@@ -152,6 +155,21 @@ export const api = {
   setAppTheme: (dark: boolean) => invoke<void>("set_app_theme_cmd", { dark }),
   setLiquidGlass: (style: string, transparency: number, persist = true) =>
     invoke<void>("set_liquid_glass_cmd", { style, transparency, persist }),
+  getCloudMcpStatus: () => invoke<CloudMcpStatus>("get_cloud_mcp_status_cmd"),
+  connectCloudMcp: (
+    url: string,
+    token: string,
+    migrateAgents = true,
+    runInitialSync = true
+  ) =>
+    invoke<CloudConnectOutcome>("connect_cloud_mcp_cmd", {
+      url,
+      token,
+      migrateAgents,
+      runInitialSync,
+    }),
+  disconnectCloudMcp: () => invoke<SyncReport>("disconnect_cloud_mcp_cmd"),
+  syncCloudBidirectional: () => invoke<CloudSyncReport>("sync_cloud_bidirectional_cmd"),
   quitApp: () => invoke<void>("quit_app_cmd"),
   onVaultChanged: (cb: (ev: VaultChangeEvent) => void): Promise<UnlistenFn> =>
     listen<VaultChangeEvent>("vault-changed", (e) => cb(e.payload)),

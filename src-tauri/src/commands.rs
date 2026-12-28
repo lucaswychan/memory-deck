@@ -1390,6 +1390,149 @@ pub fn set_liquid_glass_cmd(
 }
 
 #[tauri::command]
+pub async fn get_cloud_mcp_status_cmd() -> Result<crate::cloud_sync::CloudMcpStatus, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let manifest = load_manifest(&vault).ok();
+        let active_in_manifest = manifest
+            .as_ref()
+            .map(|m| m.mcp_server.engine == "remote-http")
+            .unwrap_or(false);
+        let manifest_url = manifest
+            .as_ref()
+            .and_then(|m| m.mcp_server.remote_url.as_deref());
+        Ok(crate::cloud_sync::build_cloud_status(
+            active_in_manifest,
+            manifest_url,
+        ))
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudConnectOutcome {
+    pub status: crate::cloud_sync::CloudMcpStatus,
+    pub probe: crate::cloud_sync::CloudProbeReport,
+    pub sync_report: SyncReport,
+    pub cloud_sync: Option<crate::cloud_sync::CloudSyncReport>,
+}
+
+#[tauri::command]
+pub async fn connect_cloud_mcp_cmd(
+    url: String,
+    token: String,
+    migrate_agents: Option<bool>,
+    run_initial_sync: Option<bool>,
+) -> Result<CloudConnectOutcome, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let repo = PathBuf::from(&cfg.repo_path);
+        let norm_url = crate::cloud_sync::normalize_cloud_mcp_url(&url).map_err(err_str)?;
+
+        let mut creds = crate::cloud_sync::load_cloud_credentials();
+        let effective_token = if token.trim().is_empty() {
+            creds.token.trim().to_string()
+        } else {
+            token.trim().to_string()
+        };
+        if effective_token.is_empty() {
+            return Err("Enter your Cloud MCP Personal Access Token (mdk_...) first.".to_string());
+        }
+
+        let probe = crate::cloud_sync::probe_cloud_mcp(&norm_url, &effective_token);
+        if !probe.reachable {
+            return Err(probe.message);
+        }
+
+        creds.url = norm_url.clone();
+        creds.token = effective_token;
+        crate::cloud_sync::save_cloud_credentials(&creds).map_err(err_str)?;
+
+        let mut manifest = load_manifest(&vault).map_err(err_str)?;
+        let should_migrate = migrate_agents.unwrap_or(true);
+        if should_migrate {
+            manifest.mcp_server.engine = "remote-http".to_string();
+            manifest.mcp_server.remote_url = Some(norm_url.clone());
+            save_manifest(&vault, &manifest).map_err(err_str)?;
+        }
+
+        let sync_report = if should_migrate {
+            sync_agents(&vault, Some(&repo), &manifest, None).map_err(err_str)?
+        } else {
+            SyncReport {
+                backup_id: None,
+                backed_up_files: 0,
+                synced_agents: 0,
+                warnings: 0,
+                errors: 0,
+                logs: Vec::new(),
+            }
+        };
+
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        let cloud_sync = if run_initial_sync.unwrap_or(true) {
+            Some(
+                crate::cloud_sync::sync_cloud_bidirectional(
+                    &vault,
+                    &index_dir,
+                    Some(&manifest.mcp_server.ollama_url),
+                    Some(&manifest.mcp_server.embedding_model),
+                )
+                .map_err(err_str)?,
+            )
+        } else {
+            None
+        };
+
+        let status = crate::cloud_sync::build_cloud_status(
+            manifest.mcp_server.engine == "remote-http",
+            manifest.mcp_server.remote_url.as_deref(),
+        );
+        Ok(CloudConnectOutcome {
+            status,
+            probe,
+            sync_report,
+            cloud_sync,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn disconnect_cloud_mcp_cmd() -> Result<SyncReport, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let repo = PathBuf::from(&cfg.repo_path);
+        let mut manifest = load_manifest(&vault).map_err(err_str)?;
+        manifest.mcp_server.engine = "memorydeck-fts5".to_string();
+        save_manifest(&vault, &manifest).map_err(err_str)?;
+        sync_agents(&vault, Some(&repo), &manifest, None).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_cloud_bidirectional_cmd() -> Result<crate::cloud_sync::CloudSyncReport, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let manifest = load_manifest(&vault).map_err(err_str)?;
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        crate::cloud_sync::sync_cloud_bidirectional(
+            &vault,
+            &index_dir,
+            Some(&manifest.mcp_server.ollama_url),
+            Some(&manifest.mcp_server.embedding_model),
+        )
+        .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
 pub fn quit_app_cmd(app: AppHandle) {
     app.exit(0);
 }

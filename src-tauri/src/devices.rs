@@ -1037,6 +1037,29 @@ pub fn sync_all_devices(cfg: &AppConfig, manifest: &AgentsManifest) -> Result<Sy
         }
     }
 
+    // 3b. Two-way Cloud MCP <-> Local Markdown sync if Cloud MCP is configured
+    let mut cloud_sync_summary: Option<String> = None;
+    if crate::cloud_sync::is_cloud_configured() {
+        match crate::cloud_sync::sync_cloud_bidirectional(
+            &vault,
+            &index_dir,
+            Some(&active_manifest.mcp_server.ollama_url),
+            Some(&active_manifest.mcp_server.embedding_model),
+        ) {
+            Ok(rep) => {
+                if !rep.errors.is_empty() {
+                    for err in &rep.errors {
+                        errors.push(format!("Cloud sync: {err}"));
+                    }
+                }
+                cloud_sync_summary = Some(rep.summary);
+            }
+            Err(e) => {
+                errors.push(format!("Cloud MCP sync failed: {e}"));
+            }
+        }
+    }
+
     // 4. Git snapshot + optional remote pull/push
     let git_remote = read_vault_git_remote(&vault);
     let mut git_remote_ok = false;
@@ -1098,6 +1121,9 @@ pub fn sync_all_devices(cfg: &AppConfig, manifest: &AgentsManifest) -> Result<Sy
             "triggered Syncthing ({} peer(s) online)",
             syncthing_peers_online
         ));
+    }
+    if let Some(cs) = cloud_sync_summary {
+        parts.push(format!("Cloud MCP ({cs})"));
     }
     if git_remote.is_some() {
         if git_remote_ok {

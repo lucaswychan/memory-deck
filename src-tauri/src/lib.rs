@@ -1,6 +1,7 @@
 pub mod adapter;
 pub mod backup;
 pub mod chat_apps;
+pub mod cloud_sync;
 #[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
 pub mod commands;
 pub mod config;
@@ -365,6 +366,10 @@ pub fn run() {
             commands::hide_tray_popover_cmd,
             commands::set_app_theme_cmd,
             commands::set_liquid_glass_cmd,
+            commands::get_cloud_mcp_status_cmd,
+            commands::connect_cloud_mcp_cmd,
+            commands::disconnect_cloud_mcp_cmd,
+            commands::sync_cloud_bidirectional_cmd,
             commands::quit_app_cmd,
             mobile_commands::mobile_get_snapshot_cmd,
             mobile_commands::mobile_search_cmd,

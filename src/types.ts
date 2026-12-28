@@ -29,6 +29,7 @@ export interface McpServerSpec {
   fallback_engine: string;
   project_name: string;
   uvx_path?: string | null;
+  remote_url?: string | null;
   index_dir: string;
   ollama_url: string;
   embedding_model: string;
@@ -578,4 +579,40 @@ export interface SyncAllDevicesReport {
   summary: string;
   has_errors: boolean;
   errors: string[];
+}
+
+export interface CloudMcpStatus {
+  configured: boolean;
+  active_in_manifest: boolean;
+  url: string;
+  has_token: boolean;
+  token_preview: string;
+  last_synced_at: string;
+  last_summary: string;
+}
+
+export interface CloudProbeReport {
+  reachable: boolean;
+  latency_ms: number;
+  tools: string[];
+  status_summary: string;
+  message: string;
+}
+
+export interface CloudSyncReport {
+  pushed: number;
+  pulled: number;
+  unchanged: number;
+  conflicts: number;
+  skipped: number;
+  errors: string[];
+  summary: string;
+  synced_at: string;
+}
+
+export interface CloudConnectOutcome {
+  status: CloudMcpStatus;
+  probe: CloudProbeReport;
+  sync_report: SyncReport;
+  cloud_sync?: CloudSyncReport | null;
 }

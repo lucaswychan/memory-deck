@@ -259,6 +259,7 @@ struct CliOpts {
     http_mode: bool,
     port: u16,
     auth_token: Option<String>,
+    remote_url: Option<String>,
 }
 
 fn parse_args() -> CliOpts {
@@ -277,6 +278,7 @@ fn parse_args() -> CliOpts {
         http_mode: false,
         port: 7842,
         auth_token: env::var("MEMORYDECK_HTTP_TOKEN").ok(),
+        remote_url: env::var("MEMORYDECK_REMOTE_URL").ok(),
     };
 
     let mut i = 0;
@@ -302,10 +304,103 @@ fn parse_args() -> CliOpts {
                 opts.auth_token = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--remote" if i + 1 < args.len() => {
+                opts.remote_url = Some(args[i + 1].clone());
+                i += 2;
+            }
             _ => i += 1,
         }
     }
     opts
+}
+
+/// Built-in stdio-to-Streamable-HTTP bridge for stdio-only MCP clients (Claude Desktop, Pi, Zed).
+/// Reads Bearer token securely from `~/.memorydeck/cloud_mcp.json` (0600) or `MEMORYDECK_CLOUD_TOKEN`.
+fn run_remote_stdio_proxy(raw_url: &str, token_override: Option<&str>) {
+    let creds = memorydeck_lib::cloud_sync::load_cloud_credentials();
+    let endpoint = memorydeck_lib::cloud_sync::normalize_cloud_mcp_url(raw_url)
+        .unwrap_or_else(|_| raw_url.trim().to_string());
+    let token = token_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| env::var("MEMORYDECK_CLOUD_TOKEN").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or(creds.token);
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    let mut session_id: Option<String> = None;
+
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req_val: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let has_id = req_val.get("id").is_some() && !req_val["id"].is_null();
+
+        match memorydeck_lib::cloud_sync::post_cloud_mcp_raw(
+            &endpoint,
+            &token,
+            trimmed,
+            session_id.as_deref(),
+            30,
+        ) {
+            Ok(res) => {
+                if let Some(sid) = res.session_id {
+                    session_id = Some(sid);
+                }
+                if !has_id {
+                    continue;
+                }
+                let body_trim = res.body.trim();
+                if res.status >= 200 && res.status < 300 && !body_trim.is_empty() {
+                    if let Ok(v) = serde_json::from_str::<Value>(body_trim) {
+                        let _ = writeln!(stdout, "{}", v);
+                        let _ = stdout.flush();
+                        continue;
+                    }
+                    // Extract JSON-RPC payload from SSE frame if needed
+                    for l in body_trim.lines().rev() {
+                        if let Some(rest) = l.trim().strip_prefix("data:") {
+                            if let Ok(v) = serde_json::from_str::<Value>(rest.trim()) {
+                                let _ = writeln!(stdout, "{}", v);
+                                let _ = stdout.flush();
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    let err_resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": req_val.get("id").cloned().unwrap_or(Value::Null),
+                        "error": {
+                            "code": -32000,
+                            "message": format!("Remote Cloud MCP HTTP {}: {}", res.status, body_trim.chars().take(200).collect::<String>())
+                        }
+                    });
+                    let _ = writeln!(stdout, "{}", err_resp);
+                    let _ = stdout.flush();
+                }
+            }
+            Err(e) => {
+                if has_id {
+                    let err_resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": req_val.get("id").cloned().unwrap_or(Value::Null),
+                        "error": {
+                            "code": -32000,
+                            "message": format!("Remote Cloud MCP connection failed: {e}")
+                        }
+                    });
+                    let _ = writeln!(stdout, "{}", err_resp);
+                    let _ = stdout.flush();
+                }
+            }
+        }
+    }
 }
 
 fn tool_definitions() -> Value {
@@ -1949,6 +2044,11 @@ fn run_streamable_http(opts: CliOpts) {
 
 fn main() {
     let opts = parse_args();
+    if let Some(ref remote_url) = opts.remote_url {
+        run_remote_stdio_proxy(remote_url, opts.auth_token.as_deref());
+        return;
+    }
+
     let _ = index_vault_hybrid_if_changed(
         &opts.vault,
         &opts.index_dir,

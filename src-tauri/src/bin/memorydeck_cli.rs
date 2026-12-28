@@ -2,11 +2,15 @@ use anyhow::Result;
 use memorydeck_lib::{
     adapter::{auto_discover_and_sync_all, evaluate_all_agents, sync_agents},
     backup::list_backups,
+    cloud_sync::{
+        build_cloud_status, load_cloud_credentials, normalize_cloud_mcp_url, probe_cloud_mcp,
+        save_cloud_credentials, sync_cloud_bidirectional,
+    },
     config::{expand_path, load_config, load_config_readonly, MachineRole},
     dream::{
         build_dream_brief, draft_dream_proposal_with_agent, stage_deterministic_dream_proposal,
     },
-    manifest::{load_manifest, manifest_path},
+    manifest::{load_manifest, manifest_path, save_manifest},
     mcp::{index_vault_hybrid, live_mcp_search, probe_mcp_health},
     sync_git::{export_bootstrap_secondary_script, run_git_snapshot},
     vault::{bootstrap_fresh_vault, compute_budget_metrics},
@@ -28,6 +32,10 @@ fn print_help() {
            memorydeck snapshot [--message msg]  Create a Git snapshot on Primary Mac\n\
            memorydeck dream [--stage | --agent <id>]  Inspect or stage consolidation via any agent\n\
            memorydeck export-bootstrap          Export Companion Mac setup script\n\
+           memorydeck cloud-connect --url <URL> [--token <TOK> | --token-stdin]  Connect Cloud MCP, migrate agents & sync notes\n\
+           memorydeck cloud-sync                Run two-way sync between local Markdown & Cloud MCP\n\
+           memorydeck cloud-status              Show Cloud MCP connection & sync status\n\
+           memorydeck cloud-disconnect          Switch local agents back to local Rust MCP\n\
            memorydeck backups                   List automatic configuration & note backups\n\
            memorydeck --help                    Show this help message"
     );
@@ -44,7 +52,18 @@ fn main() -> Result<()> {
     }
 
     // Read-only commands never create ~/.memorydeck/config.json as a side effect
-    let is_write_cmd = matches!(cmd, "init" | "auto-sync" | "sync" | "reindex" | "snapshot" | "export-bootstrap");
+    let is_write_cmd = matches!(
+        cmd,
+        "init"
+            | "auto-sync"
+            | "sync"
+            | "reindex"
+            | "snapshot"
+            | "export-bootstrap"
+            | "cloud-connect"
+            | "cloud-sync"
+            | "cloud-disconnect"
+    );
     let cfg = if is_write_cmd {
         load_config()
     } else {
@@ -265,6 +284,122 @@ fn main() -> Result<()> {
             let list = list_backups()?;
             for b in list {
                 println!("  {} ({}) — {} file(s)", b.id, b.label, b.file_count);
+            }
+        }
+        "cloud-status" => {
+            let st = build_cloud_status(
+                manifest.mcp_server.engine == "remote-http",
+                manifest.mcp_server.remote_url.as_deref(),
+            );
+            println!("{}", serde_json::to_string_pretty(&st)?);
+        }
+        "cloud-connect" => {
+            let mut url_arg = String::new();
+            let mut token_arg = String::new();
+            let mut read_stdin = false;
+            let mut skip_sync = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--url" if i + 1 < args.len() => {
+                        url_arg = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--token" if i + 1 < args.len() => {
+                        token_arg = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--token-stdin" => {
+                        read_stdin = true;
+                        i += 1;
+                    }
+                    "--no-sync" => {
+                        skip_sync = true;
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+            if read_stdin {
+                use std::io::Read;
+                let mut buf = String::new();
+                std::io::stdin().read_to_string(&mut buf)?;
+                token_arg = buf.trim().to_string();
+            }
+            let mut creds = load_cloud_credentials();
+            if url_arg.trim().is_empty() {
+                url_arg = creds.url.clone();
+            }
+            if token_arg.trim().is_empty() {
+                token_arg = creds.token.clone();
+            }
+            let norm_url = normalize_cloud_mcp_url(&url_arg)?;
+            if token_arg.trim().is_empty() {
+                anyhow::bail!("Provide --token <mdk_...> or pipe via --token-stdin");
+            }
+            let probe = probe_cloud_mcp(&norm_url, &token_arg);
+            if !probe.reachable {
+                anyhow::bail!("{}", probe.message);
+            }
+            creds.url = norm_url.clone();
+            creds.token = token_arg.trim().to_string();
+            save_cloud_credentials(&creds)?;
+
+            let mut updated_manifest = manifest.clone();
+            updated_manifest.mcp_server.engine = "remote-http".to_string();
+            updated_manifest.mcp_server.remote_url = Some(norm_url.clone());
+            save_manifest(&vault, &updated_manifest)?;
+
+            let sync_rep = sync_agents(&vault, repo_opt.as_deref(), &updated_manifest, None)?;
+            println!(
+                "Cloud MCP verified ({} ms, {} tools) -> migrated {} local agent(s) (backups: {}, errors: {})",
+                probe.latency_ms,
+                probe.tools.len(),
+                sync_rep.synced_agents,
+                sync_rep.backed_up_files,
+                sync_rep.errors
+            );
+            if !skip_sync {
+                let index_dir = expand_path(&updated_manifest.mcp_server.index_dir, Some(&vault));
+                let cs = sync_cloud_bidirectional(
+                    &vault,
+                    &index_dir,
+                    Some(&updated_manifest.mcp_server.ollama_url),
+                    Some(&updated_manifest.mcp_server.embedding_model),
+                )?;
+                println!("Cloud <-> Local sync: {} (errors: {})", cs.summary, cs.errors.len());
+                for err in &cs.errors {
+                    eprintln!("  [WARN] {err}");
+                }
+            }
+            if sync_rep.errors > 0 {
+                std::process::exit(1);
+            }
+        }
+        "cloud-sync" => {
+            let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+            let cs = sync_cloud_bidirectional(
+                &vault,
+                &index_dir,
+                Some(&manifest.mcp_server.ollama_url),
+                Some(&manifest.mcp_server.embedding_model),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&cs)?);
+            if !cs.errors.is_empty() {
+                std::process::exit(1);
+            }
+        }
+        "cloud-disconnect" => {
+            let mut updated_manifest = manifest.clone();
+            updated_manifest.mcp_server.engine = "memorydeck-fts5".to_string();
+            save_manifest(&vault, &updated_manifest)?;
+            let rep = sync_agents(&vault, repo_opt.as_deref(), &updated_manifest, None)?;
+            println!(
+                "Switched back to local Rust MCP and re-synced {} agent(s) (backups: {}, errors: {})",
+                rep.synced_agents, rep.backed_up_files, rep.errors
+            );
+            if rep.errors > 0 {
+                std::process::exit(1);
             }
         }
         other => {

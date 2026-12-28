@@ -26,6 +26,10 @@ pub struct ResolvedMcpSpec {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub index_dir: String,
+    #[serde(default)]
+    pub remote_url: Option<String>,
+    #[serde(skip_serializing, default)]
+    pub bearer_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +383,34 @@ pub fn resolve_mcp_command(
     let index_dir = expand_path(&spec.index_dir, Some(vault_path));
     let index_dir_str = index_dir.to_string_lossy().to_string();
 
+    if spec.engine == "remote-http" {
+        let creds = crate::cloud_sync::load_cloud_credentials();
+        let raw_url = spec
+            .remote_url
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or(creds.url.as_str());
+        let norm_url = crate::cloud_sync::normalize_cloud_mcp_url(raw_url)?;
+        let token = if !creds.token.trim().is_empty() {
+            Some(creds.token.trim().to_string())
+        } else {
+            None
+        };
+        let proxy_bin = resolve_builtin_mcp_binary(repo_path)
+            .unwrap_or_else(|| state_dir().join("bin").join("memorydeck-mcp"));
+
+        return Ok(ResolvedMcpSpec {
+            engine_active: "remote-http".to_string(),
+            server_id: spec.server_id.clone(),
+            command: proxy_bin.to_string_lossy().to_string(),
+            args: vec!["--remote".to_string(), norm_url.clone()],
+            env: BTreeMap::new(),
+            index_dir: index_dir_str,
+            remote_url: Some(norm_url),
+            bearer_token: token,
+        });
+    }
+
     if spec.engine == "basic-memory" {
         let uvx_abs = spec
             .uvx_path
@@ -410,6 +442,8 @@ pub fn resolve_mcp_command(
                 ],
                 env,
                 index_dir: index_dir_str,
+                remote_url: None,
+                bearer_token: None,
             });
         }
     }
@@ -444,6 +478,8 @@ pub fn resolve_mcp_command(
         ],
         env,
         index_dir: index_dir_str,
+        remote_url: None,
+        bearer_token: None,
     })
 }
 
@@ -2701,6 +2737,25 @@ pub fn probe_mcp_health(
     let idx = PathBuf::from(&resolved.index_dir);
     let index_outside_vault = !idx.starts_with(vault_path);
     let hybrid_status = detect_ollama_status(&idx, &spec.ollama_url, &spec.embedding_model);
+
+    if resolved.engine_active == "remote-http" {
+        let remote_url = resolved.remote_url.as_deref().unwrap_or("");
+        let token = resolved.bearer_token.as_deref().unwrap_or("");
+        let probe = crate::cloud_sync::probe_cloud_mcp(remote_url, token);
+        return McpHealthReport {
+            reachable: probe.reachable,
+            engine_active: resolved.engine_active,
+            command: remote_url.to_string(),
+            args: Vec::new(),
+            index_dir: resolved.index_dir,
+            index_outside_vault,
+            tool_count: probe.tools.len(),
+            tools: probe.tools,
+            latency_ms: probe.latency_ms,
+            message: probe.message,
+            hybrid_status,
+        };
+    }
 
     match run_mcp_stdio_session(&resolved, None, Duration::from_secs(20)) {
         Ok((tools, _)) => McpHealthReport {

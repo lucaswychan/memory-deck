@@ -58,6 +58,25 @@ pub struct SyncReport {
     pub logs: Vec<SyncActionLog>,
 }
 
+fn remote_style_for_agent(agent_id: &str, format: &str) -> &'static str {
+    match (agent_id, format) {
+        ("antigravity", _) => "server_url",
+        ("claude-code", _) => "type_http",
+        ("vscode-copilot", _) => "type_http",
+        ("cursor", _) => "url",
+        ("gemini-cli", _) => "http_url",
+        ("opencode", _) => "opencode_remote",
+        ("codex", "toml") => "codex_toml",
+        ("hermes", "yaml") => "hermes_yaml",
+        // Stdio-only desktop/terminal configs use our built-in `memorydeck-mcp --remote <url>` bridge
+        ("claude-desktop", _) | ("pi", _) | ("zed", _) | ("windsurf", _) => "stdio_proxy",
+        (_, "toml") => "codex_toml",
+        (_, "yaml") => "hermes_yaml",
+        (_, "jsonc") => "opencode_remote",
+        _ => "url",
+    }
+}
+
 fn is_symlink_pointing_to(link_path: &Path, expected_target: &Path) -> bool {
     if let Ok(actual) = fs::read_link(link_path) {
         if actual == expected_target {
@@ -409,31 +428,51 @@ fn evaluate_agent(
         ("na".to_string(), "No MCP config targets".to_string())
     } else {
         let mut configured = 0usize;
-        let mut abs_binary_ok = true;
+        let mut target_ok = true;
+        let expected_remote = resolved_mcp.and_then(|r| r.remote_url.as_deref());
         for target in &agent.mcp_mapping.targets {
             let p = expand_path(&target.config_path, Some(vault_path));
             if let Ok(raw) = fs::read_to_string(&p) {
-                if let Some((cmd, _)) = inspect_mcp_entry(
+                if let Some((cmd_or_url, args)) = inspect_mcp_entry(
                     &raw,
                     &target.format,
                     &target.root_key,
                     &manifest.mcp_server.server_id,
                 ) {
                     configured += 1;
-                    if !Path::new(&cmd).is_absolute() || !Path::new(&cmd).is_file() {
-                        abs_binary_ok = false;
+                    if cmd_or_url.starts_with("https://") || cmd_or_url.starts_with("http://") {
+                        if let Some(exp) = expected_remote {
+                            if cmd_or_url.trim_end_matches('/') != exp.trim_end_matches('/') {
+                                target_ok = false;
+                            }
+                        }
+                    } else if !Path::new(&cmd_or_url).is_absolute() || !Path::new(&cmd_or_url).is_file() {
+                        target_ok = false;
+                    } else if let Some(exp) = expected_remote {
+                        // Stdio proxy mode must point `--remote <exp>`
+                        let has_remote_match = args
+                            .windows(2)
+                            .any(|w| w[0] == "--remote" && w[1].trim_end_matches('/') == exp.trim_end_matches('/'));
+                        if !has_remote_match {
+                            target_ok = false;
+                        }
                     }
                 }
             }
         }
-        if configured == agent.mcp_mapping.targets.len() && abs_binary_ok {
+        if configured == agent.mcp_mapping.targets.len() && target_ok {
             let eng = resolved_mcp
                 .map(|r| r.engine_active.as_str())
                 .unwrap_or(&manifest.mcp_server.engine);
+            let suffix = if expected_remote.is_some() {
+                "cloud URL ok"
+            } else {
+                "abs binary ok"
+            };
             (
                 "ok".to_string(),
                 format!(
-                    "{} wired ({configured}/{}, abs binary ok)",
+                    "{} wired ({configured}/{}, {suffix})",
                     eng,
                     agent.mcp_mapping.targets.len()
                 ),
@@ -441,7 +480,11 @@ fn evaluate_agent(
         } else if configured == agent.mcp_mapping.targets.len() {
             (
                 "warn".to_string(),
-                "Registered, but configured MCP binary path missing on disk".to_string(),
+                if expected_remote.is_some() {
+                    "Registered, but pointing to a different MCP URL or local binary (click Sync All)".to_string()
+                } else {
+                    "Registered, but configured MCP binary path missing on disk".to_string()
+                },
             )
         } else if configured > 0 {
             (
@@ -894,6 +937,9 @@ pub fn sync_agents(
                 args: resolved_mcp.args.clone(),
                 env: resolved_mcp.env.clone(),
                 entry_style: mcp_target.entry_style.clone(),
+                remote_url: resolved_mcp.remote_url.clone(),
+                bearer_token: resolved_mcp.bearer_token.clone(),
+                remote_style: remote_style_for_agent(&agent.id, &mcp_target.format).to_string(),
             };
 
             let merged_res = match mcp_target.format.as_str() {
@@ -1066,6 +1112,7 @@ mod tests {
                 fallback_engine: "memorydeck-fts5".to_string(),
                 project_name: "vault".to_string(),
                 uvx_path: None,
+                remote_url: None,
                 index_dir: index_dir.to_string_lossy().to_string(),
                 ollama_url: "http://127.0.0.1:11434".to_string(),
                 embedding_model: "nomic-embed-text".to_string(),

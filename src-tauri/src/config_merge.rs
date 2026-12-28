@@ -10,6 +10,11 @@ pub struct McpEntryPayload {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub entry_style: String, // "standard" | "opencode"
+    pub remote_url: Option<String>,
+    pub bearer_token: Option<String>,
+    /// Native remote HTTP format per client:
+    /// "url" | "server_url" | "http_url" | "type_http" | "opencode_remote" | "codex_toml" | "hermes_yaml" | "stdio_proxy"
+    pub remote_style: String,
 }
 
 /// Strip `//` line comments and `/* ... */` block comments from JSONC while respecting quoted strings.
@@ -92,7 +97,48 @@ pub fn merge_json_mcp(
     }
     let servers_obj = servers_entry.as_object_mut().unwrap();
 
-    let server_val = if payload.entry_style == "opencode" {
+    let use_native_remote = payload
+        .remote_url
+        .as_deref()
+        .map(|u| !u.trim().is_empty())
+        .unwrap_or(false)
+        && payload.remote_style != "stdio_proxy";
+
+    let server_val = if use_native_remote {
+        let url = payload.remote_url.as_deref().unwrap_or("").trim().to_string();
+        let mut obj = JsonMap::new();
+        let mut headers = JsonMap::new();
+        if let Some(tok) = payload.bearer_token.as_deref().filter(|t| !t.trim().is_empty()) {
+            headers.insert(
+                "Authorization".to_string(),
+                JsonValue::String(format!("Bearer {}", tok.trim())),
+            );
+        }
+        match payload.remote_style.as_str() {
+            "server_url" => {
+                obj.insert("serverUrl".to_string(), JsonValue::String(url));
+            }
+            "http_url" => {
+                obj.insert("httpUrl".to_string(), JsonValue::String(url));
+            }
+            "type_http" => {
+                obj.insert("type".to_string(), JsonValue::String("http".to_string()));
+                obj.insert("url".to_string(), JsonValue::String(url));
+            }
+            "opencode_remote" => {
+                obj.insert("type".to_string(), JsonValue::String("remote".to_string()));
+                obj.insert("url".to_string(), JsonValue::String(url));
+                obj.insert("enabled".to_string(), JsonValue::Bool(true));
+            }
+            _ => {
+                obj.insert("url".to_string(), JsonValue::String(url));
+            }
+        }
+        if !headers.is_empty() {
+            obj.insert("headers".to_string(), JsonValue::Object(headers));
+        }
+        JsonValue::Object(obj)
+    } else if payload.entry_style == "opencode" {
         let mut cmd_arr = vec![JsonValue::String(payload.command.clone())];
         for a in &payload.args {
             cmd_arr.push(JsonValue::String(a.clone()));
@@ -165,20 +211,37 @@ pub fn merge_toml_mcp(
         .with_context(|| format!("TOML key '{root_key}' is not a table"))?;
 
     let mut entry_table = Table::new();
-    entry_table["command"] = toml_edit::value(payload.command.clone());
+    let use_native_remote = payload
+        .remote_url
+        .as_deref()
+        .map(|u| !u.trim().is_empty())
+        .unwrap_or(false)
+        && payload.remote_style != "stdio_proxy";
 
-    let mut arr = Array::new();
-    for arg in &payload.args {
-        arr.push(TomlValue::from(arg.as_str()));
-    }
-    entry_table["args"] = toml_edit::value(arr);
-
-    if !payload.env.is_empty() {
-        let mut env_table = Table::new();
-        for (k, v) in &payload.env {
-            env_table[k] = toml_edit::value(v.clone());
+    if use_native_remote {
+        let url = payload.remote_url.as_deref().unwrap_or("").trim().to_string();
+        entry_table["url"] = toml_edit::value(url);
+        if let Some(tok) = payload.bearer_token.as_deref().filter(|t| !t.trim().is_empty()) {
+            let mut hdr_table = Table::new();
+            hdr_table["Authorization"] = toml_edit::value(format!("Bearer {}", tok.trim()));
+            entry_table["http_headers"] = Item::Table(hdr_table);
         }
-        entry_table["env"] = Item::Table(env_table);
+    } else {
+        entry_table["command"] = toml_edit::value(payload.command.clone());
+
+        let mut arr = Array::new();
+        for arg in &payload.args {
+            arr.push(TomlValue::from(arg.as_str()));
+        }
+        entry_table["args"] = toml_edit::value(arr);
+
+        if !payload.env.is_empty() {
+            let mut env_table = Table::new();
+            for (k, v) in &payload.env {
+                env_table[k] = toml_edit::value(v.clone());
+            }
+            entry_table["env"] = Item::Table(env_table);
+        }
     }
 
     servers_table[&payload.server_id] = Item::Table(entry_table);
@@ -396,20 +459,37 @@ pub fn merge_yaml_mcp(
         }
     }
 
-    let mut entry_lines = vec![
-        format!("  {}:", payload.server_id),
-        format!("    command: {}", yaml_quote(&payload.command)),
-    ];
-    if !payload.args.is_empty() {
-        entry_lines.push("    args:".to_string());
-        for arg in &payload.args {
-            entry_lines.push(format!("      - {}", yaml_quote(arg)));
+    let use_native_remote = payload
+        .remote_url
+        .as_deref()
+        .map(|u| !u.trim().is_empty())
+        .unwrap_or(false)
+        && payload.remote_style != "stdio_proxy";
+
+    let mut entry_lines = vec![format!("  {}:", payload.server_id)];
+    if use_native_remote {
+        let url = payload.remote_url.as_deref().unwrap_or("").trim();
+        entry_lines.push(format!("    url: {}", yaml_quote(url)));
+        if let Some(tok) = payload.bearer_token.as_deref().filter(|t| !t.trim().is_empty()) {
+            entry_lines.push("    headers:".to_string());
+            entry_lines.push(format!(
+                "      Authorization: {}",
+                yaml_quote(&format!("Bearer {}", tok.trim()))
+            ));
         }
-    }
-    if !payload.env.is_empty() {
-        entry_lines.push("    env:".to_string());
-        for (k, v) in &payload.env {
-            entry_lines.push(format!("      {k}: {}", yaml_quote(v)));
+    } else {
+        entry_lines.push(format!("    command: {}", yaml_quote(&payload.command)));
+        if !payload.args.is_empty() {
+            entry_lines.push("    args:".to_string());
+            for arg in &payload.args {
+                entry_lines.push(format!("      - {}", yaml_quote(arg)));
+            }
+        }
+        if !payload.env.is_empty() {
+            entry_lines.push("    env:".to_string());
+            for (k, v) in &payload.env {
+                entry_lines.push(format!("      {k}: {}", yaml_quote(v)));
+            }
         }
     }
 
@@ -479,6 +559,14 @@ pub fn inspect_mcp_entry(
             };
             let v: JsonValue = serde_json::from_str(&clean).ok()?;
             let entry = v.get(root_key)?.get(server_id)?;
+            // Native remote HTTP entry (`url`, `serverUrl`, or `httpUrl`)
+            for key in ["url", "serverUrl", "httpUrl"] {
+                if let Some(u) = entry.get(key).and_then(|c| c.as_str()) {
+                    if !u.trim().is_empty() {
+                        return Some((u.trim().to_string(), vec!["remote".to_string()]));
+                    }
+                }
+            }
             if let Some(cmd) = entry.get("command").and_then(|c| c.as_str()) {
                 let args = entry
                     .get("args")
@@ -506,6 +594,11 @@ pub fn inspect_mcp_entry(
         "toml" => {
             let doc: DocumentMut = raw.parse().ok()?;
             let entry = doc.get(root_key)?.as_table()?.get(server_id)?.as_table()?;
+            if let Some(u) = entry.get("url").and_then(|v| v.as_str()) {
+                if !u.trim().is_empty() {
+                    return Some((u.trim().to_string(), vec!["remote".to_string()]));
+                }
+            }
             let cmd = entry.get("command")?.as_str()?.to_string();
             let args = entry
                 .get("args")
@@ -521,6 +614,11 @@ pub fn inspect_mcp_entry(
         "yaml" => {
             let v: serde_yaml::Value = serde_yaml::from_str(raw).ok()?;
             let entry = v.get(root_key)?.get(server_id)?;
+            if let Some(u) = entry.get("url").and_then(|v| v.as_str()) {
+                if !u.trim().is_empty() {
+                    return Some((u.trim().to_string(), vec!["remote".to_string()]));
+                }
+            }
             let cmd = entry.get("command")?.as_str()?.to_string();
             let args = entry
                 .get("args")
@@ -564,7 +662,61 @@ mod tests {
             ],
             env,
             entry_style: style.to_string(),
+            remote_url: None,
+            bearer_token: None,
+            remote_style: "stdio_proxy".to_string(),
         }
+    }
+
+    #[test]
+    fn test_remote_http_merges_across_json_jsonc_toml_yaml() {
+        let make_remote = |remote_style: &str| McpEntryPayload {
+            server_id: "memorydeck-memory".to_string(),
+            command: "/Users/test/.memorydeck/bin/memorydeck-mcp".to_string(),
+            args: vec!["--remote".into(), "https://example.run.app/mcp".into()],
+            env: BTreeMap::new(),
+            entry_style: "standard".to_string(),
+            remote_url: Some("https://example.run.app/mcp".to_string()),
+            bearer_token: Some("mdk_test_token_12345".to_string()),
+            remote_style: remote_style.to_string(),
+        };
+
+        // Antigravity (serverUrl)
+        let agy = merge_json_mcp("{}", "mcpServers", &make_remote("server_url"), false).unwrap();
+        let agy_v: JsonValue = serde_json::from_str(&agy).unwrap();
+        assert_eq!(agy_v["mcpServers"]["memorydeck-memory"]["serverUrl"], "https://example.run.app/mcp");
+        assert_eq!(agy_v["mcpServers"]["memorydeck-memory"]["headers"]["Authorization"], "Bearer mdk_test_token_12345");
+        assert_eq!(inspect_mcp_entry(&agy, "json", "mcpServers", "memorydeck-memory").unwrap().0, "https://example.run.app/mcp");
+
+        // Claude Code / VS Code (type: http + url)
+        let cc = merge_json_mcp("{}", "mcpServers", &make_remote("type_http"), false).unwrap();
+        let cc_v: JsonValue = serde_json::from_str(&cc).unwrap();
+        assert_eq!(cc_v["mcpServers"]["memorydeck-memory"]["type"], "http");
+        assert_eq!(cc_v["mcpServers"]["memorydeck-memory"]["url"], "https://example.run.app/mcp");
+
+        // OpenCode (jsonc remote)
+        let oc = merge_json_mcp("// comment\n{}", "mcp", &make_remote("opencode_remote"), true).unwrap();
+        let oc_v: JsonValue = serde_json::from_str(&oc).unwrap();
+        assert_eq!(oc_v["mcp"]["memorydeck-memory"]["type"], "remote");
+        assert_eq!(oc_v["mcp"]["memorydeck-memory"]["enabled"], true);
+
+        // Codex TOML (url + http_headers preserving comments & siblings)
+        let codex_orig = "# Codex\n[mcp_servers.other]\ncommand = \"/bin/true\"\n";
+        let codex = merge_toml_mcp(codex_orig, "mcp_servers", &make_remote("codex_toml")).unwrap();
+        assert!(codex.contains("# Codex"));
+        assert!(codex.contains("[mcp_servers.other]"));
+        assert!(codex.contains("url = \"https://example.run.app/mcp\""));
+        assert!(codex.contains("Authorization = \"Bearer mdk_test_token_12345\""));
+        assert_eq!(inspect_mcp_entry(&codex, "toml", "mcp_servers", "memorydeck-memory").unwrap().0, "https://example.run.app/mcp");
+
+        // Hermes YAML (url + headers preserving sibling Notion server)
+        let hermes_orig = "mcp_servers:\n  notion:\n    url: https://mcp.notion.com/mcp\n";
+        let hermes = merge_yaml_mcp(hermes_orig, "mcp_servers", &make_remote("hermes_yaml")).unwrap();
+        let hv: serde_yaml::Value = serde_yaml::from_str(&hermes).unwrap();
+        assert_eq!(hv["mcp_servers"]["notion"]["url"], "https://mcp.notion.com/mcp");
+        assert_eq!(hv["mcp_servers"]["memorydeck-memory"]["url"], "https://example.run.app/mcp");
+        assert_eq!(hv["mcp_servers"]["memorydeck-memory"]["headers"]["Authorization"], "Bearer mdk_test_token_12345");
+        assert_eq!(inspect_mcp_entry(&hermes, "yaml", "mcp_servers", "memorydeck-memory").unwrap().0, "https://example.run.app/mcp");
     }
 
     #[test]
