@@ -24,6 +24,9 @@ import type {
   SyncthingStatus,
   TaskClaim,
   TraySnapshot,
+  UpdateInfo,
+  UpdateInstallResult,
+  UpdateProgress,
   UrlMetadata,
   VaultChangeEvent,
 } from "./types";
@@ -176,6 +179,9 @@ export const api = {
     }),
   disconnectCloudMcp: () => invoke<SyncReport>("disconnect_cloud_mcp_cmd"),
   syncCloudBidirectional: () => invoke<CloudSyncReport>("sync_cloud_bidirectional_cmd"),
+  checkForUpdates: (force = false) =>
+    invoke<UpdateInfo>("check_for_updates_cmd", { force }),
+  installAppUpdate: () => invoke<UpdateInstallResult>("install_app_update_cmd"),
   quitApp: () => invoke<void>("quit_app_cmd"),
   onVaultChanged: (cb: (ev: VaultChangeEvent) => void): Promise<UnlistenFn> =>
     listen<VaultChangeEvent>("vault-changed", (e) => cb(e.payload)),
@@ -189,4 +195,6 @@ export const api = {
     cb: (ev: { style: string; transparency: number }) => void
   ): Promise<UnlistenFn> =>
     listen<{ style: string; transparency: number }>("glass-settings-changed", (e) => cb(e.payload)),
+  onUpdateProgress: (cb: (progress: UpdateProgress) => void): Promise<UnlistenFn> =>
+    listen<UpdateProgress>("update-progress", (e) => cb(e.payload)),
 };

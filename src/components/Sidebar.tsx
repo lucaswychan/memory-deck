@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  ArrowDownCircle,
   Blocks,
   BookMarked,
   BookOpen,
@@ -13,7 +14,7 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
-import type { DashboardSnapshot } from "../types";
+import type { DashboardSnapshot, UpdateInfo } from "../types";
 import { useKeybindings } from "../utils/keybindings";
 import { LiquidGlassTrack } from "./LiquidGlassTrack";
 
@@ -31,6 +32,8 @@ interface SidebarProps {
   playbooksDirty?: boolean;
   memoryDirty?: boolean;
   sourcesDirty?: boolean;
+  updateInfo?: UpdateInfo | null;
+  onOpenUpdate?: () => void;
 }
 
 function formatShortPath(p?: string): string {
@@ -50,6 +53,8 @@ export function Sidebar({
   playbooksDirty = false,
   memoryDirty = false,
   sourcesDirty = false,
+  updateInfo = null,
+  onOpenUpdate,
 }: SidebarProps) {
   const kb = useKeybindings();
   const newDetected = snapshot?.unconnected_detected.length ?? 0;
@@ -138,7 +143,7 @@ export function Sidebar({
             MemoryDeck
           </span>
           <span data-tauri-drag-region className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
-            1.0
+            {snapshot?.app_version ?? "1.0.1"}
           </span>
         </div>
 
@@ -211,6 +216,30 @@ export function Sidebar({
         {/* Empty glass region below nav supports native macOS window dragging */}
         <div data-tauri-drag-region className="flex-1 min-h-4" />
       </nav>
+
+      {/* Calm, unmistakable 1-click update pill shown only when a newer verified version exists */}
+      {updateInfo?.update_available && onOpenUpdate && (
+        <div className="px-2.5 pb-2">
+          <button
+            type="button"
+            onClick={onOpenUpdate}
+            className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left text-[12px] font-medium cursor-pointer transition-all"
+            style={{
+              backgroundColor: "var(--accent-soft)",
+              color: "var(--accent)",
+              boxShadow: "0 0 0 0.5px var(--accent), inset 0 1px 0 var(--glass-specular)",
+            }}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <ArrowDownCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Update available</span>
+            </span>
+            <span className="text-[11px] font-mono tabular shrink-0">
+              {updateInfo.latest_version}
+            </span>
+          </button>
+        </div>
+      )}
 
       <div
         data-tauri-drag-region

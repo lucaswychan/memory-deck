@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v1.0.1)"
         required: true
-        default: "v1.0.0"
+        default: "v1.0.1"
 
 permissions:
   contents: write
@@ -19,34 +19,48 @@ jobs:
     runs-on: macos-14
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: "npm"
 
       - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
+
+      - name: Verify release tag matches package manifests
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          TAURI_VER="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          if [[ "$VERSION" != "$PKG_VER" || "$VERSION" != "$TAURI_VER" || "$VERSION" != "$CARGO_VER" ]]; then
+            echo "Version mismatch: tag=$VERSION package.json=$PKG_VER tauri.conf.json=$TAURI_VER Cargo.toml=$CARGO_VER" >&2
+            exit 1
+          fi
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Verify frontend build & Rust tests
+      - name: Verify theme, frontend build & Rust tests
         run: |
+          npm run test:theme
           npm run build
           cargo test --manifest-path src-tauri/Cargo.toml --lib
 
-      - name: Build MemoryDeck.app + CLI & MCP binaries
+      - name: Build & sign MemoryDeck.app + CLI & MCP binaries
         run: npm run build:app
 
-      - name: Verify bundled binaries & create DMG
+      - name: Verify bundled binaries, signature & create DMG
         env:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
@@ -55,24 +69,27 @@ jobs:
           test -x "${APP}/Contents/MacOS/memorydeck"
           test -x "${APP}/Contents/MacOS/memorydeck-cli"
           test -x "${APP}/Contents/MacOS/memorydeck-mcp"
+          codesign --verify --deep --strict "${APP}"
 
-          mkdir -p release-artifacts /tmp/memorydeck_dmg_stage
-          cp -R "${APP}" /tmp/memorydeck_dmg_stage/
-          ln -s /Applications /tmp/memorydeck_dmg_stage/Applications
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "${STAGE}"' EXIT
+          mkdir -p release-artifacts
+          ditto "${APP}" "${STAGE}/MemoryDeck.app"
+          ln -s /Applications "${STAGE}/Applications"
 
           DMG="release-artifacts/MemoryDeck_${VERSION}_aarch64.dmg"
-          hdiutil create -volname MemoryDeck -srcfolder /tmp/memorydeck_dmg_stage -ov -format UDZO "${DMG}"
-          rm -rf /tmp/memorydeck_dmg_stage
+          hdiutil create -volname MemoryDeck -srcfolder "${STAGE}" -ov -format UDZO "${DMG}"
 
           (cd release-artifacts && shasum -a 256 "MemoryDeck_${VERSION}_aarch64.dmg" > SHA256SUMS.txt)
           cat release-artifacts/SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           name: "MemoryDeck ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           generate_release_notes: true
+          overwrite_files: false
           files: |
             release-artifacts/*.dmg
             release-artifacts/SHA256SUMS.txt

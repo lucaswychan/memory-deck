@@ -1,12 +1,17 @@
 cask "memorydeck" do
-  version "1.0.0"
-  sha256 :no_check
+  version "1.0.1"
+  sha256 "22138f111f015ac752fd7a5bbe1cd3b5e95bef76a4ac2aae290e397cc6371578"
 
   url "https://github.com/lucaswychan/memory-deck/releases/download/v#{version}/MemoryDeck_#{version}_aarch64.dmg",
       verified: "github.com/lucaswychan/memory-deck/"
   name "MemoryDeck"
   desc "One local Markdown memory bank, knowledge base, and Rust MCP server for all AI agents"
   homepage "https://memorydeck.cloud.run/"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
 
   depends_on macos: ">= :monterey"
   depends_on arch: :arm64
@@ -16,6 +21,9 @@ cask "memorydeck" do
   binary "#{appdir}/MemoryDeck.app/Contents/MacOS/memorydeck-mcp"
 
   postflight do
+    system_command "/usr/bin/xattr",
+                   args: ["-drs", "com.apple.quarantine", "--", "#{appdir}/MemoryDeck.app"],
+                   must_succeed: false
     system_command "#{appdir}/MemoryDeck.app/Contents/MacOS/memorydeck-cli",
                    args: ["init", "--quiet"],
                    must_succeed: false

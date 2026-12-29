@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDownCircle,
   Blocks,
   BookMarked,
   BookOpen,
@@ -43,6 +44,7 @@ interface CommandPaletteProps {
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   onOpenConsolidate: () => void;
+  onCheckForUpdates: () => void;
   onAutoDiscoverSyncAll: () => void;
   onSyncAllDevices: () => void;
   onConnectAgent: (agentId: string) => void;
@@ -76,6 +78,7 @@ export function CommandPalette({
   onOpenSettings,
   onOpenShortcuts,
   onOpenConsolidate,
+  onCheckForUpdates,
   onAutoDiscoverSyncAll,
   onSyncAllDevices,
   onConnectAgent,
@@ -224,6 +227,17 @@ export function CommandPalette({
         },
       },
       {
+        id: "check-updates",
+        group: "command",
+        label: "Check for MemoryDeck updates",
+        subtitle: snapshot.app_version ?? "1.0.1",
+        icon: <ArrowDownCircle className="w-3.5 h-3.5" />,
+        run: () => {
+          onClose();
+          onCheckForUpdates();
+        },
+      },
+      {
         id: "shortcuts",
         group: "command",
         label: "Keyboard shortcuts",
@@ -359,6 +373,7 @@ export function CommandPalette({
     onToggleSidebar,
     onOpenSettings,
     onOpenShortcuts,
+    onCheckForUpdates,
     onAutoDiscoverSyncAll,
     onSyncAllDevices,
     onConnectAgent,

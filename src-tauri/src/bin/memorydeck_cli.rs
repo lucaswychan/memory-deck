@@ -13,6 +13,7 @@ use memorydeck_lib::{
     manifest::{load_manifest, manifest_path, save_manifest},
     mcp::{index_vault_hybrid, live_mcp_search, probe_mcp_health},
     sync_git::{export_bootstrap_secondary_script, run_git_snapshot},
+    updater::{check_for_updates, download_and_install_update, CURRENT_APP_VERSION},
     vault::{bootstrap_fresh_vault, compute_budget_metrics},
 };
 use std::env;
@@ -37,6 +38,8 @@ fn print_help() {
            memorydeck cloud-status              Show Cloud MCP connection & sync status\n\
            memorydeck cloud-disconnect          Switch local agents back to local Rust MCP\n\
            memorydeck backups                   List automatic configuration & note backups\n\
+           memorydeck update [--check]          Check for or install the latest verified MemoryDeck release\n\
+           memorydeck --version                 Print installed MemoryDeck version\n\
            memorydeck --help                    Show this help message"
     );
 }
@@ -45,9 +48,63 @@ fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("status");
 
-    // Read-only help flag: exit 0 cleanly with ZERO side-effect config writes!
+    // Read-only help & version flags: exit 0 cleanly with ZERO side-effect config writes!
     if matches!(cmd, "-h" | "--help" | "help") {
         print_help();
+        return Ok(());
+    }
+    if matches!(cmd, "-V" | "--version" | "version") {
+        println!("MemoryDeck {CURRENT_APP_VERSION}");
+        return Ok(());
+    }
+
+    if cmd == "update" {
+        let check_only = args.iter().any(|a| a == "--check");
+        let info = check_for_updates(true)?;
+        if check_only {
+            println!("{}", serde_json::to_string_pretty(&info)?);
+            return Ok(());
+        }
+        if !info.update_available {
+            if memorydeck_lib::updater::is_newer_version(
+                &info.current_version,
+                &info.latest_version,
+            ) {
+                if !info.supported_arch {
+                    println!(
+                        "MemoryDeck {} is available at {} (one-click updates require Apple Silicon).",
+                        info.latest_version, info.release_page_url
+                    );
+                } else {
+                    println!(
+                        "MemoryDeck {} is still finishing setup on GitHub. Try again in a few minutes.",
+                        info.latest_version
+                    );
+                }
+            } else {
+                println!("MemoryDeck {} is already up to date.", info.current_version);
+            }
+            return Ok(());
+        }
+        println!(
+            "Updating MemoryDeck {} -> {}...",
+            info.current_version, info.latest_version
+        );
+        let res = download_and_install_update(false, |p| {
+            println!("  [{:>3}%] {}", p.percent, p.message);
+        })?;
+        println!(
+            "Installed MemoryDeck {} at {}",
+            res.installed_version, res.install_path
+        );
+        let gui_running = std::process::Command::new("/usr/bin/pgrep")
+            .args(["-x", "memorydeck"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if gui_running {
+            println!("Note: Quit and reopen MemoryDeck to run the updated version.");
+        }
         return Ok(());
     }
 

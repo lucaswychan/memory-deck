@@ -427,6 +427,7 @@ export interface ImportChatMemoriesReport {
 }
 
 export interface DashboardSnapshot {
+  app_version?: string;
   vault_initialized: boolean;
   config: AppConfig;
   manifest: AgentsManifest;
@@ -623,4 +624,32 @@ export interface CloudConnectOutcome {
   probe: CloudProbeReport;
   sync_report: SyncReport;
   cloud_sync?: CloudSyncReport | null;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_name: string;
+  release_notes: string;
+  published_at: string;
+  download_url: string;
+  checksum_url: string;
+  asset_name: string;
+  asset_size_bytes: number;
+  release_page_url: string;
+  supported_arch: boolean;
+  checked_at: string;
+}
+
+export interface UpdateProgress {
+  stage: "checking" | "downloading" | "verifying" | "installing" | "restarting" | "done" | "error" | string;
+  percent: number;
+  message: string;
+}
+
+export interface UpdateInstallResult {
+  installed_version: string;
+  install_path: string;
+  relaunch_scheduled: boolean;
 }

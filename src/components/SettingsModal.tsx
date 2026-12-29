@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowDownCircle,
   ArrowLeftRight,
   ClipboardCopy,
   Cloud,
@@ -21,6 +22,7 @@ import type {
   DreamBrief,
   LiquidGlassStyle,
   MachineRole,
+  UpdateInfo,
 } from "../types";
 import type { LiquidGlassPrefs } from "../utils/liquidGlass";
 import { ShortcutsPanel } from "./ShortcutsModal";
@@ -41,6 +43,10 @@ interface SettingsModalProps {
   onReindex: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
+  updateInfo?: UpdateInfo | null;
+  checkingUpdate?: boolean;
+  onCheckForUpdates?: () => Promise<void>;
+  onOpenUpdateModal?: () => void;
   onClose: () => void;
 }
 
@@ -91,6 +97,10 @@ export function SettingsModal({
   onReindex,
   onRefresh,
   onNotify,
+  updateInfo = null,
+  checkingUpdate = false,
+  onCheckForUpdates,
+  onOpenUpdateModal,
   onClose,
 }: SettingsModalProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -391,8 +401,8 @@ export function SettingsModal({
         >
           <div className="px-2.5 pt-1.5 pb-2.5">
             <h2 className="text-[14px] font-semibold tracking-tight">Settings</h2>
-            <p className="text-[11px] mt-0.5" style={{ color: "var(--ink-3)" }}>
-              MemoryDeck 1.0
+            <p className="text-[11px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
+              MemoryDeck {snapshot.app_version ?? "1.0.1"}
             </p>
           </div>
           <LiquidGlassTrack
@@ -670,6 +680,53 @@ export function SettingsModal({
               {/* TAB 2: GENERAL & SYNC */}
               {section === "general" && (
                 <>
+                  {/* Software Updates */}
+                  <section
+                    className="pb-5 border-b flex flex-wrap items-center justify-between gap-3"
+                    style={{ borderColor: "var(--hairline)" }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold flex items-center gap-1.5">
+                        <ArrowDownCircle
+                          className="w-3.5 h-3.5"
+                          style={{ color: updateInfo?.update_available ? "var(--accent)" : "var(--ink-3)" }}
+                        />
+                        <span>App updates</span>
+                      </div>
+                      <div className="text-[11.5px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
+                        {updateInfo?.update_available
+                          ? `MemoryDeck ${updateInfo.latest_version} is ready to install (you're on ${snapshot.app_version ?? updateInfo.current_version})`
+                          : `Version ${snapshot.app_version ?? "1.0.1"} · Up to date`}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onCheckForUpdates && (
+                        <button
+                          type="button"
+                          disabled={checkingUpdate}
+                          onClick={() => void onCheckForUpdates()}
+                          className="h-8 px-3 rounded-full btn-subtle text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+                          <span>{checkingUpdate ? "Checking…" : "Check for updates"}</span>
+                        </button>
+                      )}
+                      {updateInfo?.update_available && onOpenUpdateModal && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenUpdateModal();
+                          }}
+                          className="h-8 px-3.5 rounded-full btn-primary text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ArrowDownCircle className="w-3.5 h-3.5" />
+                          <span>Update to {updateInfo.latest_version}</span>
+                        </button>
+                      )}
+                    </div>
+                  </section>
+
                   <form onSubmit={handleSaveGeneral} className="space-y-4">
                     <div className="space-y-1.5">
                       <label className="text-xs font-semibold flex items-center gap-1.5">

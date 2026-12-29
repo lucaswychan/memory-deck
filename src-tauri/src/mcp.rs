@@ -357,6 +357,11 @@ pub fn resolve_builtin_mcp_binary(repo_path: Option<&Path>) -> Option<PathBuf> {
     if app_bin.is_file() {
         return Some(app_bin);
     }
+    let user_app_bin =
+        crate::config::home_dir().join("Applications/MemoryDeck.app/Contents/MacOS/memorydeck-mcp");
+    if user_app_bin.is_file() {
+        return Some(user_app_bin);
+    }
     if let Some(repo) = repo_path {
         for sub in [
             "src-tauri/target/release/memorydeck-mcp",

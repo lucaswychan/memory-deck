@@ -1,8 +1,15 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { PanelLeftOpen } from "lucide-react";
+import { ArrowDownCircle, PanelLeftOpen } from "lucide-react";
 import { api } from "./api";
-import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport, ToastAction } from "./types";
+import type {
+  DashboardSnapshot,
+  SyncAllDevicesReport,
+  SyncReport,
+  ToastAction,
+  UpdateInfo,
+  UpdateProgress,
+} from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { OverviewView } from "./components/OverviewView";
 import type { SettingsSection } from "./components/SettingsModal";
@@ -52,6 +59,9 @@ const SettingsModal = lazy(() =>
 );
 const ConsolidateDrawer = lazy(() =>
   import("./components/ConsolidateDrawer").then((m) => ({ default: m.ConsolidateDrawer }))
+);
+const UpdateModal = lazy(() =>
+  import("./components/UpdateModal").then((m) => ({ default: m.UpdateModal }))
 );
 
 const TAB_ORDER: NavTab[] = ["home", "agents", "playbooks", "memory", "sources", "devices", "sync"];
@@ -129,6 +139,14 @@ function DashboardApp() {
   const [requestedCreateSource, setRequestedCreateSource] = useState(false);
   const [requestedCreateSkill, setRequestedCreateSkill] = useState(false);
   const [showConsolidate, setShowConsolidate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateAwaitingRestart, setUpdateAwaitingRestart] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const relaunchFallbackTimerRef = useRef<number | null>(null);
   const [playbooksDirty, setPlaybooksDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [sourcesDirty, setSourcesDirty] = useState(false);
@@ -192,6 +210,9 @@ function DashboardApp() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (relaunchFallbackTimerRef.current !== null) {
+        window.clearTimeout(relaunchFallbackTimerRef.current);
+      }
     };
   }, []);
 
@@ -537,6 +558,11 @@ function DashboardApp() {
         if (relPath) openVaultPathRef.current(relPath);
       })
     );
+    register(
+      api.onUpdateProgress((prog) => {
+        setUpdateProgress(prog);
+      })
+    );
 
     return () => {
       disposed = true;
@@ -544,6 +570,88 @@ function DashboardApp() {
       unsubs.forEach((u) => u());
     };
   }, [refresh]);
+
+  // Silent background check for app updates (3s after launch, then every 6 hours)
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    let cancelled = false;
+    const runSilentCheck = () => {
+      void api
+        .checkForUpdates(false)
+        .then((info) => {
+          if (!cancelled) setUpdateInfo(info);
+        })
+        .catch(() => {
+          // Offline or rate-limited: fail silently in the background
+        });
+    };
+    const startupTimer = window.setTimeout(runSilentCheck, 3000);
+    const periodicTimer = window.setInterval(runSilentCheck, 6 * 60 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startupTimer);
+      window.clearInterval(periodicTimer);
+    };
+  }, []);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const info = await api.checkForUpdates(true);
+      setUpdateInfo(info);
+      if (info.update_available) {
+        setSettingsSection(null);
+        setShowUpdateModal(true);
+      } else if (info.latest_version !== info.current_version && !info.supported_arch) {
+        notify(
+          `MemoryDeck ${info.latest_version} is available on GitHub (one click updates require Apple Silicon)`
+        );
+      } else if (info.latest_version !== info.current_version) {
+        notify(
+          `MemoryDeck ${info.latest_version} is still finishing setup on the server. Try again in a few minutes.`
+        );
+      } else {
+        notify(`MemoryDeck ${info.current_version} is up to date`);
+      }
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, notify]);
+
+  const handleInstallAppUpdate = useCallback(async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateAwaitingRestart(false);
+    setUpdateError(null);
+    setUpdateProgress({
+      stage: "checking",
+      percent: 5,
+      message: "Preparing update…",
+    });
+    try {
+      const res = await api.installAppUpdate();
+      if (!res.relaunch_scheduled) {
+        setInstallingUpdate(false);
+        setUpdateAwaitingRestart(true);
+        return;
+      }
+      if (relaunchFallbackTimerRef.current !== null) {
+        window.clearTimeout(relaunchFallbackTimerRef.current);
+      }
+      relaunchFallbackTimerRef.current = window.setTimeout(() => {
+        relaunchFallbackTimerRef.current = null;
+        setInstallingUpdate(false);
+        setUpdateAwaitingRestart(true);
+      }, 4500);
+    } catch (e) {
+      setUpdateError(String(e));
+      setInstallingUpdate(false);
+    }
+  }, [installingUpdate]);
 
   useEffect(() => {
     if (snapshot?.config) {
@@ -619,6 +727,13 @@ function DashboardApp() {
   // Customizable macOS keyboard shortcuts (defaults match VS Code)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (installingUpdate) {
+        e.preventDefault();
+        return;
+      }
+      if (showUpdateModal) {
+        return;
+      }
       if (matchesBinding(e, "command_palette")) {
         e.preventDefault();
         setSettingsSection(null);
@@ -716,7 +831,17 @@ function DashboardApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [refresh, handleSelectTab, handleNewMemoryNote, tab, showPalette, paletteInitialQuery, settingsSection]);
+  }, [
+    refresh,
+    handleSelectTab,
+    handleNewMemoryNote,
+    tab,
+    showPalette,
+    paletteInitialQuery,
+    settingsSection,
+    installingUpdate,
+    showUpdateModal,
+  ]);
 
   if (snapshot && !snapshot.vault_initialized) {
     return (
@@ -764,6 +889,11 @@ function DashboardApp() {
           playbooksDirty={playbooksDirty}
           memoryDirty={memoryDirty}
           sourcesDirty={sourcesDirty}
+          updateInfo={updateInfo}
+          onOpenUpdate={() => {
+            setUpdateError(null);
+            setShowUpdateModal(true);
+          }}
         />
       )}
 
@@ -779,15 +909,31 @@ function DashboardApp() {
         />
 
         {sidebarCollapsed && (
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed(false)}
-            title={`Show sidebar${kb.compact("toggle_sidebar") ? ` (${kb.compact("toggle_sidebar")})` : ""}`}
-            className="glass-pill fixed top-2.5 left-[80px] z-20 h-7 px-2 rounded-full inline-flex items-center justify-center cursor-pointer"
-            style={{ color: "var(--ink-2)" }}
-          >
-            <PanelLeftOpen className="w-3.5 h-3.5" />
-          </button>
+          <div className="fixed top-2.5 left-[80px] z-20 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              title={`Show sidebar${kb.compact("toggle_sidebar") ? ` (${kb.compact("toggle_sidebar")})` : ""}`}
+              className="glass-pill h-7 px-2 rounded-full inline-flex items-center justify-center cursor-pointer"
+              style={{ color: "var(--ink-2)" }}
+            >
+              <PanelLeftOpen className="w-3.5 h-3.5" />
+            </button>
+            {updateInfo?.update_available && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUpdateError(null);
+                  setShowUpdateModal(true);
+                }}
+                className="glass-pill h-7 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium cursor-pointer"
+                style={{ color: "var(--accent)" }}
+              >
+                <ArrowDownCircle className="w-3.5 h-3.5" />
+                <span className="tabular">Update · {updateInfo.latest_version}</span>
+              </button>
+            )}
+          </div>
         )}
 
         {/* Inline Unsaved Changes Guard when switching tabs away from Playbooks or Memory */}
@@ -855,7 +1001,7 @@ function DashboardApp() {
                   onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
                   requestedCreateSkill={requestedCreateSkill}
                   onConsumeCreateSkill={() => setRequestedCreateSkill(false)}
-                  paletteOpen={showPalette || settingsSection !== null || showConsolidate}
+                  paletteOpen={showPalette || settingsSection !== null || showConsolidate || showUpdateModal}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onDirtyChange={setPlaybooksDirty}
@@ -873,7 +1019,7 @@ function DashboardApp() {
                   onConsumeRequestedTag={() => setRequestedMemoryTag(null)}
                   requestedCreateNote={requestedCreateNote}
                   onConsumeCreateNote={() => setRequestedCreateNote(false)}
-                  paletteOpen={showPalette || settingsSection !== null || showConsolidate}
+                  paletteOpen={showPalette || settingsSection !== null || showConsolidate || showUpdateModal}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onTogglePin={handleTogglePin}
@@ -890,7 +1036,7 @@ function DashboardApp() {
                   onConsumeRequestedPath={() => setRequestedSourcePath(null)}
                   requestedCreateSource={requestedCreateSource}
                   onConsumeCreateSource={() => setRequestedCreateSource(false)}
-                  paletteOpen={showPalette || settingsSection !== null || showConsolidate}
+                  paletteOpen={showPalette || settingsSection !== null || showConsolidate || showUpdateModal}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onTogglePin={handleTogglePin}
@@ -946,30 +1092,6 @@ function DashboardApp() {
             )}
           </div>
         )}
-
-        {/* Quiet floating bottom-right Liquid Glass toast with optional Undo action */}
-        {toast && (
-          <div
-            className="animate-toast-in glass-pill fixed bottom-5 right-6 z-50 max-w-md px-4 py-2.5 rounded-2xl text-xs font-medium leading-snug flex items-center gap-3"
-            style={{ color: "var(--ink)" }}
-          >
-            <span className="min-w-0">{toast.message}</span>
-            {toast.action && (
-              <button
-                type="button"
-                onClick={() => {
-                  const act = toast.action;
-                  setToast(null);
-                  act?.onClick();
-                }}
-                className="px-2 py-1 rounded-md text-xs font-semibold cursor-pointer shrink-0"
-                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-              >
-                {toast.action.label}
-              </button>
-            )}
-          </div>
-        )}
       </main>
 
       {showPalette && snapshot && (
@@ -990,6 +1112,7 @@ function DashboardApp() {
             onOpenSettings={() => setSettingsSection("appearance")}
             onOpenShortcuts={() => setSettingsSection("shortcuts")}
             onOpenConsolidate={() => setShowConsolidate(true)}
+            onCheckForUpdates={() => void handleCheckForUpdates()}
             onAutoDiscoverSyncAll={handleAutoDiscoverSyncAll}
             onSyncAllDevices={handleSyncAllDevices}
             onConnectAgent={handleConnectAgent}
@@ -1013,7 +1136,35 @@ function DashboardApp() {
             onReindex={handleReindex}
             onRefresh={refresh}
             onNotify={notify}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            onCheckForUpdates={handleCheckForUpdates}
+            onOpenUpdateModal={() => {
+              setUpdateError(null);
+              setShowUpdateModal(true);
+            }}
             onClose={() => setSettingsSection(null)}
+          />
+        </Suspense>
+      )}
+
+      {showUpdateModal && updateInfo && (
+        <Suspense fallback={null}>
+          <UpdateModal
+            updateInfo={updateInfo}
+            installing={installingUpdate}
+            awaitingManualRestart={updateAwaitingRestart}
+            progress={updateProgress}
+            error={updateError}
+            hasUnsavedEdits={playbooksDirty || memoryDirty || sourcesDirty}
+            onInstall={handleInstallAppUpdate}
+            onClose={() => {
+              if (!installingUpdate) {
+                setShowUpdateModal(false);
+                setUpdateError(null);
+                setUpdateAwaitingRestart(false);
+              }
+            }}
           />
         </Suspense>
       )}
@@ -1027,6 +1178,30 @@ function DashboardApp() {
             onNotify={notify}
           />
         </Suspense>
+      )}
+
+      {/* Quiet floating bottom-right Liquid Glass toast above all modals */}
+      {toast && (
+        <div
+          className="animate-toast-in glass-pill fixed bottom-5 right-6 z-[70] max-w-md px-4 py-2.5 rounded-2xl text-xs font-medium leading-snug flex items-center gap-3"
+          style={{ color: "var(--ink)" }}
+        >
+          <span className="min-w-0">{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              onClick={() => {
+                const act = toast.action;
+                setToast(null);
+                act?.onClick();
+              }}
+              className="px-2 py-1 rounded-md text-xs font-semibold cursor-pointer shrink-0"
+              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+            >
+              {toast.action.label}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

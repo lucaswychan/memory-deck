@@ -33,7 +33,9 @@ function runInstall(extraArgs = []) {
         "bash",
         [
           "-c",
-          `curl -fsSL https://raw.githubusercontent.com/lucaswychan/memory-deck/main/install.sh | bash -s -- ${extraArgs.join(" ")}`,
+          'curl -fsSL --proto "=https" --proto-redir "=https" https://raw.githubusercontent.com/lucaswychan/memory-deck/main/install.sh | bash -s -- "$@"',
+          "_",
+          ...extraArgs,
         ],
         { stdio: "inherit" }
       );
@@ -45,6 +47,7 @@ function printHelp() {
 
 Usage:
   memorydeck install                   Install or upgrade MemoryDeck.app on macOS
+  memorydeck update [--check]          Check for or install the latest verified release
   memorydeck open                      Launch MemoryDeck.app
   memorydeck init [--auto-sync]        Initialize shared memory folder (and connect detected agents)
   memorydeck auto-sync                 Detect and connect every installed AI agent

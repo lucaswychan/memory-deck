@@ -16,6 +16,7 @@ pub mod mobile_commands;
 pub mod mobile_vault;
 pub mod oauth;
 pub mod sync_git;
+pub mod updater;
 pub mod vault;
 #[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
 pub mod watcher;
@@ -185,7 +186,14 @@ pub fn run() {
                         });
                     }
                     "quit" => {
-                        app.exit(0);
+                        if crate::updater::is_install_in_flight() {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        } else {
+                            app.exit(0);
+                        }
                     }
                     _ => {}
                 })
@@ -395,6 +403,8 @@ pub fn run() {
             commands::connect_cloud_mcp_cmd,
             commands::disconnect_cloud_mcp_cmd,
             commands::sync_cloud_bidirectional_cmd,
+            commands::check_for_updates_cmd,
+            commands::install_app_update_cmd,
             commands::quit_app_cmd,
             mobile_commands::mobile_get_snapshot_cmd,
             mobile_commands::mobile_search_cmd,
@@ -411,17 +421,28 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building MemoryDeck application")
         .run(|app, event| {
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } = event
-            {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
+            match event {
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    if code.is_none() && crate::updater::is_install_in_flight() {
+                        api.prevent_exit();
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
                 }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.unminimize();
+                        let _ = win.set_focus();
+                    }
+                }
+                _ => {}
             }
         });
 }

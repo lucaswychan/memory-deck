@@ -49,6 +49,7 @@ use crate::vault::{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
+    pub app_version: String,
     pub vault_initialized: bool,
     pub config: AppConfig,
     pub manifest: AgentsManifest,
@@ -291,6 +292,7 @@ pub async fn get_dashboard_snapshot() -> Result<DashboardSnapshot, String> {
         let pending_dream_count = count_pending_proposals();
 
         Ok(DashboardSnapshot {
+            app_version: crate::updater::CURRENT_APP_VERSION.to_string(),
             vault_initialized,
             config: cfg,
             manifest,
@@ -1669,6 +1671,42 @@ pub async fn sync_cloud_bidirectional_cmd() -> Result<crate::cloud_sync::CloudSy
 }
 
 #[tauri::command]
+pub async fn check_for_updates_cmd(
+    force: Option<bool>,
+) -> Result<crate::updater::UpdateInfo, String> {
+    run_blocking(move || crate::updater::check_for_updates(force.unwrap_or(false)).map_err(err_str))
+        .await
+}
+
+#[tauri::command]
+pub async fn install_app_update_cmd(
+    app: AppHandle,
+) -> Result<crate::updater::UpdateInstallResult, String> {
+    let app_for_emit = app.clone();
+    let res = run_blocking(move || {
+        crate::updater::download_and_install_update(true, |progress| {
+            let _ = app_for_emit.emit("update-progress", &progress);
+        })
+        .map_err(err_str)
+    })
+    .await?;
+
+    if res.relaunch_scheduled {
+        let app_for_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(280));
+            app_for_exit.exit(0);
+            // Hard safety fallback in case WebKit teardown stalls beyond 1.5s
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::process::exit(0);
+        });
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 pub fn quit_app_cmd(app: AppHandle) {
-    app.exit(0);
+    if !crate::updater::is_install_in_flight() {
+        app.exit(0);
+    }
 }
