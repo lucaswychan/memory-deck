@@ -39,49 +39,58 @@ pub fn apply_macos_liquid_glass(
     transparency: u8,
     fallback_material: window_vibrancy::NSVisualEffectMaterial,
 ) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
     use window_vibrancy::{
-        apply_liquid_glass, apply_vibrancy, clear_liquid_glass, clear_vibrancy, LiquidGlassOptions,
-        NSGlassEffectViewStyle, NSVisualEffectState,
+        apply_vibrancy, clear_liquid_glass, clear_vibrancy, NSVisualEffectMaterial,
+        NSVisualEffectState,
     };
+
+    static LAST_VIBRANCY: OnceLock<Mutex<HashMap<String, (u64, u64)>>> = OnceLock::new();
+
     let style_owned = glass_style.trim().to_ascii_lowercase();
     let clamped = transparency.min(100);
-    let win_for_glass = win.clone();
-    let _ = win.with_webview(move |webview| {
-        // Idempotently clear any prior glass/vibrancy layer before re-applying
-        let _ = clear_liquid_glass(&win_for_glass);
-        let _ = clear_vibrancy(&win_for_glass);
-
-        // Embed WKWebView directly inside NSGlassEffectView.contentView per Apple AppKit HIG
-        let ns_view: &objc2_app_kit::NSView = unsafe { &*webview.inner().cast() };
-        let native_style = match style_owned.as_str() {
-            "regular" | "tinted" => NSGlassEffectViewStyle::Regular,
-            _ => NSGlassEffectViewStyle::Clear,
-        };
-        let mut opts = LiquidGlassOptions::new(native_style)
-            .radius(radius)
-            .opaque(clamped == 0)
-            .interactive(false)
-            .content_view(ns_view);
-        if style_owned == "tinted" && clamped > 0 {
-            let tint_alpha = ((100u16 - u16::from(clamped)) * 90 / 100 + 28).min(140) as u8;
-            let is_dark = matches!(win_for_glass.theme(), Ok(tauri::Theme::Dark));
-            let tint = if is_dark {
-                (14, 22, 32, tint_alpha)
-            } else {
-                (234, 242, 248, tint_alpha)
-            };
-            opts = opts.tint_color(tint);
+    // Use native NSVisualEffectView locked to NSVisualEffectState::Active instead of NSGlassEffectView:
+    // macOS 26/27 NSGlassEffectView exposes no public Active lock and forces _windowChangedKeyState
+    // subdued-to-clear flashes on every focus switch while reparenting WKWebView.
+    let material = if clamped == 0 {
+        NSVisualEffectMaterial::WindowBackground
+    } else {
+        match style_owned.as_str() {
+            "regular" => fallback_material,
+            "tinted" => NSVisualEffectMaterial::UnderWindowBackground,
+            _ => NSVisualEffectMaterial::HudWindow,
         }
-        if apply_liquid_glass(&win_for_glass, opts).is_err() && clamped > 0 {
-            // Graceful native AppKit vibrancy fallback on macOS 12-15
+    };
+
+    let key = (material as u64, radius.to_bits());
+    let label = win.label().to_string();
+    let cache = LAST_VIBRANCY.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.get(&label).copied() == Some(key) {
+            return;
+        }
+        guard.insert(label.clone(), key);
+    }
+
+    let win_for_glass = win.clone();
+    if win
+        .with_webview(move |_webview| {
+            let _ = clear_liquid_glass(&win_for_glass);
+            let _ = clear_vibrancy(&win_for_glass);
             let _ = apply_vibrancy(
                 &win_for_glass,
-                fallback_material,
+                material,
                 Some(NSVisualEffectState::Active),
                 Some(radius),
             );
+        })
+        .is_err()
+    {
+        if let Ok(mut guard) = cache.lock() {
+            guard.remove(&label);
         }
-    });
+    }
 }
 
 #[cfg(all(feature = "tauri-app", any(target_os = "ios", target_os = "android")))]
@@ -319,11 +328,16 @@ pub fn run() {
                     window_vibrancy::NSVisualEffectMaterial::Sidebar,
                 );
                 let main_clone = main_win.clone();
-                main_win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
+                let app_handle_for_focus = app.handle().clone();
+                main_win.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let _ = main_clone.hide();
                     }
+                    WindowEvent::Focused(true) => {
+                        watcher::trigger_cloud_sync_on_focus(app_handle_for_focus.clone());
+                    }
+                    _ => {}
                 });
 
                 // Safety fallback: reveal main window even if frontend boot stalls or errors

@@ -1454,21 +1454,6 @@ pub fn set_app_theme_cmd(app: AppHandle, dark: bool) -> Result<(), String> {
                 continue;
             }
             let _ = win.set_theme(Some(target_theme));
-            #[cfg(target_os = "macos")]
-            if cfg.glass_style == "tinted" {
-                let (radius, mat) = if label == "main" {
-                    (26.0, window_vibrancy::NSVisualEffectMaterial::Sidebar)
-                } else {
-                    (22.0, window_vibrancy::NSVisualEffectMaterial::Popover)
-                };
-                crate::apply_macos_liquid_glass(
-                    &win,
-                    radius,
-                    &cfg.glass_style,
-                    cfg.glass_transparency,
-                    mat,
-                );
-            }
         }
     }
     Ok(())

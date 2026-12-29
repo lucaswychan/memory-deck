@@ -89,7 +89,9 @@ export function KnowledgeGraphView({
 }: KnowledgeGraphViewProps) {
   const kb = useKeybindings();
   const [viewMode, setViewMode] = useState<"notes" | "graph">("notes");
-  const [filterType, setFilterType] = useState<"all" | "decision" | "fact" | "lesson" | "hypothesis">("all");
+  const [filterType, setFilterType] = useState<
+    "all" | "decision" | "fact" | "lesson" | "journal" | "hypothesis"
+  >("all");
   const [filterQuery, setFilterQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState<string>(
     requestedPath ?? snapshot.memory_notes[0]?.rel_path ?? snapshot.knowledge_graph.nodes[0]?.rel_path ?? ""
@@ -260,19 +262,42 @@ export function KnowledgeGraphView({
       .map(([tag]) => tag);
   }, [snapshot.memory_notes]);
 
+  const allMemoryItems = useMemo(() => {
+    const journalNotes = snapshot.journals.map((j) => ({
+      id: j.filename.replace(/\.md$/i, ""),
+      title: j.title,
+      note_type: "journal" as const,
+      status: "active" as const,
+      superseded_by: "",
+      updated_at: j.modified_at,
+      updated_by: j.agent_id,
+      machine: j.hostname,
+      tags: [j.agent_id, j.hostname].filter(Boolean),
+      rel_path: j.rel_path,
+      snippet: j.snippet,
+      confidence: "",
+      evidence: "",
+      read_count: 0,
+      last_read_at: 0,
+    }));
+    return [...snapshot.memory_notes, ...journalNotes];
+  }, [snapshot.memory_notes, snapshot.journals]);
+
   const hasHypotheses = useMemo(
     () => snapshot.memory_notes.some((n) => n.confidence === "hypothesis"),
     [snapshot.memory_notes]
   );
 
+  const hasJournals = snapshot.journals.length > 0;
+
   const selectedMemoryNote = useMemo(
-    () => snapshot.memory_notes.find((n) => n.rel_path === selectedPath) ?? null,
-    [snapshot.memory_notes, selectedPath]
+    () => allMemoryItems.find((n) => n.rel_path === selectedPath) ?? null,
+    [allMemoryItems, selectedPath]
   );
 
   const filteredNotes = useMemo(() => {
     const q = filterQuery.trim().toLowerCase().replace(/^#+/, "");
-    const list = snapshot.memory_notes.filter((n) => {
+    const list = allMemoryItems.filter((n) => {
       if (filterType === "hypothesis") {
         if (n.confidence !== "hypothesis") return false;
       } else if (filterType !== "all" && n.note_type !== filterType) {
@@ -282,6 +307,7 @@ export function KnowledgeGraphView({
       return (
         n.title.toLowerCase().includes(q) ||
         n.rel_path.toLowerCase().includes(q) ||
+        n.updated_by.toLowerCase().includes(q) ||
         n.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
@@ -292,7 +318,7 @@ export function KnowledgeGraphView({
       if (pa !== pb) return pa - pb;
       return (b.updated_at || "").localeCompare(a.updated_at || "");
     });
-  }, [snapshot.memory_notes, filterType, filterQuery, pinnedSet]);
+  }, [allMemoryItems, filterType, filterQuery, pinnedSet]);
 
   const handleSaveInlineEdit = useCallback(async (): Promise<boolean> => {
     if (!selectedPath || savingEdit || loadError) return false;
@@ -815,10 +841,20 @@ export function KnowledgeGraphView({
   };
 
   const isNonMemorySelected =
-    Boolean(selectedPath) && !snapshot.memory_notes.some((n) => n.rel_path === selectedPath);
+    Boolean(selectedPath) && !allMemoryItems.some((n) => n.rel_path === selectedPath);
   const isPinned = pinnedSet.has(selectedPath);
 
-  const noteTypeBadge = meta.type || (selectedPath.startsWith("02_memory/decisions/") ? "decision" : selectedPath.startsWith("02_memory/facts/") ? "fact" : selectedPath.startsWith("02_memory/lessons/") ? "lesson" : "note");
+  const noteTypeBadge =
+    meta.type ||
+    (selectedPath.startsWith("02_memory/decisions/")
+      ? "decision"
+      : selectedPath.startsWith("02_memory/facts/")
+      ? "fact"
+      : selectedPath.startsWith("02_memory/lessons/")
+      ? "lesson"
+      : selectedPath.startsWith("05_journals/")
+      ? "journal"
+      : "note");
 
   const renderBacklinkGroup = (label: string, paths: string[], accent = false) => {
     if (paths.length === 0) return null;
@@ -1264,9 +1300,15 @@ export function KnowledgeGraphView({
               </div>
 
               <div className="flex flex-wrap gap-0.5 text-[11px]">
-                {(hasHypotheses
-                  ? (["all", "decision", "fact", "lesson", "hypothesis"] as const)
-                  : (["all", "decision", "fact", "lesson"] as const)
+                {(
+                  [
+                    "all",
+                    "decision",
+                    "fact",
+                    "lesson",
+                    ...(hasJournals ? (["journal"] as const) : []),
+                    ...(hasHypotheses ? (["hypothesis"] as const) : []),
+                  ] as const
                 ).map((t) => (
                   <button
                     key={t}
@@ -1288,7 +1330,7 @@ export function KnowledgeGraphView({
                       fontWeight: filterType === t ? 560 : 450,
                     }}
                   >
-                    {t === "hypothesis" ? "Hypotheses" : t}
+                    {t === "hypothesis" ? "Hypotheses" : t === "journal" ? "Journals" : t}
                   </button>
                 ))}
               </div>
@@ -1365,6 +1407,9 @@ export function KnowledgeGraphView({
                       <div className="mt-0.5 text-[11px] flex items-center justify-between gap-2" style={{ color: "var(--ink-3)" }}>
                         <span className="inline-flex items-center gap-1.5 capitalize">
                           <span>{n.note_type}</span>
+                          {n.note_type === "journal" && n.updated_by && (
+                            <span className="normal-case opacity-80">· {n.updated_by}</span>
+                          )}
                           {n.confidence === "hypothesis" && (
                             <span
                               className="px-1.5 py-0 rounded text-[10px] font-medium normal-case"

@@ -2,9 +2,10 @@ use chrono::Local;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 use crate::adapter::sync_agents;
@@ -13,9 +14,35 @@ use crate::config::{expand_path, load_config};
 use crate::manifest::load_manifest;
 use crate::mcp::{index_vault_hybrid_if_changed, mark_index_dirty};
 
-const CLOUD_AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(300);
+const CLOUD_AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(60);
+const CLOUD_FOCUS_SYNC_COOLDOWN_SECS: u64 = 20;
 const CLOUD_LOCAL_PUSH_DEBOUNCE: Duration = Duration::from_secs(4);
 const CLOUD_PULL_ECHO_WINDOW_MS: u64 = 4_500;
+
+static LAST_FOCUS_CLOUD_SYNC_SECS: AtomicU64 = AtomicU64::new(0);
+
+/// Trigger a quiet, rate-limited background Cloud <-> Local pull when the user switches to MemoryDeck
+/// (at most once every 20s, emitting `vault-changed` ONLY if new cloud notes arrived).
+pub fn trigger_cloud_sync_on_focus(app: AppHandle) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_FOCUS_CLOUD_SYNC_SECS.load(Ordering::Acquire);
+    if now_secs.saturating_sub(prev) < CLOUD_FOCUS_SYNC_COOLDOWN_SECS {
+        return;
+    }
+    if LAST_FOCUS_CLOUD_SYNC_SECS
+        .compare_exchange(prev, now_secs, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let vault = PathBuf::from(load_config().vault_path);
+    if vault.is_dir() {
+        trigger_cloud_sync_background(app, vault);
+    }
+}
 
 fn is_cloud_synced_rel_path(rel: &str) -> bool {
     rel.ends_with(".md")
@@ -58,11 +85,11 @@ fn trigger_cloud_sync_background(app: AppHandle, vault: PathBuf) {
     });
 }
 
-/// Periodic background Cloud <-> Local two-way pull loop (startup warmup + every 5 min).
+/// Periodic background Cloud <-> Local two-way pull loop (startup warmup + every 60 seconds).
 pub fn start_cloud_auto_sync_loop(app: AppHandle, initial_vault: PathBuf) {
     thread::spawn(move || {
         // Short startup delay so initial UI render finishes immediately
-        thread::sleep(Duration::from_secs(15));
+        thread::sleep(Duration::from_secs(10));
         loop {
             let cfg_vault = PathBuf::from(load_config().vault_path);
             let vault_path = if cfg_vault.is_dir() {

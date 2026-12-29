@@ -98,7 +98,7 @@ export function Sidebar({
       label: "Memory",
       shortcut: kb.compact("tab_memory"),
       icon: <Network className="w-[15px] h-[15px]" strokeWidth={1.75} />,
-      badge: snapshot ? String(snapshot.memory_notes.length) : undefined,
+      badge: snapshot ? String(snapshot.memory_notes.length + snapshot.journals.length) : undefined,
       dot: memoryDirty,
     },
     {
@@ -143,7 +143,7 @@ export function Sidebar({
             MemoryDeck
           </span>
           <span data-tauri-drag-region className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
-            {snapshot?.app_version ?? "1.0.1"}
+            {snapshot?.app_version ?? "1.0.2"}
           </span>
         </div>
 
