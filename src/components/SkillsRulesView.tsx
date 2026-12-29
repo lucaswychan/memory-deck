@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ChevronDown, Plus, Save, Wrench, X } from "lucide-react";
+import { AlertCircle, ChevronDown, Plus, Save, Trash2, Wrench, X } from "lucide-react";
 import { api } from "../api";
 import type { DashboardSnapshot, ToastAction } from "../types";
 import { StatusDot } from "./AgentIcon";
@@ -180,7 +180,9 @@ export function SkillsRulesView({
   const [mode, setMode] = useState<StudioMode>("edit");
   const [pendingFileSwitch, setPendingFileSwitch] = useState<string | null>(null);
   const [diskChangedNotice, setDiskChangedNotice] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const lastSelfSaveRef = useRef<number>(0);
+  const loadReqRef = useRef(0);
   const kb = useKeybindings();
 
   const [showNewSkill, setShowNewSkill] = useState(false);
@@ -188,6 +190,8 @@ export function SkillsRulesView({
   const [newDesc, setNewDesc] = useState("");
   const [newBody, setNewBody] = useState("");
   const [creatingSkill, setCreatingSkill] = useState(false);
+  const [confirmDeleteSkill, setConfirmDeleteSkill] = useState(false);
+  const [deletingSkill, setDeletingSkill] = useState(false);
 
   const popoverRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -211,20 +215,29 @@ export function SkillsRulesView({
 
   const loadFileDirect = useCallback(
     async (relPath: string) => {
+      const reqId = ++loadReqRef.current;
       setSelectedFile(relPath);
       setShowAgentMenu(false);
+      setConfirmDeleteSkill(false);
       setPendingFileSwitch(null);
       setDiskChangedNotice(null);
+      setLoadError(null);
       if (relPath.endsWith(".yaml") || relPath.endsWith(".yml")) {
         setMode("edit");
       }
       try {
         const txt = await api.readVaultFile(relPath);
-        setContent(txt);
-        updateDirty(false);
+        if (loadReqRef.current === reqId) {
+          setContent(txt);
+          setLoadError(null);
+          updateDirty(false);
+        }
       } catch (e) {
-        setContent(`Could not load ${relPath}: ${String(e)}`);
-        updateDirty(false);
+        if (loadReqRef.current === reqId) {
+          setContent("");
+          setLoadError(`Could not load ${relPath}: ${String(e)}`);
+          updateDirty(false);
+        }
       }
     },
     [updateDirty]
@@ -285,7 +298,7 @@ export function SkillsRulesView({
   }, [vaultRevision, lastChangedPaths, selectedFile, dirty, content]);
 
   const handleSave = useCallback(async (): Promise<boolean> => {
-    if (!dirty || saving) return true;
+    if (loadError || !dirty || saving) return true;
     setSaving(true);
     try {
       lastSelfSaveRef.current = Date.now();
@@ -323,8 +336,9 @@ export function SkillsRulesView({
 
   const isMarkdownFile = selectedFile.endsWith(".md");
   const isSkillFile = selectedFile.startsWith("03_skills/") && selectedFile.endsWith("/SKILL.md");
+  const activeSkill = snapshot.skills.find((s) => s.rel_path === selectedFile) ?? null;
 
-  // Customizable shortcuts: Save, Toggle Edit/Preview, Live Split Preview, Esc dismiss
+  // Customizable shortcuts: Save, Toggle Edit/Preview, Live Split Preview, Delete Skill, Esc dismiss
   useEffect(() => {
     if (paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -337,10 +351,22 @@ export function SkillsRulesView({
       } else if (matchesBinding(e, "toggle_preview") && isMarkdownFile && !showNewSkill) {
         e.preventDefault();
         setMode((m) => (m === "edit" ? "read" : "edit"));
+      } else if (matchesBinding(e, "delete_note") && activeSkill && !showNewSkill && !dirty) {
+        const el = document.activeElement as HTMLElement | null;
+        const tag = (el?.tagName ?? "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select" || el?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+        setShowAgentMenu(false);
+        setConfirmDeleteSkill(true);
       } else if (e.key === "Escape") {
         if (showNewSkill && !creatingSkill) {
           e.preventDefault();
           setShowNewSkill(false);
+        } else if (confirmDeleteSkill && !deletingSkill) {
+          e.preventDefault();
+          setConfirmDeleteSkill(false);
         } else if (showAgentMenu) {
           e.preventDefault();
           setShowAgentMenu(false);
@@ -352,7 +378,19 @@ export function SkillsRulesView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, handleSave, isMarkdownFile, showNewSkill, creatingSkill, showAgentMenu, pendingFileSwitch]);
+  }, [
+    paletteOpen,
+    handleSave,
+    isMarkdownFile,
+    activeSkill,
+    dirty,
+    showNewSkill,
+    creatingSkill,
+    confirmDeleteSkill,
+    deletingSkill,
+    showAgentMenu,
+    pendingFileSwitch,
+  ]);
 
   // Click-outside dismissal for per-agent skill toggle popover
   useEffect(() => {
@@ -366,7 +404,6 @@ export function SkillsRulesView({
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [showAgentMenu]);
 
-  const activeSkill = snapshot.skills.find((s) => s.rel_path === selectedFile) ?? null;
   const enabledAgents = snapshot.manifest.agents.filter((a) => a.enabled);
   const hermesEnabled = snapshot.agents.some((a) => a.id === "hermes" && a.enabled);
 
@@ -400,6 +437,7 @@ export function SkillsRulesView({
     setContent(fixed);
     setSaving(true);
     try {
+      lastSelfSaveRef.current = Date.now();
       await api.writeVaultFile(selectedFile, fixed);
       updateDirty(false);
       await onRefresh();
@@ -434,6 +472,37 @@ export function SkillsRulesView({
       onNotify(String(err));
     } finally {
       setCreatingSkill(false);
+    }
+  };
+
+  const handleDeleteSkill = async () => {
+    if (!activeSkill || deletingSkill) return;
+    const targetDir = activeSkill.dir_name;
+    const targetRel = activeSkill.rel_path;
+    setDeletingSkill(true);
+    try {
+      const backupId = await api.deleteSkill(targetDir);
+      setConfirmDeleteSkill(false);
+      setShowAgentMenu(false);
+      const remaining = snapshot.skills.filter((s) => s.dir_name !== targetDir);
+      const nextFile = remaining[0]?.rel_path ?? "AGENTS.md";
+      await onRefresh();
+      await loadFileDirect(nextFile);
+      onNotify(`Deleted skill ${targetDir}`, {
+        label: "Undo",
+        onClick: () => {
+          void api
+            .restoreBackup(backupId)
+            .then(() => onRefresh())
+            .then(() => loadFileDirect(targetRel))
+            .then(() => onNotify(`Restored skill ${targetDir}`))
+            .catch((err) => onNotify(`Could not restore skill: ${String(err)}`));
+        },
+      });
+    } catch (err) {
+      onNotify(`Could not delete skill: ${String(err)}`);
+    } finally {
+      setDeletingSkill(false);
     }
   };
 
@@ -625,7 +694,7 @@ export function SkillsRulesView({
                 </button>
 
                 {showAgentMenu && (
-                  <div className="glass-panel glass-bevel absolute right-0 mt-1.5 w-56 rounded-2xl p-2 z-30 space-y-1 text-xs">
+                  <div className="glass-panel glass-bevel absolute right-0 mt-1.5 w-56 max-h-72 overflow-y-auto rounded-2xl p-2 z-30 space-y-1 text-xs">
                     <label className="px-2 py-1.5 rounded-md row-interactive flex items-center justify-between cursor-pointer font-medium">
                       <span>Enabled globally</span>
                       <input
@@ -661,9 +730,46 @@ export function SkillsRulesView({
               </div>
             )}
 
+            {activeSkill &&
+              (confirmDeleteSkill ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={deletingSkill}
+                    onClick={() => setConfirmDeleteSkill(false)}
+                    className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingSkill}
+                    onClick={() => void handleDeleteSkill()}
+                    className="h-7 px-2.5 rounded-md text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: "var(--err-solid)" }}
+                  >
+                    {deletingSkill ? "Deleting…" : "Delete skill"}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAgentMenu(false);
+                    setConfirmDeleteSkill(true);
+                  }}
+                  title={`Delete skill${kb.compact("delete_note") ? ` (${kb.compact("delete_note")})` : ""}`}
+                  aria-label="Delete skill"
+                  className="h-7 w-7 rounded-md btn-ghost inline-flex items-center justify-center cursor-pointer"
+                  style={{ color: "var(--ink-3)" }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              ))}
+
             <button
               onClick={handleSave}
-              disabled={!dirty || saving}
+              disabled={Boolean(loadError) || !dirty || saving}
               className="h-7 px-3 rounded-md text-xs font-medium btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-35"
             >
               <Save className="w-3.5 h-3.5" />
@@ -784,7 +890,28 @@ export function SkillsRulesView({
         )}
 
         {/* Shared Editorial Writing / Live Split / Preview Studio */}
-        {isMarkdownFile ? (
+        {loadError ? (
+          <div className="flex-1 flex items-center justify-center px-10 py-12">
+            <div
+              className="max-w-md rounded-xl border p-4 text-xs space-y-2"
+              style={{
+                backgroundColor: "var(--err-soft)",
+                borderColor: "var(--hairline)",
+                color: "var(--err)",
+              }}
+            >
+              <div className="font-semibold">Unable to read file</div>
+              <div className="font-mono break-words">{loadError}</div>
+              <button
+                type="button"
+                onClick={() => void loadFileDirect(selectedFile)}
+                className="h-7 px-3 rounded-md btn-subtle font-medium cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          </div>
+        ) : isMarkdownFile ? (
           <MarkdownStudio
             value={content}
             onChange={(next) => {

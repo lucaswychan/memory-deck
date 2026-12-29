@@ -62,6 +62,7 @@ export function OverviewView({
   const [showHygiene, setShowHygiene] = useState(false);
   const [pullingModel, setPullingModel] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [showAllHits, setShowAllHits] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const noteReqRef = useRef(0);
 
@@ -72,6 +73,7 @@ export function OverviewView({
 
   // Instant inline debounced search with cancellation guard
   useEffect(() => {
+    setShowAllHits(false);
     const q = query.trim();
     if (q.length < 2) {
       setSearchRes(null);
@@ -104,7 +106,7 @@ export function OverviewView({
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" && !e.defaultPrevented) {
         const modals = document.querySelectorAll('[data-modal="true"]');
         if (modals.length > 1) return;
         if (confirmDeleteDrawer && !deletingDrawer) {
@@ -290,10 +292,11 @@ export function OverviewView({
 
   const activeListPaths = useMemo(() => {
     if (query.trim().length >= 2) {
-      return (searchRes?.hits ?? []).slice(0, 6).map((h) => h.rel_path);
+      const hits = searchRes?.hits ?? [];
+      return (showAllHits ? hits : hits.slice(0, 6)).map((h) => h.rel_path);
     }
     return recentItems.map((r) => r.rel_path);
-  }, [query, searchRes, recentItems]);
+  }, [query, searchRes, showAllHits, recentItems]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -648,10 +651,24 @@ export function OverviewView({
                 {searching
                   ? "Searching…"
                   : searchRes
-                  ? `${searchRes.hits.length} matches via ${searchRes.search_mode}`
+                  ? !showAllHits && searchRes.hits.length > 6
+                    ? `Showing 6 of ${searchRes.hits.length} matches via ${searchRes.search_mode}`
+                    : `${searchRes.hits.length} matches via ${searchRes.search_mode}`
                   : "No results"}
               </span>
-              {searchRes && <span className="tabular">{searchRes.latency_ms} ms</span>}
+              <span className="flex items-center gap-2.5">
+                {searchRes && searchRes.hits.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllHits((v) => !v)}
+                    className="font-medium hover:underline cursor-pointer"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    {showAllHits ? "Show fewer" : `Show all ${searchRes.hits.length}`}
+                  </button>
+                )}
+                {searchRes && <span className="tabular">{searchRes.latency_ms} ms</span>}
+              </span>
             </div>
 
             {!searching && searchRes && searchRes.hits.length === 0 ? (
@@ -660,7 +677,7 @@ export function OverviewView({
               </div>
             ) : (
               <div className="divide-y" style={{ borderColor: "var(--hairline)" }}>
-                {searchRes?.hits.slice(0, 6).map((hit, idx) => (
+                {(showAllHits ? searchRes?.hits : searchRes?.hits.slice(0, 6))?.map((hit, idx) => (
                   <button
                     key={hit.rel_path}
                     data-selected={selectedIdx === idx}

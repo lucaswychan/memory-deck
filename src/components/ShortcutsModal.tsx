@@ -178,10 +178,11 @@ export function ShortcutsPanel({
       if (e.key === "Escape") {
         if (conflict) {
           e.preventDefault();
-          e.stopPropagation();
+          e.stopImmediatePropagation();
           setConflict(null);
         } else if (onClose) {
           e.preventDefault();
+          e.stopImmediatePropagation();
           onClose();
         }
       }

@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 export const MAX_OAUTH_STATE_LEN = 16384;
 export const MAX_OAUTH_CLIENT_ID_LEN = 2048;
 export const MAX_OAUTH_REDIRECT_URI_LEN = 4096;
@@ -150,4 +152,39 @@ export function buildOAuthRedirectUrl(redirectUri, code, state) {
     target.searchParams.set("state", state);
   }
   return target.toString();
+}
+
+/**
+ * Resolve the real client IP without trusting attacker-prepended X-Forwarded-For values.
+ * Google Cloud Run appends the verified client IP to the END of X-Forwarded-For.
+ */
+export function resolveClientIp(req, isCloudRun = Boolean(process.env.K_SERVICE)) {
+  if (isCloudRun) {
+    const xff = String(req?.headers?.["x-forwarded-for"] || "");
+    const parts = xff
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return req?.socket?.remoteAddress || "unknown";
+}
+
+/**
+ * Convert arbitrary titles (including CJK / non-ASCII) into a deterministic filesystem-safe slug
+ * without colliding on a static `"note"` filename.
+ */
+export function sanitizeSlugWithHash(raw, fallback = "note") {
+  const input = String(raw || "").trim();
+  const cleaned = input
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120);
+  if (cleaned) return cleaned;
+  if (input) {
+    const hash = crypto.createHash("sha256").update(input).digest("hex").slice(0, 8);
+    return `note-${hash}`;
+  }
+  return fallback;
 }

@@ -542,7 +542,8 @@ fn evaluate_agent(
     }
 }
 
-/// Reject sensitive OS / shell / credential target paths so a tampered manifest cannot overwrite them.
+/// Reject sensitive OS / shell / credential target paths (including symlinked ancestors)
+/// so a tampered synced manifest cannot overwrite sensitive host files.
 fn validate_agent_target_path(target: &Path) -> Result<()> {
     let raw = target.to_string_lossy();
     if raw.trim().is_empty() || raw.contains('\0') {
@@ -553,44 +554,96 @@ fn validate_agent_target_path(target: &Path) -> Result<()> {
             anyhow::bail!("Target path cannot contain '..': {}", target.display());
         }
     }
+
+    // Resolve deepest existing ancestor to prevent symlinked directory escapes
+    let mut resolved = target.to_path_buf();
+    let mut suffix_parts: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = Some(target);
+    while let Some(p) = cur {
+        if p.exists() {
+            if let Ok(canon) = fs::canonicalize(p) {
+                let mut rebuilt = canon;
+                for part in suffix_parts.iter().rev() {
+                    rebuilt.push(part);
+                }
+                resolved = rebuilt;
+            }
+            break;
+        }
+        if let Some(name) = p.file_name() {
+            suffix_parts.push(name.to_os_string());
+        }
+        cur = p.parent();
+    }
+
     let home = crate::config::home_dir();
-    let blocked_prefixes = [
-        home.join(".ssh"),
-        home.join(".gnupg"),
-        home.join(".aws"),
-        home.join("Library/LaunchAgents"),
-        home.join("Library/LaunchDaemons"),
-        std::path::PathBuf::from("/etc"),
-        std::path::PathBuf::from("/System"),
-        std::path::PathBuf::from("/usr"),
-        std::path::PathBuf::from("/bin"),
-        std::path::PathBuf::from("/sbin"),
-    ];
-    for bp in &blocked_prefixes {
-        if target.starts_with(bp) {
-            anyhow::bail!("Refusing to modify protected path: {}", target.display());
+    let canon_home = fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+
+    let check_candidate = |candidate: &Path, h: &Path| -> Result<()> {
+        let exact_blocked = [
+            h.to_path_buf(),
+            h.join("Documents"),
+            h.join("Desktop"),
+            h.join("Downloads"),
+            h.join("Library"),
+        ];
+        for ex in &exact_blocked {
+            if candidate == ex {
+                anyhow::bail!("Refusing to modify top-level directory: {}", target.display());
+            }
         }
-    }
-    if let Some(fname) = target.file_name().and_then(|n| n.to_str()) {
-        if matches!(
-            fname,
-            ".zshrc"
-                | ".zshenv"
-                | ".zprofile"
-                | ".bashrc"
-                | ".bash_profile"
-                | ".profile"
-                | "authorized_keys"
-                | "id_rsa"
-                | "id_ed25519"
-        ) {
-            anyhow::bail!("Refusing to modify sensitive startup/key file: {}", target.display());
+        let blocked_prefixes = [
+            h.join(".ssh"),
+            h.join(".gnupg"),
+            h.join(".aws"),
+            h.join(".memorydeck"),
+            h.join(".config/git"),
+            h.join("Library/LaunchAgents"),
+            h.join("Library/LaunchDaemons"),
+            std::path::PathBuf::from("/etc"),
+            std::path::PathBuf::from("/private/etc"),
+            std::path::PathBuf::from("/System"),
+            std::path::PathBuf::from("/usr"),
+            std::path::PathBuf::from("/bin"),
+            std::path::PathBuf::from("/sbin"),
+        ];
+        for bp in &blocked_prefixes {
+            if candidate.starts_with(bp) {
+                anyhow::bail!("Refusing to modify protected path: {}", target.display());
+            }
         }
-    }
+        if let Some(fname) = candidate.file_name().and_then(|n| n.to_str()) {
+            if matches!(
+                fname,
+                ".zshrc"
+                    | ".zshenv"
+                    | ".zprofile"
+                    | ".bashrc"
+                    | ".bash_profile"
+                    | ".profile"
+                    | ".gitconfig"
+                    | ".netrc"
+                    | ".npmrc"
+                    | ".curlrc"
+                    | "authorized_keys"
+                    | "id_rsa"
+                    | "id_ed25519"
+            ) {
+                anyhow::bail!(
+                    "Refusing to modify sensitive startup/credential file: {}",
+                    target.display()
+                );
+            }
+        }
+        Ok(())
+    };
+
+    check_candidate(target, &home)?;
+    check_candidate(&resolved, &canon_home)?;
     Ok(())
 }
 
-/// Safely replace a path with a symlink after backing up any existing file or mismatched symlink.
+/// Safely replace a path with a symlink after backing up any existing file, symlink, or directory.
 fn ensure_symlink(
     source: &Path,
     target: &Path,
@@ -615,15 +668,25 @@ fn ensure_symlink(
                     target.display()
                 );
             }
-            // Back up existing duplicate skill directory before replacing with symlink
-            let dir_backup = backup
-                .root
-                .join("dirs")
-                .join(target.file_name().unwrap_or_default());
-            if let Some(parent) = dir_backup.parent() {
-                crate::config::ensure_private_dir(parent)?;
+            // Refuse deleting non-empty directories unless all files are backed up in BackupSession
+            let mut found_files = 0usize;
+            for entry in walkdir::WalkDir::new(target).follow_links(false).into_iter() {
+                let entry = entry?;
+                if entry.path() == target {
+                    continue;
+                }
+                let ft = entry.file_type();
+                if ft.is_file() || ft.is_symlink() {
+                    found_files += 1;
+                    backup.backup_target(entry.path())?;
+                }
             }
-            copy_dir_recursive(target, &dir_backup)?;
+            if found_files > 0 && backup.entry_count() == 0 {
+                anyhow::bail!(
+                    "Refused to replace directory {} without backup",
+                    target.display()
+                );
+            }
             fs::remove_dir_all(target)?;
         }
     }
@@ -635,21 +698,6 @@ fn ensure_symlink(
         )
     })?;
     Ok(true)
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let dst_path = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &dst_path)?;
-        } else if ty.is_file() {
-            fs::copy(entry.path(), dst_path)?;
-        }
-    }
-    Ok(())
 }
 
 pub fn sync_agents(
@@ -837,7 +885,7 @@ pub fn sync_agents(
             "dir_symlink" => {
                 for raw_dir in &agent.skills_mapping.targets {
                     let dst = expand_path(raw_dir, Some(vault_path));
-                    match ensure_symlink(&skills_root, &dst, &mut backup, true) {
+                    match ensure_symlink(&skills_root, &dst, &mut backup, false) {
                         Ok(_) => logs.push(SyncActionLog {
                             agent_id: agent.id.clone(),
                             category: "skills".to_string(),
@@ -862,6 +910,15 @@ pub fn sync_agents(
                 let skills_str = skills_root.to_string_lossy().to_string();
                 for raw_file in &agent.skills_mapping.targets {
                     let target = expand_path(raw_file, Some(vault_path));
+                    if let Err(e) = validate_agent_target_path(&target) {
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "skills".to_string(),
+                            status: "error".to_string(),
+                            message: e.to_string(),
+                        });
+                        continue;
+                    }
                     if let Some(parent) = target.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
@@ -925,26 +982,35 @@ pub fn sync_agents(
                     });
                 } else if let Some(target_raw) = agent.memory_mapping.memory_target.as_deref() {
                     let target = expand_path(target_raw, Some(vault_path));
-                    if let Some(parent) = target.parent() {
-                        let _ = fs::create_dir_all(parent);
+                    if let Err(e) = validate_agent_target_path(&target) {
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "memory".to_string(),
+                            status: "error".to_string(),
+                            message: e.to_string(),
+                        });
+                    } else {
+                        if let Some(parent) = target.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        let existing = fs::read_to_string(&target).unwrap_or_default();
+                        let next = format!("{h_mem}\n");
+                        if existing != next {
+                            let _ = backup.backup_target(&target);
+                            let _ = fs::write(&target, next);
+                        }
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "memory".to_string(),
+                            status: "ok".to_string(),
+                            message: format!(
+                                "Compiled MEMORY.md ({}/{} chars) -> {}",
+                                h_mem.chars().count(),
+                                mem_limit,
+                                target.display()
+                            ),
+                        });
                     }
-                    let existing = fs::read_to_string(&target).unwrap_or_default();
-                    let next = format!("{h_mem}\n");
-                    if existing != next {
-                        let _ = backup.backup_target(&target);
-                        let _ = fs::write(&target, next);
-                    }
-                    logs.push(SyncActionLog {
-                        agent_id: agent.id.clone(),
-                        category: "memory".to_string(),
-                        status: "ok".to_string(),
-                        message: format!(
-                            "Compiled MEMORY.md ({}/{} chars) -> {}",
-                            h_mem.chars().count(),
-                            mem_limit,
-                            target.display()
-                        ),
-                    });
                 }
 
                 if h_usr.chars().count() > usr_limit {
@@ -960,56 +1026,74 @@ pub fn sync_agents(
                     });
                 } else if let Some(target_raw) = agent.memory_mapping.user_target.as_deref() {
                     let target = expand_path(target_raw, Some(vault_path));
-                    if let Some(parent) = target.parent() {
-                        let _ = fs::create_dir_all(parent);
+                    if let Err(e) = validate_agent_target_path(&target) {
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "memory".to_string(),
+                            status: "error".to_string(),
+                            message: e.to_string(),
+                        });
+                    } else {
+                        if let Some(parent) = target.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        let existing = fs::read_to_string(&target).unwrap_or_default();
+                        let next = format!("{h_usr}\n");
+                        if existing != next {
+                            let _ = backup.backup_target(&target);
+                            let _ = fs::write(&target, next);
+                        }
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "memory".to_string(),
+                            status: "ok".to_string(),
+                            message: format!(
+                                "Compiled USER.md ({}/{} chars) -> {}",
+                                h_usr.chars().count(),
+                                usr_limit,
+                                target.display()
+                            ),
+                        });
                     }
-                    let existing = fs::read_to_string(&target).unwrap_or_default();
-                    let next = format!("{h_usr}\n");
-                    if existing != next {
-                        let _ = backup.backup_target(&target);
-                        let _ = fs::write(&target, next);
-                    }
-                    logs.push(SyncActionLog {
-                        agent_id: agent.id.clone(),
-                        category: "memory".to_string(),
-                        status: "ok".to_string(),
-                        message: format!(
-                            "Compiled USER.md ({}/{} chars) -> {}",
-                            h_usr.chars().count(),
-                            usr_limit,
-                            target.display()
-                        ),
-                    });
                 }
             }
             "pointer_note" => {
                 if let Some(target_raw) = agent.memory_mapping.memory_target.as_deref() {
                     let target = expand_path(target_raw, Some(vault_path));
-                    if let Some(parent) = target.parent() {
-                        let _ = fs::create_dir_all(parent);
+                    if let Err(e) = validate_agent_target_path(&target) {
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "memory".to_string(),
+                            status: "error".to_string(),
+                            message: e.to_string(),
+                        });
+                    } else {
+                        if let Some(parent) = target.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        let content = format!(
+                            "# Shared MemoryDeck Pointer\n\n\
+                             - **Shared Memory Folder:** `{}`\n\
+                             - **Search First:** Query the `{}` MCP server before reading raw notes.\n\
+                             - **Root Facts & Profile:** `MEMORY.md`, `USER.md`, `04_progress/active_context.md`\n\
+                             - **Atomic Claims:** `04_progress/claims/<task_id>.md`\n\
+                             - **Session Journals:** `05_journals/<hostname>/{}/YYYY_MM_DD_<topic>.md`\n",
+                            vault_path.display(),
+                            manifest.mcp_server.server_id,
+                            agent.id
+                        );
+                        let existing = fs::read_to_string(&target).unwrap_or_default();
+                        if existing != content {
+                            let _ = backup.backup_target(&target);
+                            let _ = fs::write(&target, content);
+                        }
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "memory".to_string(),
+                            status: "ok".to_string(),
+                            message: format!("Synced memory pointer -> {}", target.display()),
+                        });
                     }
-                    let content = format!(
-                        "# Shared MemoryDeck Pointer\n\n\
-                         - **Shared Memory Folder:** `{}`\n\
-                         - **Search First:** Query the `{}` MCP server before reading raw notes.\n\
-                         - **Root Facts & Profile:** `MEMORY.md`, `USER.md`, `04_progress/active_context.md`\n\
-                         - **Atomic Claims:** `04_progress/claims/<task_id>.md`\n\
-                         - **Session Journals:** `05_journals/<hostname>/{}/YYYY_MM_DD_<topic>.md`\n",
-                        vault_path.display(),
-                        manifest.mcp_server.server_id,
-                        agent.id
-                    );
-                    let existing = fs::read_to_string(&target).unwrap_or_default();
-                    if existing != content {
-                        let _ = backup.backup_target(&target);
-                        let _ = fs::write(&target, content);
-                    }
-                    logs.push(SyncActionLog {
-                        agent_id: agent.id.clone(),
-                        category: "memory".to_string(),
-                        status: "ok".to_string(),
-                        message: format!("Synced memory pointer -> {}", target.display()),
-                    });
                 }
             }
             _ => {}
@@ -1283,5 +1367,26 @@ mod tests {
         assert!(fs::read_to_string(&yaml_cfg).unwrap().contains("# hermes comment"));
         assert!(fs::read_to_string(&yaml_cfg).unwrap().contains("notion:"));
         assert!(fs::read_to_string(&json_cfg).unwrap().contains("existingKey"));
+    }
+
+    #[test]
+    fn test_validate_agent_target_path_blocks_sensitive_and_symlink_escapes() {
+        let home = crate::config::home_dir();
+        assert!(validate_agent_target_path(&home.join(".ssh/authorized_keys")).is_err());
+        assert!(validate_agent_target_path(&home.join(".gitconfig")).is_err());
+        assert!(validate_agent_target_path(&home.join(".config/git/config")).is_err());
+        assert!(validate_agent_target_path(&home.join(".memorydeck/config.json")).is_err());
+        assert!(validate_agent_target_path(&home.join(".netrc")).is_err());
+        assert!(validate_agent_target_path(&home.join("Documents")).is_err());
+        assert!(validate_agent_target_path(&home).is_err());
+        assert!(validate_agent_target_path(&home.join(".claude/../.ssh/config")).is_err());
+
+        #[cfg(unix)]
+        {
+            let tmp = tempdir().unwrap();
+            let escape_dir = tmp.path().join("sneaky");
+            std::os::unix::fs::symlink(Path::new("/etc"), &escape_dir).unwrap();
+            assert!(validate_agent_target_path(&escape_dir.join("hosts")).is_err());
+        }
     }
 }

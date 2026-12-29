@@ -29,8 +29,11 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSe
   const [mergedDraft, setMergedDraft] = useState("");
   const [showNewLock, setShowNewLock] = useState(false);
   const [newTaskId, setNewTaskId] = useState("");
-  const [newAgent, setNewAgent] = useState("antigravity");
+  const defaultAgentId =
+    snapshot.agents.find((a) => a.enabled)?.id ?? snapshot.agents[0]?.id ?? "codex";
+  const [newAgent, setNewAgent] = useState(defaultAgentId);
   const [confirmRemoveLock, setConfirmRemoveLock] = useState<string | null>(null);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
 
   const [readingJournalPath, setReadingJournalPath] = useState<string | null>(null);
   const [readingJournalContent, setReadingJournalContent] = useState("");
@@ -148,7 +151,8 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSe
 
   const handleResolveConflict = async (mode: "keep_local" | "keep_conflict" | "save_merged") => {
     const c = snapshot.conflicts[safeConflictIdx];
-    if (!c) return;
+    if (!c || resolvingConflict) return;
+    setResolvingConflict(true);
     try {
       const res = await api.resolveConflict(
         c.conflict_rel_path,
@@ -160,6 +164,8 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSe
       onNotify(res);
     } catch (err) {
       onNotify(String(err));
+    } finally {
+      setResolvingConflict(false);
     }
   };
 
@@ -340,7 +346,10 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSe
               </form>
               <div className="text-[11.5px] flex items-center justify-between" style={{ color: "var(--ink-3)" }}>
                 <span>
-                  Auto snapshots: {snapshot.git.auto_snapshot_enabled ? `Every ${snapshot.git.auto_snapshot_interval_minutes}m` : "Off"} · Nightly Dream: {snapshot.config.auto_dream_enabled ? "On" : "Off"}
+                  Auto snapshots: {snapshot.git.auto_snapshot_enabled ? `Every ${snapshot.git.auto_snapshot_interval_minutes}m` : "Off"} · Daily Dream:{" "}
+                  {snapshot.config.auto_dream_enabled
+                    ? `${String(snapshot.config.auto_dream_hour ?? 3).padStart(2, "0")}:${String(snapshot.config.auto_dream_minute ?? 30).padStart(2, "0")} HKT`
+                    : "Off"}
                 </span>
                 {onOpenSettings && (
                   <button

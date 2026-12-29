@@ -73,6 +73,12 @@ const TRANSPARENCY_PRESETS = [
   { label: "Crystal", value: 100 },
 ];
 
+function formatDreamTime(hour: number, minute: number): string {
+  const h = Math.max(0, Math.min(23, Math.trunc(Number.isFinite(hour) ? hour : 3)));
+  const m = Math.max(0, Math.min(59, Math.trunc(Number.isFinite(minute) ? minute : 30)));
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
 export function SettingsModal({
   snapshot,
   initialSection = "appearance",
@@ -108,6 +114,8 @@ export function SettingsModal({
   // Dream settings state
   const [dreamBrief, setDreamBrief] = useState<DreamBrief | null>(null);
   const [selectedDreamAgent, setSelectedDreamAgent] = useState(snapshot.config.dream_agent ?? "");
+  const [dreamHour, setDreamHour] = useState(snapshot.config.auto_dream_hour ?? 3);
+  const [dreamMinute, setDreamMinute] = useState(snapshot.config.auto_dream_minute ?? 30);
 
   useEffect(() => {
     setSection(initialSection);
@@ -118,6 +126,8 @@ export function SettingsModal({
     setSyncthingUrl(snapshot.config.syncthing_url);
     setIntervalMins(snapshot.git.auto_snapshot_interval_minutes || 30);
     setSelectedDreamAgent(snapshot.config.dream_agent ?? "");
+    setDreamHour(snapshot.config.auto_dream_hour ?? 3);
+    setDreamMinute(snapshot.config.auto_dream_minute ?? 30);
   }, [snapshot.config, snapshot.git.auto_snapshot_interval_minutes]);
 
   useEffect(() => {
@@ -144,8 +154,9 @@ export function SettingsModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !recordingShortcut) {
+      if (e.key === "Escape" && !recordingShortcut && !e.defaultPrevented) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
       }
     };
@@ -209,18 +220,58 @@ export function SettingsModal({
     }
   };
 
-  const handleToggleAutoDream = async (enabled: boolean) => {
+  const handleToggleAutoDream = async (
+    enabled: boolean,
+    customHour?: number,
+    customMinute?: number,
+    timeOnlyChange = false
+  ) => {
+    const h = customHour ?? dreamHour;
+    const m = customMinute ?? dreamMinute;
+    const label = formatDreamTime(h, m);
     try {
-      await api.toggleAutoDream(enabled);
+      await api.toggleAutoDream(enabled, h, m);
       await onRefresh();
-      onNotify(
-        enabled
-          ? "Enabled nightly consolidation check (03:30 HKT)"
-          : "Disabled nightly consolidation check"
-      );
+      if (timeOnlyChange) {
+        onNotify(
+          enabled
+            ? `Updated consolidation schedule to ${label} HKT`
+            : `Saved consolidation time (${label} HKT)`
+        );
+      } else {
+        onNotify(
+          enabled
+            ? `Enabled daily consolidation check (${label} HKT)`
+            : "Disabled daily consolidation check"
+        );
+      }
     } catch (err) {
       onNotify(String(err));
     }
+  };
+
+  const handleDreamTimeChange = (raw: string) => {
+    const parts = raw.split(":");
+    if (parts.length !== 2) return;
+    const h = Number(parts[0]);
+    const m = Number(parts[1]);
+    if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+      return;
+    }
+    setDreamHour(h);
+    setDreamMinute(m);
+  };
+
+  const commitDreamTimeIfChanged = () => {
+    const savedHour = snapshot.config.auto_dream_hour ?? 3;
+    const savedMinute = snapshot.config.auto_dream_minute ?? 30;
+    if (dreamHour === savedHour && dreamMinute === savedMinute) return;
+    void handleToggleAutoDream(
+      Boolean(snapshot.config.auto_dream_enabled),
+      dreamHour,
+      dreamMinute,
+      true
+    );
   };
 
   const handleSelectDreamAgent = async (agentId: string) => {
@@ -1007,30 +1058,47 @@ export function SettingsModal({
                   </section>
 
                   <section
-                    className="pt-5 border-t flex items-center justify-between gap-4"
+                    className="pt-5 border-t flex flex-wrap items-center justify-between gap-4"
                     style={{ borderColor: "var(--hairline)" }}
                   >
-                    <div>
-                      <div className="text-xs font-semibold">
-                        Nightly consolidation check (03:30 HKT)
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold tabular">
+                        Daily consolidation check ({formatDreamTime(dreamHour, dreamMinute)} HKT)
                       </div>
                       <div className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
                         Stages link repairs and drift proposals locally without modifying notes automatically
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      disabled={!isPrimary}
-                      aria-checked={Boolean(snapshot.config.auto_dream_enabled)}
-                      data-checked={Boolean(snapshot.config.auto_dream_enabled)}
-                      onClick={() =>
-                        void handleToggleAutoDream(!snapshot.config.auto_dream_enabled)
-                      }
-                      className="switch-track shrink-0 disabled:opacity-45"
-                    >
-                      <span className="switch-thumb" />
-                    </button>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <input
+                        type="time"
+                        aria-label="Daily consolidation time"
+                        disabled={!isPrimary}
+                        value={formatDreamTime(dreamHour, dreamMinute)}
+                        onChange={(e) => handleDreamTimeChange(e.target.value)}
+                        onBlur={commitDreamTimeIfChanged}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="h-7 px-2.5 rounded-full text-xs font-mono tabular btn-subtle cursor-pointer disabled:opacity-45"
+                        style={{ color: "var(--ink)" }}
+                      />
+                      <button
+                        type="button"
+                        role="switch"
+                        disabled={!isPrimary}
+                        aria-checked={Boolean(snapshot.config.auto_dream_enabled)}
+                        data-checked={Boolean(snapshot.config.auto_dream_enabled)}
+                        onClick={() =>
+                          void handleToggleAutoDream(!snapshot.config.auto_dream_enabled)
+                        }
+                        className="switch-track shrink-0 disabled:opacity-45"
+                      >
+                        <span className="switch-thumb" />
+                      </button>
+                    </div>
                   </section>
                 </>
               )}

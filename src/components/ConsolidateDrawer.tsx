@@ -68,7 +68,9 @@ export function ConsolidateDrawer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        const modals = document.querySelectorAll('[data-modal="true"]');
+        if (modals.length > 1) return;
         e.preventDefault();
         onClose();
       }

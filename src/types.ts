@@ -15,6 +15,8 @@ export interface AppConfig {
   auto_snapshot_enabled: boolean;
   auto_snapshot_interval_minutes: number;
   auto_dream_enabled?: boolean;
+  auto_dream_hour?: number;
+  auto_dream_minute?: number;
   dream_agent?: string;
   syncthing_url: string;
   pinned_paths?: string[];
@@ -345,6 +347,8 @@ export interface DreamBrief {
   available_dream_agents?: DreamAgentOption[];
   preferred_dream_agent?: string;
   auto_dream_enabled: boolean;
+  auto_dream_hour?: number;
+  auto_dream_minute?: number;
   is_primary_mac: boolean;
 }
 

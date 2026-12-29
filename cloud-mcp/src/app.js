@@ -155,15 +155,24 @@ async function ensureSignedIn() {
   }
 }
 
+function fnv1aHex(str) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 function sanitizeSlug(raw) {
-  return (
-    String(raw || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 120) || "note"
-  );
+  const input = String(raw || "").trim();
+  const cleaned = input
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120);
+  if (cleaned) return cleaned;
+  return input ? `note-${fnv1aHex(input)}` : "note";
 }
 
 function computeRelPath(kind, slug) {

@@ -1,12 +1,22 @@
+function fnv1aHex(str: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 export function slugifyTitle(raw: string, maxLen = 56): string {
-  const cleaned = raw
-    .trim()
+  const input = raw.trim();
+  const cleaned = input
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, maxLen)
     .replace(/-+$/g, "");
-  return cleaned;
+  if (cleaned) return cleaned;
+  return input ? `note-${fnv1aHex(input)}` : "";
 }
 
 export function extractNoteTitle(raw: string, relPath: string): { title: string; bodyWithoutDupH1: string } {

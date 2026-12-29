@@ -42,9 +42,9 @@ use crate::sync_git::{
 };
 use crate::vault::{
     bootstrap_fresh_vault, compute_budget_metrics, create_claim, create_vault_skill,
-    delete_vault_note, read_vault_file, release_claim, scan_claims, scan_journals,
-    scan_memory_notes, scan_skills, scan_sources, write_vault_file, BudgetMetrics, JournalEntry,
-    MemoryNote, SkillEntry, TaskClaim,
+    delete_vault_note, delete_vault_skill, read_vault_file, release_claim, scan_claims,
+    scan_journals, scan_memory_notes, scan_skills, scan_sources, write_vault_file, BudgetMetrics,
+    JournalEntry, MemoryNote, SkillEntry, TaskClaim,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -580,10 +580,14 @@ pub async fn pull_ollama_model_cmd(model: String) -> Result<String, String> {
 #[tauri::command]
 pub async fn set_mcp_engine_cmd(engine: String) -> Result<AgentsManifest, String> {
     run_blocking(move || {
+        let clean = engine.trim();
+        if !matches!(clean, "memorydeck-fts5" | "basic-memory" | "remote-http") {
+            return Err(format!("Unsupported MCP engine '{clean}'"));
+        }
         let cfg = load_config();
         let vault = PathBuf::from(&cfg.vault_path);
         let mut manifest = load_manifest(&vault).map_err(err_str)?;
-        manifest.mcp_server.engine = engine;
+        manifest.mcp_server.engine = clean.to_string();
         save_manifest(&vault, &manifest).map_err(err_str)?;
         Ok(manifest)
     })
@@ -657,13 +661,80 @@ pub async fn create_skill_cmd(
 }
 
 #[tauri::command]
+pub async fn delete_skill_cmd(skill_dir_name: String) -> Result<String, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let repo = PathBuf::from(&cfg.repo_path);
+        let clean_name = skill_dir_name.trim().to_string();
+        let backup_id = delete_vault_skill(&vault, &clean_name).map_err(err_str)?;
+        mark_index_dirty();
+        if let Ok(mut manifest) = load_manifest(&vault) {
+            let mut changed = false;
+            let before_global = manifest.global_disabled_skills.len();
+            manifest.global_disabled_skills.retain(|s| s != &clean_name);
+            if manifest.global_disabled_skills.len() != before_global {
+                changed = true;
+            }
+            for agent in &mut manifest.agents {
+                let before = agent.skills_mapping.disabled_skills.len();
+                agent
+                    .skills_mapping
+                    .disabled_skills
+                    .retain(|s| s != &clean_name);
+                if agent.skills_mapping.disabled_skills.len() != before {
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = save_manifest(&vault, &manifest);
+            }
+            // Prune dangling per-skill symlinks across ALL agents (including paused ones)
+            let skills_root = vault.join("03_skills");
+            for agent in &manifest.agents {
+                if agent.skills_mapping.mode != "per_skill_symlink" {
+                    continue;
+                }
+                for raw_dir in &agent.skills_mapping.targets {
+                    let link_path = expand_path(raw_dir, Some(&vault)).join(&clean_name);
+                    if let Ok(meta) = std::fs::symlink_metadata(&link_path) {
+                        if meta.file_type().is_symlink() {
+                            if let Ok(target) = std::fs::read_link(&link_path) {
+                                if target.starts_with(&skills_root) {
+                                    let _ = std::fs::remove_file(&link_path);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = sync_agents(&vault, Some(&repo), &manifest, None);
+            let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+            let _ = index_vault_hybrid_if_changed(
+                &vault,
+                &index_dir,
+                Some(&manifest.mcp_server.ollama_url),
+                Some(&manifest.mcp_server.embedding_model),
+            );
+        }
+        Ok(backup_id)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn restore_backup_cmd(backup_id: String) -> Result<Vec<String>, String> {
     run_blocking(move || {
         let restored = restore_backup(&backup_id).map_err(err_str)?;
         mark_index_dirty();
         let cfg = load_config();
         let vault = PathBuf::from(&cfg.vault_path);
+        let repo = PathBuf::from(&cfg.repo_path);
         if let Ok(manifest) = load_manifest(&vault) {
+            let restored_skill = restored.iter().any(|p| p.contains("/03_skills/"));
+            if restored_skill {
+                let _ = sync_agents(&vault, Some(&repo), &manifest, None);
+            }
             let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
             let _ = index_vault_hybrid_if_changed(
                 &vault,
@@ -967,15 +1038,33 @@ pub async fn export_bootstrap_script_cmd() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn update_app_config_cmd(mut config: AppConfig) -> Result<AppConfig, String> {
+pub async fn update_app_config_cmd(config: AppConfig) -> Result<AppConfig, String> {
     run_blocking(move || {
-        // Switching to Companion Mac must cleanly unload any active Git Historian LaunchAgent
-        if config.machine_role == MachineRole::SecondaryNode && config.auto_snapshot_enabled {
-            let mins = config.auto_snapshot_interval_minutes;
-            let _ = set_auto_snapshot(&mut config, false, mins);
+        // Merge only general settings onto a fresh disk config so concurrent theme/glass/dream edits are never clobbered
+        let mut disk_cfg = load_config();
+        let clean_vault = config.vault_path.trim();
+        if !clean_vault.is_empty() {
+            disk_cfg.vault_path = clean_vault.to_string();
         }
-        save_config(&config).map_err(err_str)?;
-        Ok(config)
+        disk_cfg.repo_path = config.repo_path.trim().to_string();
+        let clean_st = config.syncthing_url.trim();
+        if !clean_st.is_empty() {
+            disk_cfg.syncthing_url = clean_st.to_string();
+        }
+        disk_cfg.machine_role = config.machine_role;
+
+        // Switching to Companion Mac must cleanly unload both Git Historian and Dream LaunchAgents
+        if disk_cfg.machine_role == MachineRole::SecondaryNode {
+            if disk_cfg.auto_snapshot_enabled {
+                let mins = disk_cfg.auto_snapshot_interval_minutes;
+                let _ = set_auto_snapshot(&mut disk_cfg, false, mins);
+            }
+            if disk_cfg.auto_dream_enabled {
+                let _ = set_auto_dream(&mut disk_cfg, false, None, None);
+            }
+        }
+        save_config(&disk_cfg).map_err(err_str)?;
+        Ok(disk_cfg)
     })
     .await
 }
@@ -1311,10 +1400,14 @@ pub async fn set_dream_agent_cmd(agent_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn toggle_auto_dream_cmd(enabled: bool) -> Result<bool, String> {
+pub async fn toggle_auto_dream_cmd(
+    enabled: bool,
+    hour: Option<u8>,
+    minute: Option<u8>,
+) -> Result<bool, String> {
     run_blocking(move || {
         let mut cfg = load_config();
-        set_auto_dream(&mut cfg, enabled).map_err(err_str)
+        set_auto_dream(&mut cfg, enabled, hour, minute).map_err(err_str)
     })
     .await
 }

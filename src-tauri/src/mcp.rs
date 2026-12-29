@@ -745,14 +745,24 @@ fn ollama_embed_text(ollama_url: &str, model: &str, text: &str) -> Result<Vec<f3
 
 /// Pull an Ollama embedding model cleanly (1-click upgrade in MemoryDeck UI).
 pub fn pull_ollama_model(model: &str) -> Result<String> {
+    let clean = model.trim();
+    if clean.is_empty()
+        || clean.len() > 128
+        || clean.starts_with('-')
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+    {
+        anyhow::bail!("Invalid Ollama model name");
+    }
     let ollama = resolve_binary_abs("ollama")
         .context("Ollama CLI not found on this Mac (install from https://ollama.com)")?;
-    let out = Command::new(ollama).args(["pull", model]).output()?;
+    let out = Command::new(ollama).args(["pull", clean]).output()?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("ollama pull {model} failed: {stderr}");
+        anyhow::bail!("ollama pull {clean} failed: {stderr}");
     }
-    Ok(format!("Pulled local embedding model '{model}' successfully"))
+    Ok(format!("Pulled local embedding model '{clean}' successfully"))
 }
 
 const SQLITE_SCHEMA_VERSION: i64 = 3;

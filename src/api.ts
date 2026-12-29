@@ -59,6 +59,8 @@ export const api = {
     invoke<SyncReport>("toggle_skill_cmd", { skillName, agentId, enabled }),
   createSkill: (slug: string, description: string, body: string) =>
     invoke<string>("create_skill_cmd", { slug, description, body }),
+  deleteSkill: (skillDirName: string) =>
+    invoke<string>("delete_skill_cmd", { skillDirName }),
   restoreBackup: (backupId: string) => invoke<string[]>("restore_backup_cmd", { backupId }),
   readVaultFile: (relPath: string) => invoke<string>("read_vault_file_cmd", { relPath }),
   writeVaultFile: (relPath: string, content: string) =>
@@ -138,8 +140,12 @@ export const api = {
     invoke<DreamProposal>("draft_dream_with_agent_cmd", { agentId: agentId ?? null }),
   setDreamAgent: (agentId: string) =>
     invoke<string>("set_dream_agent_cmd", { agentId }),
-  toggleAutoDream: (enabled: boolean) =>
-    invoke<boolean>("toggle_auto_dream_cmd", { enabled }),
+  toggleAutoDream: (enabled: boolean, hour?: number, minute?: number) =>
+    invoke<boolean>("toggle_auto_dream_cmd", {
+      enabled,
+      hour: hour ?? null,
+      minute: minute ?? null,
+    }),
   getBootstrapScript: () => invoke<string>("get_bootstrap_script_cmd"),
   exportBootstrapScript: () => invoke<string>("export_bootstrap_script_cmd"),
   updateAppConfig: (config: AppConfig) => invoke<AppConfig>("update_app_config_cmd", { config }),

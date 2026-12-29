@@ -297,9 +297,22 @@ pub fn restore_backup_from(base_root: &Path, backup_id: &str) -> Result<Vec<Stri
                     restored.push(format!("symlink {} -> {}", orig.display(), target));
                 }
             } else if let Some(rel) = entry.backup_rel_path {
-                let src = dir.join(rel);
+                if rel.starts_with('/')
+                    || rel.contains('\\')
+                    || rel.contains('\0')
+                    || Path::new(&rel)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+                {
+                    anyhow::bail!("Backup entry path escapes backup directory");
+                }
+                let src = dir.join(&rel);
                 if src.is_file() {
-                    fs::copy(&src, &orig)?;
+                    let canon_src = fs::canonicalize(&src)?;
+                    if !canon_src.starts_with(&canon_dir) {
+                        anyhow::bail!("Backup entry escapes backup root");
+                    }
+                    fs::copy(&canon_src, &orig)?;
                     restored.push(orig.to_string_lossy().to_string());
                 }
             }

@@ -136,12 +136,14 @@ function DashboardApp() {
     tab: NavTab;
     path?: string;
     createIntent?: "note" | "source" | "skill";
+    memoryTag?: string;
   } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
   const windowRevealedRef = useRef(false);
+  const themeMountedRef = useRef(false);
 
   // Synchronous before-paint CSS theme & Liquid Glass variable application (prevents Frame 1 opaque flash)
   useLayoutEffect(() => {
@@ -153,8 +155,12 @@ function DashboardApp() {
     }
   }, [dark, glassPrefs]);
 
-  // Native NSWindow appearance sync decoupled from 120Hz glass slider previews
+  // Native NSWindow appearance sync only after mount so startup reveal never invalidates NSGlassEffectView
   useEffect(() => {
+    if (!themeMountedRef.current) {
+      themeMountedRef.current = true;
+      return;
+    }
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       void api.setAppTheme(dark).catch(() => {});
     }
@@ -249,7 +255,12 @@ function DashboardApp() {
   }, []);
 
   const commitNavigation = useCallback(
-    (targetTab: NavTab, path?: string, createIntent?: "note" | "source" | "skill") => {
+    (
+      targetTab: NavTab,
+      path?: string,
+      createIntent?: "note" | "source" | "skill",
+      memoryTag?: string
+    ) => {
       if (targetTab !== tab) {
         setPlaybooksDirty(false);
         setMemoryDirty(false);
@@ -264,6 +275,9 @@ function DashboardApp() {
         } else if (targetTab === "memory") {
           setRequestedMemoryPath(path);
         }
+      }
+      if (memoryTag && targetTab === "memory") {
+        setRequestedMemoryTag(memoryTag);
       }
       setTab(targetTab);
       if (createIntent === "note") setRequestedCreateNote(true);
@@ -358,10 +372,13 @@ function DashboardApp() {
 
   const handleFilterMemoryTag = useCallback(
     (tag: string) => {
-      setRequestedMemoryTag(tag);
-      handleSelectTab("memory");
+      if (hasUnsavedInCurrentTab && tab !== "memory") {
+        setPendingNav({ tab: "memory", memoryTag: tag });
+        return;
+      }
+      commitNavigation("memory", undefined, undefined, tag);
     },
-    [handleSelectTab]
+    [hasUnsavedInCurrentTab, tab, commitNavigation]
   );
 
   const handleSyncAll = useCallback(
@@ -755,10 +772,10 @@ function DashboardApp() {
           sidebarCollapsed ? "ml-2.5" : "ml-1.5"
         } rounded-[20px] overflow-hidden relative`}
       >
-        {/* Native macOS titlebar drag & double-click zoom region (Tauri v2 native handler) */}
+        {/* Native macOS titlebar drag & double-click zoom region (compact 20px strip so scrolled content stays clickable) */}
         <div
           data-tauri-drag-region
-          className="h-8 w-full absolute top-0 left-0 z-10 pointer-events-auto"
+          className="h-5 w-full absolute top-0 left-0 z-10 pointer-events-auto"
         />
 
         {sidebarCollapsed && (
@@ -791,7 +808,12 @@ function DashboardApp() {
               </button>
               <button
                 onClick={() =>
-                  commitNavigation(pendingNav.tab, pendingNav.path, pendingNav.createIntent)
+                  commitNavigation(
+                    pendingNav.tab,
+                    pendingNav.path,
+                    pendingNav.createIntent,
+                    pendingNav.memoryTag
+                  )
                 }
                 className="h-7 px-2.5 rounded-md cursor-pointer font-medium text-white"
                 style={{ backgroundColor: "var(--err-solid)" }}

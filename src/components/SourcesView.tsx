@@ -59,6 +59,7 @@ export function SourcesView({
   );
   const [rawContent, setRawContent] = useState<string>("");
   const [loadingNote, setLoadingNote] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [studioMode, setStudioMode] = useState<StudioMode>("read");
   const [editDraft, setEditDraft] = useState("");
@@ -148,15 +149,21 @@ export function SourcesView({
     setConfirmDelete(false);
     setPendingSwitch(null);
     setDiskChangedNotice(null);
+    setLoadError(null);
     setLoadingNote(true);
     try {
       const txt = await api.readVaultFile(relPath);
       if (reqIdRef.current === id) {
         setRawContent(txt);
         setEditDraft(txt);
+        setLoadError(null);
       }
     } catch (e) {
-      if (reqIdRef.current === id) setRawContent(`Could not read ${relPath}: ${String(e)}`);
+      if (reqIdRef.current === id) {
+        setRawContent("");
+        setEditDraft("");
+        setLoadError(`Could not read ${relPath}: ${String(e)}`);
+      }
     } finally {
       if (reqIdRef.current === id) setLoadingNote(false);
     }
@@ -221,7 +228,7 @@ export function SourcesView({
   }, [vaultRevision, lastChangedPaths, selectedPath, rawContent, isEditDirty]);
 
   const handleSaveInlineEdit = useCallback(async (): Promise<boolean> => {
-    if (!selectedPath || savingEdit) return false;
+    if (!selectedPath || savingEdit || loadError) return false;
     setSavingEdit(true);
     try {
       lastSelfSaveRef.current = Date.now();
@@ -238,7 +245,7 @@ export function SourcesView({
     } finally {
       setSavingEdit(false);
     }
-  }, [selectedPath, editDraft, savingEdit, studioMode, onRefresh, onNotify]);
+  }, [selectedPath, editDraft, savingEdit, loadError, studioMode, onRefresh, onNotify]);
 
   const handleToggleCheckbox = useCallback(
     async (bodyLineIdx: number, nextChecked: boolean) => {
@@ -969,6 +976,25 @@ export function SourcesView({
                 {loadingNote ? (
                   <div className="text-xs" style={{ color: "var(--ink-3)" }}>
                     Loading source…
+                  </div>
+                ) : loadError ? (
+                  <div
+                    className="rounded-xl border p-4 text-xs space-y-2"
+                    style={{
+                      backgroundColor: "var(--err-soft)",
+                      borderColor: "var(--hairline)",
+                      color: "var(--err)",
+                    }}
+                  >
+                    <div className="font-semibold">Unable to read source</div>
+                    <div className="font-mono break-words">{loadError}</div>
+                    <button
+                      type="button"
+                      onClick={() => void loadPathDirect(selectedPath)}
+                      className="h-7 px-3 rounded-md btn-subtle font-medium cursor-pointer"
+                    >
+                      Retry
+                    </button>
                   </div>
                 ) : (
                   <MarkdownStudio

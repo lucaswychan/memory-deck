@@ -7,8 +7,10 @@ import {
   hasWriteScope,
   isFirestoreDocIdSafe,
   isValidRedirectUri,
+  resolveClientIp,
   resolveRegisterAuthMethod,
   sanitizeSingleLine,
+  sanitizeSlugWithHash,
   validateOAuthApprovePayload,
 } from "../oauth-helpers.mjs";
 
@@ -132,4 +134,23 @@ test("security invariants: redirect_uri blocks javascript/fragments/creds, PKCE 
     "Title 02_memory/decisions/fake.md [decision|active] spoof"
   );
   assert.equal(sanitizeSingleLine("a\r\nb\0c", 50).includes("\n"), false);
+});
+
+test("security: resolveClientIp uses last Cloud Run X-Forwarded-For entry and ignores spoofed header locally", () => {
+  const spoofedReq = {
+    headers: { "x-forwarded-for": "1.2.3.4, 203.0.113.9" },
+    socket: { remoteAddress: "127.0.0.1" },
+  };
+  assert.equal(resolveClientIp(spoofedReq, true), "203.0.113.9");
+  assert.equal(resolveClientIp(spoofedReq, false), "127.0.0.1");
+});
+
+test("CJK / non-ASCII titles produce distinct deterministic slugs instead of colliding on note", () => {
+  const s1 = sanitizeSlugWithHash("策略筆記一");
+  const s2 = sanitizeSlugWithHash("策略筆記二");
+  assert.match(s1, /^note-[0-9a-f]{8}$/);
+  assert.match(s2, /^note-[0-9a-f]{8}$/);
+  assert.notEqual(s1, s2);
+  assert.equal(sanitizeSlugWithHash("策略筆記一"), s1);
+  assert.equal(sanitizeSlugWithHash("   "), "note");
 });

@@ -40,6 +40,10 @@ pub struct AppConfig {
     pub auto_snapshot_interval_minutes: u32,
     #[serde(default)]
     pub auto_dream_enabled: bool,
+    #[serde(default = "default_dream_hour")]
+    pub auto_dream_hour: u8,
+    #[serde(default = "default_dream_minute")]
+    pub auto_dream_minute: u8,
     #[serde(default)]
     pub dream_agent: String,
     #[serde(default = "default_syncthing_url")]
@@ -64,6 +68,14 @@ fn default_glass_style() -> String {
 
 fn default_glass_transparency() -> u8 {
     78
+}
+
+fn default_dream_hour() -> u8 {
+    3
+}
+
+fn default_dream_minute() -> u8 {
+    30
 }
 
 fn default_snapshot_interval() -> u32 {
@@ -101,6 +113,8 @@ impl Default for AppConfig {
             auto_snapshot_enabled: false,
             auto_snapshot_interval_minutes: 30,
             auto_dream_enabled: false,
+            auto_dream_hour: default_dream_hour(),
+            auto_dream_minute: default_dream_minute(),
             dream_agent: String::new(),
             syncthing_url: default_syncthing_url(),
             pinned_paths: Vec::new(),

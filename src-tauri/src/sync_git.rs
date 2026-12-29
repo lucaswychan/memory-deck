@@ -596,28 +596,29 @@ pub fn set_auto_snapshot(
         ));
         cli_candidates.push(home_dir().join("Applications/MemoryDeck.app/Contents/MacOS/memorydeck-cli"));
         cli_candidates.push(home_dir().join(".memorydeck/bin/memorydeck-cli"));
-        cli_candidates.push(PathBuf::from(&cfg.repo_path).join("src-tauri/target/release/memorydeck-cli"));
 
-        let cli_bin = cli_candidates.into_iter().find(|p| p.is_file());
-        let escaped_vault = cfg.vault_path.replace('\'', "'\\''");
-        let fallback_sh = format!(
-            "cd '{escaped_vault}' && /usr/bin/git add -A && (/usr/bin/git diff --cached --quiet || /usr/bin/git commit -m \"memory(historian): scheduled snapshot $(date '+%Y-%m-%d %H:%M')\")"
-        );
+        let cli_bin = cli_candidates
+            .into_iter()
+            .find(|p| p.is_file())
+            .context("memorydeck-cli binary not found in /Applications/MemoryDeck.app or ~/.memorydeck/bin")?;
 
-        let program_args_xml = if let Some(bin) = cli_bin {
-            format!(
-                "    <string>{}</string>\n    <string>snapshot</string>\n    <string>--agent</string>\n    <string>historian</string>",
-                bin.display()
-            )
-        } else {
-            format!(
-                "    <string>/bin/zsh</string>\n    <string>-lc</string>\n    <string>{}</string>",
-                fallback_sh.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-            )
+        let xml_escape = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;")
         };
+
+        let program_args_xml = format!(
+            "    <string>{}</string>\n    <string>snapshot</string>\n    <string>--agent</string>\n    <string>historian</string>",
+            xml_escape(&cli_bin.to_string_lossy())
+        );
 
         let log_dir = home_dir().join(".memorydeck/logs");
         fs::create_dir_all(&log_dir)?;
+        let out_xml = xml_escape(&log_dir.join("historian.out.log").to_string_lossy());
+        let err_xml = xml_escape(&log_dir.join("historian.err.log").to_string_lossy());
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -634,15 +635,13 @@ pub fn set_auto_snapshot(
   <key>RunAtLoad</key>
   <false/>
   <key>StandardOutPath</key>
-  <string>{}</string>
+  <string>{out_xml}</string>
   <key>StandardErrorPath</key>
-  <string>{}</string>
+  <string>{err_xml}</string>
 </dict>
 </plist>
 "#,
-            interval * 60,
-            log_dir.join("historian.out.log").display(),
-            log_dir.join("historian.err.log").display()
+            interval * 60
         );
         fs::write(&plist_path, plist)?;
         let _ = Command::new(launchctl)

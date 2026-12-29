@@ -128,7 +128,9 @@ export function DevicesView({
   useEffect(() => {
     if (!showPairModal) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !pairing) {
+      if (e.key === "Escape" && !pairing && !e.defaultPrevented) {
+        const modals = document.querySelectorAll('[data-modal="true"]');
+        if (modals.length > 1) return;
         e.preventDefault();
         setShowPairModal(false);
       }

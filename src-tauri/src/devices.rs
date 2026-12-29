@@ -1708,6 +1708,8 @@ mod tests {
             auto_snapshot_enabled: false,
             auto_snapshot_interval_minutes: 30,
             auto_dream_enabled: false,
+            auto_dream_hour: 3,
+            auto_dream_minute: 30,
             dream_agent: String::new(),
             syncthing_url: "http://127.0.0.1:1".to_string(),
             pinned_paths: Vec::new(),

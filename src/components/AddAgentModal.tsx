@@ -7,6 +7,20 @@ interface AddAgentModalProps {
   onSave: (adapter: AgentAdapter) => Promise<void>;
 }
 
+const RESERVED_BUILTIN_AGENT_IDS = new Set([
+  "codex",
+  "antigravity",
+  "hermes",
+  "claude-code",
+  "claude-desktop",
+  "cursor",
+  "opencode",
+  "vscode-copilot",
+  "windsurf",
+  "zed",
+  "pi",
+]);
+
 export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
   const [id, setId] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -27,7 +41,9 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        const modals = document.querySelectorAll('[data-modal="true"]');
+        if (modals.length > 1) return;
         e.preventDefault();
         onClose();
       }
@@ -97,6 +113,10 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
     const cleanId = id.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-");
     if (!cleanId || !displayName.trim()) {
       setError("Enter both an agent ID and display name.");
+      return;
+    }
+    if (RESERVED_BUILTIN_AGENT_IDS.has(cleanId)) {
+      setError(`"${cleanId}" is reserved for a built in adapter. Choose a unique custom ID.`);
       return;
     }
     setSaving(true);

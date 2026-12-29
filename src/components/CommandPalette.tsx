@@ -280,7 +280,11 @@ export function CommandPalette({
     const qLower = normalizedQuery.toLowerCase();
     const maxActions = isCommandOnlyMode ? 14 : qLower ? 7 : 5;
     const filteredActions = (qLower
-      ? actions.filter((a) => a.label.toLowerCase().includes(qLower))
+      ? actions.filter(
+          (a) =>
+            a.label.toLowerCase().includes(qLower) ||
+            (a.subtitle?.toLowerCase().includes(qLower) ?? false)
+        )
       : actions
     ).slice(0, maxActions);
 
@@ -350,6 +354,7 @@ export function CommandPalette({
     onNewMemoryNote,
     onNewSource,
     onNewSkill,
+    onOpenConsolidate,
     onToggleTheme,
     onToggleSidebar,
     onOpenSettings,
@@ -362,6 +367,7 @@ export function CommandPalette({
     onNavigate,
     onOpenVaultPath,
     onClose,
+    kb,
   ]);
 
   useEffect(() => {
@@ -377,6 +383,7 @@ export function CommandPalette({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
         return;
       }
@@ -440,6 +447,11 @@ export function CommandPalette({
               <span className="flex items-center gap-2.5 min-w-0">
                 <span style={{ color: selectedIdx === idx ? "var(--accent)" : "var(--ink-3)" }}>{act.icon}</span>
                 <span className="truncate">{act.label}</span>
+                {act.subtitle && (
+                  <span className="text-[11px] font-normal truncate" style={{ color: "var(--ink-3)" }}>
+                    {act.subtitle}
+                  </span>
+                )}
               </span>
               {act.shortcut && (
                 <kbd className="text-[10.5px] font-mono tabular shrink-0" style={{ color: "var(--ink-3)" }}>

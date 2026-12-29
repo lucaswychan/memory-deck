@@ -295,7 +295,7 @@ export function LiquidGlassTrack<T extends string>({
       holdTimer: null as number | null,
     };
 
-    // Holding on the glass for 125ms lifts the droplet lens automatically (Apple macOS/iOS feel)
+    // Holding on the glass for 240ms lifts the droplet lens without flashing on quick clicks
     state.holdTimer = window.setTimeout(() => {
       if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return;
       if (!dragRef.current.dragging) {
@@ -324,7 +324,7 @@ export function LiquidGlassTrack<T extends string>({
           }
         }
       }
-    }, 125);
+    }, 240);
 
     dragRef.current = state;
   };

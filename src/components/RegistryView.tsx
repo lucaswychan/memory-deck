@@ -124,7 +124,9 @@ export function RegistryView({
   useEffect(() => {
     if (!showImportModal) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !importingMem) {
+      if (e.key === "Escape" && !importingMem && !e.defaultPrevented) {
+        const modals = document.querySelectorAll('[data-modal="true"]');
+        if (modals.length > 1) return;
         e.preventDefault();
         setShowImportModal(false);
       }

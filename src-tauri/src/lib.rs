@@ -59,7 +59,7 @@ pub fn apply_macos_liquid_glass(
         let mut opts = LiquidGlassOptions::new(native_style)
             .radius(radius)
             .opaque(clamped == 0)
-            .interactive(true)
+            .interactive(false)
             .content_view(ns_view);
         if style_owned == "tinted" && clamped > 0 {
             let tint_alpha = ((100u16 - u16::from(clamped)) * 90 / 100 + 28).min(140) as u8;
@@ -352,6 +352,7 @@ pub fn run() {
             commands::delete_agent_cmd,
             commands::toggle_skill_cmd,
             commands::create_skill_cmd,
+            commands::delete_skill_cmd,
             commands::restore_backup_cmd,
             commands::read_vault_file_cmd,
             commands::write_vault_file_cmd,

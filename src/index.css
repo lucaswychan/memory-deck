@@ -247,32 +247,33 @@ html.dark {
   }
 }
 
-.animate-drawer-in {
-  animation: drawer-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
-}
+@layer components {
+  .animate-drawer-in {
+    animation: drawer-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
 
-.animate-toast-in {
-  animation: toast-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
-}
+  .animate-toast-in {
+    animation: toast-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
 
-.select-text {
-  user-select: text;
-  -webkit-user-select: text;
-}
+  .select-text {
+    user-select: text;
+    -webkit-user-select: text;
+  }
 
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
 
-.row-interactive {
-  transition: background-color 140ms cubic-bezier(0.32, 0.72, 0, 1), box-shadow 140ms ease, transform 120ms ease;
-}
-.row-interactive:hover {
-  background-color: var(--row-hover);
-}
-.row-interactive[data-selected="true"] {
-  background-color: var(--row-selected);
-}
+  .row-interactive {
+    transition: background-color 140ms cubic-bezier(0.32, 0.72, 0, 1), box-shadow 140ms ease, transform 120ms ease;
+  }
+  .row-interactive:hover {
+    background-color: var(--row-hover);
+  }
+  .row-interactive[data-selected="true"] {
+    background-color: var(--row-selected);
+  }
 
 .btn-primary {
   background-color: var(--accent-solid);
@@ -569,6 +570,11 @@ html.dark .liquid-glass-lens[data-dragging="true"] {
     inset 0 -1.5px 2px rgba(0, 0, 0, 0.42),
     0 14px 32px -6px rgba(0, 0, 0, 0.68);
 }
+html.desktop-glass .liquid-glass-lens[data-dragging="true"] {
+  /* Native NSGlassEffectView already provides behind-window refraction; avoid WebKit offscreen backdrop flash mid-click */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 
 /* Tactile Magnifying Liquid Glass Slider Thumb */
 .glass-slider-thumb {
@@ -637,6 +643,7 @@ html.dark .glass-slider-thumb[data-dragging="true"] {
 }
 html.dark .glass-modal-veil {
   background-color: rgba(4, 8, 14, 0.44);
+}
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -716,6 +723,7 @@ html.mobile-root body {
   line-height: 1.45;
 }
 
+@layer components {
 .mobile-scroll {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
@@ -947,4 +955,5 @@ html.dark .ios-liquid-orb {
 }
 .md-math-block .katex {
   font-size: 1.08em;
+}
 }

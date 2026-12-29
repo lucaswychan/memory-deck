@@ -97,6 +97,7 @@ export function KnowledgeGraphView({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [rawContent, setRawContent] = useState<string>("");
   const [loadingNote, setLoadingNote] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Studio editing, live reload & deletion state
   const [studioMode, setStudioMode] = useState<StudioMode>("read");
@@ -161,15 +162,21 @@ export function KnowledgeGraphView({
     setConfirmDelete(false);
     setPendingNoteSwitch(null);
     setDiskChangedNotice(null);
+    setLoadError(null);
     setLoadingNote(true);
     try {
       const txt = await api.readVaultFile(relPath);
       if (reqIdRef.current === id) {
         setRawContent(txt);
         setEditDraft(txt);
+        setLoadError(null);
       }
     } catch (e) {
-      if (reqIdRef.current === id) setRawContent(`Could not read ${relPath}: ${String(e)}`);
+      if (reqIdRef.current === id) {
+        setRawContent("");
+        setEditDraft("");
+        setLoadError(`Could not read ${relPath}: ${String(e)}`);
+      }
     } finally {
       if (reqIdRef.current === id) setLoadingNote(false);
     }
@@ -288,7 +295,7 @@ export function KnowledgeGraphView({
   }, [snapshot.memory_notes, filterType, filterQuery, pinnedSet]);
 
   const handleSaveInlineEdit = useCallback(async (): Promise<boolean> => {
-    if (!selectedPath || savingEdit) return false;
+    if (!selectedPath || savingEdit || loadError) return false;
     setSavingEdit(true);
     try {
       lastSelfSaveRef.current = Date.now();
@@ -305,7 +312,7 @@ export function KnowledgeGraphView({
     } finally {
       setSavingEdit(false);
     }
-  }, [selectedPath, editDraft, savingEdit, studioMode, onRefresh, onNotify]);
+  }, [selectedPath, editDraft, savingEdit, loadError, studioMode, onRefresh, onNotify]);
 
   const handleToggleCheckbox = useCallback(
     async (bodyLineIdx: number, nextChecked: boolean) => {
@@ -402,13 +409,13 @@ export function KnowledgeGraphView({
         void handleSaveInlineEdit();
         return;
       }
-      if (matchesBinding(e, "toggle_split") && selectedPath && !showCreate) {
+      if (matchesBinding(e, "toggle_split") && viewMode === "notes" && selectedPath && !showCreate && !loadError) {
         e.preventDefault();
         setConfirmDelete(false);
         setStudioMode((m) => (m === "split" ? "read" : "split"));
         return;
       }
-      if (matchesBinding(e, "toggle_preview") && selectedPath && !showCreate) {
+      if (matchesBinding(e, "toggle_preview") && selectedPath && !showCreate && !loadError) {
         e.preventDefault();
         setConfirmDelete(false);
         setStudioMode((m) => (m === "read" ? "edit" : "read"));
@@ -416,7 +423,13 @@ export function KnowledgeGraphView({
       }
       if (matchesBinding(e, "toggle_graph") && !showCreate) {
         e.preventDefault();
-        setViewMode((m) => (m === "notes" ? "graph" : "notes"));
+        setViewMode((m) => {
+          const next = m === "notes" ? "graph" : "notes";
+          if (next === "graph") {
+            setStudioMode((sm) => (sm === "split" ? "edit" : sm));
+          }
+          return next;
+        });
         return;
       }
       if (
@@ -1078,6 +1091,25 @@ export function KnowledgeGraphView({
         <div className="text-xs" style={{ color: "var(--ink-3)" }}>
           Loading note…
         </div>
+      ) : loadError ? (
+        <div
+          className="rounded-xl border p-4 text-xs space-y-2"
+          style={{
+            backgroundColor: "var(--err-soft)",
+            borderColor: "var(--hairline)",
+            color: "var(--err)",
+          }}
+        >
+          <div className="font-semibold">Unable to read note</div>
+          <div className="font-mono break-words">{loadError}</div>
+          <button
+            type="button"
+            onClick={() => void loadPathDirect(selectedPath)}
+            className="h-7 px-3 rounded-md btn-subtle font-medium cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
       ) : (
         <MarkdownStudio
           value={editDraft}
@@ -1127,7 +1159,12 @@ export function KnowledgeGraphView({
             title={`Toggle Notes / Graph${kb.compact("toggle_graph") ? ` (${kb.compact("toggle_graph")})` : ""}`}
             value={viewMode}
             liveSelect
-            onChange={setViewMode}
+            onChange={(nextMode) => {
+              setViewMode(nextMode);
+              if (nextMode === "graph") {
+                setStudioMode((sm) => (sm === "split" ? "edit" : sm));
+              }
+            }}
             className="liquid-glass-track inline-flex p-0.5 rounded-full text-xs"
             itemClassName="h-7 px-3 rounded-full capitalize font-medium transition-colors"
             itemStyle={({ highlighted }) => ({
@@ -1285,9 +1322,9 @@ export function KnowledgeGraphView({
                   <div className="px-3 py-1 text-[10.5px]" style={{ color: "var(--ink-3)" }}>
                     Opened note
                   </div>
-                  <button
+                  <div
                     data-selected={true}
-                    className="row-interactive w-full text-left px-3 py-2 rounded-lg cursor-pointer"
+                    className="row-interactive w-full text-left px-3 py-2 rounded-lg"
                   >
                     <div className="text-[12.5px] font-medium truncate" style={{ color: "var(--accent)" }}>
                       {selectedPath.split("/").pop()}
@@ -1295,7 +1332,7 @@ export function KnowledgeGraphView({
                     <div className="text-[10.5px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
                       {selectedPath}
                     </div>
-                  </button>
+                  </div>
                 </div>
               )}
 

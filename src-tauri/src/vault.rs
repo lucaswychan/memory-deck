@@ -1014,6 +1014,89 @@ pub fn delete_vault_note(vault_path: &Path, rel_path: &str) -> Result<String> {
     delete_vault_note_with_backup_root(vault_path, rel_path, &crate::config::backups_root())
 }
 
+/// Strictly validate and delete a skill folder under `03_skills/<skill_dir_name>` after backing up
+/// all contained files under `backup_root` so every deletion is 100% reversible via Undo.
+pub fn delete_vault_skill_with_backup_root(
+    vault_path: &Path,
+    skill_dir_name: &str,
+    backup_root: &Path,
+) -> Result<String> {
+    let clean = skill_dir_name.trim();
+    if clean.is_empty()
+        || clean.len() > 120
+        || clean.contains('\0')
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean == "."
+        || clean == ".."
+        || clean.starts_with('.')
+    {
+        anyhow::bail!("Invalid skill name");
+    }
+    let comps: Vec<Component<'_>> = Path::new(clean).components().collect();
+    if comps.len() != 1 || !matches!(comps[0], Component::Normal(_)) {
+        anyhow::bail!("Illegal skill directory name: {clean}");
+    }
+
+    let skills_root = vault_path.join("03_skills");
+    let skill_dir = skills_root.join(clean);
+    let meta = fs::symlink_metadata(&skill_dir)
+        .with_context(|| format!("Skill not found: {clean}"))?;
+    if meta.file_type().is_symlink() {
+        anyhow::bail!("Refusing to delete symlinked skill '{clean}'");
+    }
+    if !meta.is_dir() {
+        anyhow::bail!("Target '{clean}' is not a skill directory");
+    }
+
+    let canon_vault = fs::canonicalize(vault_path).context("Failed to canonicalize memory root")?;
+    let canon_skills_root =
+        fs::canonicalize(&skills_root).context("Failed to canonicalize 03_skills directory")?;
+    let canon_target =
+        fs::canonicalize(&skill_dir).context("Failed to canonicalize skill directory")?;
+    if !canon_skills_root.starts_with(&canon_vault)
+        || !canon_target.starts_with(&canon_skills_root)
+        || canon_target == canon_skills_root
+    {
+        anyhow::bail!("Skill directory escapes 03_skills/");
+    }
+
+    let mut session = crate::backup::BackupSession::with_root(
+        backup_root.to_path_buf(),
+        &format!("delete_skill_{clean}"),
+    );
+    let mut found_entries = 0usize;
+    for entry in WalkDir::new(&skill_dir).follow_links(false).into_iter() {
+        let entry = entry.with_context(|| format!("Failed reading skill folder '{clean}'"))?;
+        if entry.path() == skill_dir {
+            continue;
+        }
+        let ft = entry.file_type();
+        if ft.is_file() || ft.is_symlink() {
+            found_entries += 1;
+            session
+                .backup_target(entry.path())
+                .with_context(|| format!("Failed to back up {}", entry.path().display()))?;
+        }
+    }
+    if found_entries > 0 && session.entry_count() == 0 {
+        anyhow::bail!("Refused to delete skill '{clean}': backup snapshot was not created");
+    }
+    // Also snapshot agents.manifest.yaml in the same BackupSession so Undo restores disabled toggle state
+    let manifest_file = vault_path.join("registry/agents.manifest.yaml");
+    if manifest_file.is_file() {
+        let _ = session.backup_target(&manifest_file);
+    }
+
+    fs::remove_dir_all(&skill_dir)
+        .with_context(|| format!("Failed to delete skill directory {}", skill_dir.display()))?;
+    Ok(session.id)
+}
+
+pub fn delete_vault_skill(vault_path: &Path, skill_dir_name: &str) -> Result<String> {
+    delete_vault_skill_with_backup_root(vault_path, skill_dir_name, &crate::config::backups_root())
+}
+
 /// First-run zero-config open-source shared memory initializer.
 /// Creates a clean, generic Markdown memory folder when `~/agent_memory` does not exist yet.
 pub fn bootstrap_fresh_vault(vault_path: &Path, hostname: &str) -> Result<bool> {
@@ -1420,5 +1503,55 @@ mod tests {
             std::os::unix::fs::symlink(&outside, &link_path).unwrap();
             assert!(safe_vault_join(&vault, "02_memory/facts/escape_link.md").is_err());
         }
+    }
+
+    #[test]
+    fn test_delete_vault_skill_backs_up_restores_and_blocks_traversal() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let backups = dir.path().join("backups");
+        let outside_dir = dir.path().join("outside_skill");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::write(outside_dir.join("SKILL.md"), "outside").unwrap();
+
+        // Reject traversal, slashes, hidden names, and symlinks
+        assert!(delete_vault_skill_with_backup_root(&vault, "", &backups).is_err());
+        assert!(delete_vault_skill_with_backup_root(&vault, "..", &backups).is_err());
+        assert!(delete_vault_skill_with_backup_root(&vault, "../02_memory", &backups).is_err());
+        assert!(delete_vault_skill_with_backup_root(&vault, "a/b", &backups).is_err());
+        assert!(delete_vault_skill_with_backup_root(&vault, ".hidden", &backups).is_err());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_dir, vault.join("03_skills/linked-skill")).unwrap();
+            assert!(delete_vault_skill_with_backup_root(&vault, "linked-skill", &backups).is_err());
+            assert!(outside_dir.join("SKILL.md").is_file());
+        }
+
+        // Create a multi-file skill, delete it, confirm backup + exact restore
+        let rel = create_vault_skill(
+            &vault,
+            "temp-skill",
+            "Temporary skill created to verify reversible deletion.",
+            "# Temp Skill\nBody.",
+        )
+        .unwrap();
+        let helper_rel = "03_skills/temp-skill/references/guide.md";
+        fs::create_dir_all(vault.join("03_skills/temp-skill/references")).unwrap();
+        fs::write(vault.join(helper_rel), "Helper reference").unwrap();
+        let orig_skill = fs::read_to_string(vault.join(&rel)).unwrap();
+
+        let backup_id =
+            delete_vault_skill_with_backup_root(&vault, "temp-skill", &backups).unwrap();
+        assert!(!vault.join("03_skills/temp-skill").exists());
+
+        let restored = crate::backup::restore_backup_from(&backups, &backup_id).unwrap();
+        assert_eq!(restored.len(), 3);
+        assert_eq!(fs::read_to_string(vault.join(&rel)).unwrap(), orig_skill);
+        assert_eq!(
+            fs::read_to_string(vault.join(helper_rel)).unwrap(),
+            "Helper reference"
+        );
     }
 }

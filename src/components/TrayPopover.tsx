@@ -31,6 +31,7 @@ export function TrayPopover() {
 
   const flashTimerRef = useRef<number | null>(null);
   const staleWhileHiddenRef = useRef(false);
+  const loadInFlightRef = useRef(false);
   const snapshotRef = useRef<TraySnapshot | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -48,6 +49,8 @@ export function TrayPopover() {
   }, []);
 
   const load = useCallback(async () => {
+    if (loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
     syncTheme();
     staleWhileHiddenRef.current = false;
     try {
@@ -56,6 +59,8 @@ export function TrayPopover() {
       setSnapshot(s);
     } catch (e) {
       setNote(String(e));
+    } finally {
+      loadInFlightRef.current = false;
     }
   }, [syncTheme]);
 

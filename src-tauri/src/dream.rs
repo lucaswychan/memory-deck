@@ -89,6 +89,8 @@ pub struct DreamBrief {
     #[serde(default)]
     pub preferred_dream_agent: String,
     pub auto_dream_enabled: bool,
+    pub auto_dream_hour: u8,
+    pub auto_dream_minute: u8,
     pub is_primary_mac: bool,
 }
 
@@ -765,6 +767,8 @@ pub fn build_dream_brief(
         available_dream_agents,
         preferred_dream_agent,
         auto_dream_enabled: cfg.auto_dream_enabled,
+        auto_dream_hour: cfg.auto_dream_hour.min(23),
+        auto_dream_minute: cfg.auto_dream_minute.min(59),
         is_primary_mac: cfg.machine_role == MachineRole::PrimaryHistorian,
     }
 }
@@ -877,11 +881,23 @@ pub fn apply_staged_proposal(
     };
     let result = apply_dream_hunks(vault_path, &selected)?;
 
-    // Keep only unapplied hunks if partial apply; remove proposal file once empty
+    // Also prune hunks that already match disk verbatim so stale staged proposals never get stuck
+    let mut satisfied_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for h in &selected {
+        if let Ok((_, full_path)) = validate_dream_target_path(vault_path, &h.rel_path) {
+            if let Ok(existing) = fs::read_to_string(&full_path) {
+                if existing == h.proposed_content {
+                    satisfied_ids.insert(h.id.clone());
+                }
+            }
+        }
+    }
+
+    // Keep only unapplied & unsatisfied hunks if partial apply; remove proposal file once empty
     let remaining: Vec<DreamHunk> = prop
         .hunks
         .into_iter()
-        .filter(|h| !result.applied_paths.contains(&h.rel_path))
+        .filter(|h| !result.applied_paths.contains(&h.rel_path) && !satisfied_ids.contains(&h.id))
         .collect();
     if remaining.is_empty() {
         let _ = dismiss_proposal_under(&root, proposal_id);
@@ -1263,11 +1279,70 @@ pub fn draft_dream_proposal_with_ollama(
     draft_dream_proposal_with_agent(vault_path, index_dir, cfg, manifest, agent_spec.as_deref())
 }
 
-/// Enable or disable the nightly 03:30 HKT consolidation check LaunchAgent.
+fn xml_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Build the LaunchAgent plist for nightly Dream consolidation at a user-selected local time.
+pub fn build_dream_plist(cli_bin: &Path, log_dir: &Path, hour: u8, minute: u8) -> String {
+    let clamped_hour = hour.min(23);
+    let clamped_minute = minute.min(59);
+    let cli_xml = xml_escape(&cli_bin.to_string_lossy());
+    let out_xml = xml_escape(&log_dir.join("dream.out.log").to_string_lossy());
+    let err_xml = xml_escape(&log_dir.join("dream.err.log").to_string_lossy());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.memorydeck.dream</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{cli_xml}</string>
+    <string>dream</string>
+    <string>--stage</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>{clamped_hour}</integer>
+    <key>Minute</key>
+    <integer>{clamped_minute}</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>{out_xml}</string>
+  <key>StandardErrorPath</key>
+  <string>{err_xml}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+/// Enable or disable the nightly consolidation check LaunchAgent at the user's chosen time.
 /// Strictly restricted to `PrimaryHistorian` Macs; stages proposals locally without mutating vault.
-pub fn set_auto_dream(cfg: &mut AppConfig, enabled: bool) -> Result<bool> {
+pub fn set_auto_dream(
+    cfg: &mut AppConfig,
+    enabled: bool,
+    hour: Option<u8>,
+    minute: Option<u8>,
+) -> Result<bool> {
     if cfg.machine_role != MachineRole::PrimaryHistorian && enabled {
         anyhow::bail!("Nightly consolidation schedule can only be enabled on Primary Mac");
+    }
+    if let Some(h) = hour {
+        cfg.auto_dream_hour = h.min(23);
+    }
+    if let Some(m) = minute {
+        cfg.auto_dream_minute = m.min(59);
     }
     cfg.auto_dream_enabled = enabled;
     save_config(cfg)?;
@@ -1296,7 +1371,6 @@ pub fn set_auto_dream(cfg: &mut AppConfig, enabled: bool) -> Result<bool> {
         ));
         cli_candidates.push(home_dir().join("Applications/MemoryDeck.app/Contents/MacOS/memorydeck-cli"));
         cli_candidates.push(home_dir().join(".memorydeck/bin/memorydeck-cli"));
-        cli_candidates.push(PathBuf::from(&cfg.repo_path).join("src-tauri/target/release/memorydeck-cli"));
 
         let cli_bin = cli_candidates
             .into_iter()
@@ -1305,39 +1379,7 @@ pub fn set_auto_dream(cfg: &mut AppConfig, enabled: bool) -> Result<bool> {
 
         let log_dir = home_dir().join(".memorydeck/logs");
         fs::create_dir_all(&log_dir)?;
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>dev.memorydeck.dream</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{}</string>
-    <string>dream</string>
-    <string>--stage</string>
-  </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>3</integer>
-    <key>Minute</key>
-    <integer>30</integer>
-  </dict>
-  <key>RunAtLoad</key>
-  <false/>
-  <key>StandardOutPath</key>
-  <string>{}</string>
-  <key>StandardErrorPath</key>
-  <string>{}</string>
-</dict>
-</plist>
-"#,
-            cli_bin.display(),
-            log_dir.join("dream.out.log").display(),
-            log_dir.join("dream.err.log").display()
-        );
+        let plist = build_dream_plist(&cli_bin, &log_dir, cfg.auto_dream_hour, cfg.auto_dream_minute);
         fs::write(&plist_path, plist)?;
         let _ = Command::new(launchctl)
             .args(["load", "-w", &plist_path.to_string_lossy()])
@@ -1481,5 +1523,28 @@ mod tests {
 
         // 4. Garbage returns Err cleanly
         assert!(extract_json_object_from_output("No JSON here at all").is_err());
+    }
+
+    #[test]
+    fn test_build_dream_plist_clamps_custom_schedule_time() {
+        let cli = Path::new("/Applications/MemoryDeck.app/Contents/MacOS/memorydeck-cli");
+        let logs = Path::new("/tmp/memorydeck-logs");
+
+        let custom = build_dream_plist(cli, logs, 22, 15);
+        assert!(custom.contains("<key>Hour</key>\n    <integer>22</integer>"));
+        assert!(custom.contains("<key>Minute</key>\n    <integer>15</integer>"));
+
+        let clamped = build_dream_plist(cli, logs, 99, 99);
+        assert!(clamped.contains("<key>Hour</key>\n    <integer>23</integer>"));
+        assert!(clamped.contains("<key>Minute</key>\n    <integer>59</integer>"));
+
+        let xml_special = build_dream_plist(
+            Path::new("/tmp/a&b<c>/memorydeck-cli"),
+            Path::new("/tmp/logs&dir"),
+            8,
+            5,
+        );
+        assert!(xml_special.contains("/tmp/a&amp;b&lt;c&gt;/memorydeck-cli"));
+        assert!(xml_special.contains("/tmp/logs&amp;dir/dream.out.log"));
     }
 }

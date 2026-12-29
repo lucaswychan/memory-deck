@@ -12,8 +12,10 @@ import {
   isFirestoreDocIdSafe,
   isValidRedirectUri,
   normalizeStringList,
+  resolveClientIp,
   resolveRegisterAuthMethod,
   sanitizeSingleLine,
+  sanitizeSlugWithHash,
   validateOAuthApprovePayload,
 } from "./oauth-helpers.mjs";
 
@@ -183,13 +185,7 @@ function clampString(val, maxLen, fallback = "") {
 }
 
 function sanitizeSlug(raw, fallback = "note") {
-  const cleaned = String(raw || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 120);
-  return cleaned || fallback;
+  return sanitizeSlugWithHash(raw, fallback);
 }
 
 function sanitizeTaskId(raw) {
@@ -250,9 +246,7 @@ function getRequestOrigin(req) {
 }
 
 function getClientIp(req) {
-  const xff = String(req.headers["x-forwarded-for"] || "");
-  if (xff) return xff.split(",")[0].trim() || "unknown";
-  return req.socket?.remoteAddress || "unknown";
+  return resolveClientIp(req, Boolean(process.env.K_SERVICE));
 }
 
 const rateBuckets = new Map();
