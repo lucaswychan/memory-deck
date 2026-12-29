@@ -3,8 +3,8 @@ use memorydeck_lib::{
     adapter::{auto_discover_and_sync_all, evaluate_all_agents, sync_agents},
     backup::list_backups,
     cloud_sync::{
-        build_cloud_status, load_cloud_credentials, normalize_cloud_mcp_url, probe_cloud_mcp,
-        save_cloud_credentials, sync_cloud_bidirectional,
+        build_cloud_status, is_cloud_configured, load_cloud_credentials, normalize_cloud_mcp_url,
+        probe_cloud_mcp, save_cloud_credentials, sync_cloud_bidirectional,
     },
     config::{expand_path, load_config, load_config_readonly, MachineRole},
     dream::{
@@ -239,6 +239,23 @@ fn main() -> Result<()> {
                         i += 2;
                     }
                     _ => i += 1,
+                }
+            }
+            if is_cloud_configured() && manifest.mcp_server.engine == "remote-http" {
+                let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+                match sync_cloud_bidirectional(
+                    &vault,
+                    &index_dir,
+                    Some(&manifest.mcp_server.ollama_url),
+                    Some(&manifest.mcp_server.embedding_model),
+                ) {
+                    Ok(cs) if cs.pushed > 0 || cs.pulled > 0 => {
+                        println!("Cloud MCP sync before snapshot: {}", cs.summary);
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("[WARN] Pre-snapshot Cloud MCP sync skipped: {e}");
+                    }
                 }
             }
             let out = run_git_snapshot(&cfg, &agent, msg.as_deref())?;

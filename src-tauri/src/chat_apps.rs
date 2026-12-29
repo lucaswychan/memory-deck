@@ -173,10 +173,30 @@ pub fn build_chat_app_cards(
     let handoff = build_memory_handoff(&memory_md, &active_ctx);
 
     let tunnel = probe_remote_tunnel();
-    let remote_mcp_url = tunnel
-        .public_url
-        .as_deref()
-        .map(|u| format!("{}/mcp", u.trim_end_matches('/')));
+    let manifest_opt = crate::manifest::load_manifest(vault).ok();
+    let cloud_mcp_url = manifest_opt.as_ref().and_then(|m| {
+        if m.mcp_server.engine == "remote-http" {
+            m.mcp_server
+                .remote_url
+                .as_deref()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let c = crate::cloud_sync::load_cloud_credentials();
+                    let u = c.url.trim().to_string();
+                    if u.is_empty() { None } else { Some(u) }
+                })
+        } else {
+            None
+        }
+    });
+    let using_cloud_mcp = cloud_mcp_url.is_some();
+    let remote_mcp_url = cloud_mcp_url.or_else(|| {
+        tunnel
+            .public_url
+            .as_deref()
+            .map(|u| format!("{}/mcp", u.trim_end_matches('/')))
+    });
     let cloud_clients = read_cloud_clients_from_path(&state_dir().join("oauth_tokens.json"));
 
     let claude_card = agents.iter().find(|a| a.id == "claude-desktop");
@@ -241,9 +261,11 @@ pub fn build_chat_app_cards(
             display_name: "Claude Desktop".to_string(),
             subtitle: "macOS app & claude.ai".to_string(),
             installed_locally: claude_installed,
-            live_memory_mode: "local_mcp".to_string(),
+            live_memory_mode: if using_cloud_mcp { "remote_mcp" } else { "local_mcp" }.to_string(),
             live_memory_connected: claude_connected,
-            live_memory_detail: if claude_connected {
+            live_memory_detail: if claude_connected && using_cloud_mcp {
+                "Cloud MCP wired to Claude Desktop + ready for claude.ai custom connector".to_string()
+            } else if claude_connected {
                 "Live local memory link wired (quit and reopen Claude Desktop after wiring)".to_string()
             } else if claude_installed {
                 "Claude Desktop found on this Mac — click Connect live memory to wire it in 1 click".to_string()
@@ -292,7 +314,7 @@ pub fn build_chat_app_cards(
         )];
         let hash = canonical_content_hash(&fields[0].text);
         let needs_sync = !hash.is_empty() && hash != prof.last_synced_hash;
-        let live_connected = gemini_tokens > 0 && tunnel.http_mcp_running;
+        let live_connected = using_cloud_mcp || (gemini_tokens > 0 && tunnel.http_mcp_running);
         out.push(ChatAppCard {
             id: "gemini-app".to_string(),
             display_name: "Gemini App".to_string(),
@@ -300,12 +322,14 @@ pub fn build_chat_app_cards(
             installed_locally: false,
             live_memory_mode: "remote_mcp".to_string(),
             live_memory_connected: live_connected,
-            live_memory_detail: if live_connected {
+            live_memory_detail: if using_cloud_mcp {
+                "Cloud MCP active via OAuth 2.1 Google Sign-In (works even when Mac sleeps)".to_string()
+            } else if live_connected {
                 format!("Live web memory active ({gemini_tokens} active session(s))")
             } else if remote_mcp_url.is_some() {
                 "Remote link ready — paste the /mcp URL into Gemini Connected Apps and approve with your passcode".to_string()
             } else {
-                "Copy Saved Info instructions anytime, or enable a remote HTTPS tunnel in Devices for live memory".to_string()
+                "Copy Saved Info instructions anytime, or enable Cloud MCP in Settings for live memory".to_string()
             },
             remote_mcp_url: remote_mcp_url.clone(),
             settings_url: "https://gemini.google.com/saved-info".to_string(),
@@ -316,10 +340,17 @@ pub fn build_chat_app_cards(
             last_synced_hash: prof.last_synced_hash,
             last_synced_at: prof.last_synced_at,
             needs_sync,
-            setup_steps: vec![
-                "Click Copy & Mark Synced, then open Gemini Saved Info and add your instructions.".to_string(),
-                "For live read/write memory, add your /mcp link under Gemini Connected Apps and sign in with your MemoryDeck passcode.".to_string(),
-            ],
+            setup_steps: if using_cloud_mcp {
+                vec![
+                    "Click Copy & Mark Synced, then open Gemini Saved Info and add your instructions.".to_string(),
+                    "Add your Cloud /mcp URL under Gemini Connected Apps and approve with Google Sign-In (OAuth 2.1).".to_string(),
+                ]
+            } else {
+                vec![
+                    "Click Copy & Mark Synced, then open Gemini Saved Info and add your instructions.".to_string(),
+                    "For live read/write memory, add your /mcp link under Gemini Connected Apps and sign in with your MemoryDeck passcode.".to_string(),
+                ]
+            },
         });
     }
 
@@ -369,7 +400,7 @@ pub fn build_chat_app_cards(
                 .join("\n---\n"),
         );
         let needs_sync = !hash.is_empty() && hash != prof.last_synced_hash;
-        let live_connected = chatgpt_tokens > 0 && tunnel.http_mcp_running;
+        let live_connected = using_cloud_mcp || (chatgpt_tokens > 0 && tunnel.http_mcp_running);
         out.push(ChatAppCard {
             id: "chatgpt".to_string(),
             display_name: "ChatGPT".to_string(),
@@ -377,7 +408,9 @@ pub fn build_chat_app_cards(
             installed_locally: chatgpt_installed,
             live_memory_mode: "remote_mcp".to_string(),
             live_memory_connected: live_connected,
-            live_memory_detail: if live_connected {
+            live_memory_detail: if using_cloud_mcp {
+                "Cloud MCP ready for ChatGPT Custom Connector (/mcp) + 1,500-char Custom Instructions".to_string()
+            } else if live_connected {
                 format!("Live connector active ({chatgpt_tokens} active session(s))")
             } else if remote_mcp_url.is_some() {
                 "Ready for ChatGPT Custom Connector (/mcp) + 1,500-char Custom Instructions".to_string()
@@ -610,5 +643,20 @@ mod tests {
         .unwrap();
         assert_eq!(rep2.imported_count, 1);
         assert_eq!(rep2.skipped_duplicates, 1);
+
+        // When manifest engine is remote-http with remote_url, Chat Apps cards prefer Cloud MCP URL
+        let mut manifest = crate::manifest::load_manifest(&vault).unwrap();
+        manifest.mcp_server.engine = "remote-http".to_string();
+        manifest.mcp_server.remote_url = Some("https://cloud.example.run.app/mcp".to_string());
+        crate::manifest::save_manifest(&vault, &manifest).unwrap();
+
+        let cloud_cards = build_chat_app_cards(&vault, &cfg, &[]);
+        let gemini = cloud_cards.iter().find(|c| c.id == "gemini-app").unwrap();
+        assert_eq!(
+            gemini.remote_mcp_url.as_deref(),
+            Some("https://cloud.example.run.app/mcp")
+        );
+        assert!(gemini.live_memory_connected);
+        assert!(gemini.live_memory_detail.contains("Cloud MCP"));
     }
 }

@@ -856,6 +856,9 @@ export function SettingsModal({
                       {cloudStatus?.last_summary && (
                         <div className="text-[11px] pt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
                           Last cloud sync: {cloudStatus.last_summary}
+                          {cloudStatus.active_in_manifest
+                            ? " · Auto syncs every 5m & on local edits"
+                            : ""}
                         </div>
                       )}
                     </form>

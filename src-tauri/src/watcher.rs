@@ -8,9 +8,90 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 use crate::adapter::sync_agents;
+use crate::cloud_sync::{is_cloud_configured, sync_cloud_if_idle, was_recent_cloud_pull};
 use crate::config::{expand_path, load_config};
 use crate::manifest::load_manifest;
 use crate::mcp::{index_vault_hybrid_if_changed, mark_index_dirty};
+
+const CLOUD_AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(300);
+const CLOUD_LOCAL_PUSH_DEBOUNCE: Duration = Duration::from_secs(4);
+const CLOUD_PULL_ECHO_WINDOW_MS: u64 = 4_500;
+
+fn is_cloud_synced_rel_path(rel: &str) -> bool {
+    rel.ends_with(".md")
+        && !rel.contains("/templates/")
+        && !rel.contains(".sync-conflict-")
+        && (rel.starts_with("02_memory/")
+            || rel.starts_with("06_sources/")
+            || rel.starts_with("05_journals/"))
+}
+
+fn trigger_cloud_sync_background(app: AppHandle, vault: PathBuf) {
+    thread::spawn(move || {
+        if !is_cloud_configured() {
+            return;
+        }
+        let Ok(manifest) = load_manifest(&vault) else {
+            return;
+        };
+        if manifest.mcp_server.engine != "remote-http" {
+            return;
+        }
+        let idx = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        if let Ok(Some(rep)) = sync_cloud_if_idle(
+            &vault,
+            &idx,
+            Some(&manifest.mcp_server.ollama_url),
+            Some(&manifest.mcp_server.embedding_model),
+        ) {
+            if rep.pulled > 0 || rep.conflicts > 0 {
+                let _ = app.emit(
+                    "vault-changed",
+                    VaultChangeEvent {
+                        kind: "cloud_sync".to_string(),
+                        paths: vec![],
+                        timestamp: Local::now().to_rfc3339(),
+                    },
+                );
+            }
+        }
+    });
+}
+
+/// Periodic background Cloud <-> Local two-way pull loop (startup warmup + every 5 min).
+pub fn start_cloud_auto_sync_loop(app: AppHandle, vault_path: PathBuf) {
+    thread::spawn(move || {
+        // Short startup delay so initial UI render finishes immediately
+        thread::sleep(Duration::from_secs(15));
+        loop {
+            if vault_path.is_dir() && is_cloud_configured() {
+                if let Ok(manifest) = load_manifest(&vault_path) {
+                    if manifest.mcp_server.engine == "remote-http" {
+                        let idx = expand_path(&manifest.mcp_server.index_dir, Some(&vault_path));
+                        if let Ok(Some(rep)) = sync_cloud_if_idle(
+                            &vault_path,
+                            &idx,
+                            Some(&manifest.mcp_server.ollama_url),
+                            Some(&manifest.mcp_server.embedding_model),
+                        ) {
+                            if rep.pulled > 0 || rep.conflicts > 0 {
+                                let _ = app.emit(
+                                    "vault-changed",
+                                    VaultChangeEvent {
+                                        kind: "cloud_sync".to_string(),
+                                        paths: vec![],
+                                        timestamp: Local::now().to_rfc3339(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            thread::sleep(CLOUD_AUTO_SYNC_INTERVAL);
+        }
+    });
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VaultChangeEvent {
@@ -24,6 +105,7 @@ pub struct VaultChangeEvent {
 /// - Auto-recompiles Hermes compact files or re-links new skills when MEMORY.md, USER.md, or 03_skills/ changes.
 /// - Emits debounced live UI events so Dashboard & Menu Bar stay fresh with zero polling.
 pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
+    start_cloud_auto_sync_loop(app.clone(), vault_path.clone());
     thread::spawn(move || {
         let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
         let mut watcher = match RecommendedWatcher::new(
@@ -44,6 +126,7 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
         let mut last_emit = Instant::now() - Duration::from_secs(10);
         let mut pending_paths: Vec<String> = Vec::new();
         let mut last_kind = String::from("modify");
+        let mut pending_cloud_push_since: Option<Instant> = None;
 
         let handle_batch = |app: &AppHandle, vault: &PathBuf, kind: String, paths: Vec<String>| {
             let only_device_presence =
@@ -109,6 +192,11 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                     last_kind = format!("{:?}", event.kind);
                     if !pending_paths.is_empty() && last_emit.elapsed() >= Duration::from_millis(800) {
                         let batch = std::mem::take(&mut pending_paths);
+                        if batch.iter().any(|p| is_cloud_synced_rel_path(p))
+                            && !was_recent_cloud_pull(CLOUD_PULL_ECHO_WINDOW_MS)
+                        {
+                            pending_cloud_push_since = Some(Instant::now());
+                        }
                         handle_batch(&app, &vault_path, last_kind.clone(), batch);
                         last_emit = Instant::now();
                     }
@@ -122,8 +210,19 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                     }
                     if !pending_paths.is_empty() {
                         let batch = std::mem::take(&mut pending_paths);
+                        if batch.iter().any(|p| is_cloud_synced_rel_path(p))
+                            && !was_recent_cloud_pull(CLOUD_PULL_ECHO_WINDOW_MS)
+                        {
+                            pending_cloud_push_since = Some(Instant::now());
+                        }
                         handle_batch(&app, &vault_path, last_kind.clone(), batch);
                         last_emit = Instant::now();
+                    }
+                    if let Some(since) = pending_cloud_push_since {
+                        if since.elapsed() >= CLOUD_LOCAL_PUSH_DEBOUNCE {
+                            pending_cloud_push_since = None;
+                            trigger_cloud_sync_background(app.clone(), vault_path.clone());
+                        }
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

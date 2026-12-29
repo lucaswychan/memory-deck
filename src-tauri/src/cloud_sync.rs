@@ -17,6 +17,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
@@ -25,6 +26,64 @@ use crate::config::{detect_hostname, state_dir};
 use crate::mcp::index_vault_hybrid_if_changed;
 use crate::mobile_vault::{atomic_write_text, canonical_content_hash};
 use crate::vault::parse_frontmatter;
+
+static CLOUD_SYNC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static LAST_CLOUD_PULL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub struct CloudSyncGuard;
+
+impl Drop for CloudSyncGuard {
+    fn drop(&mut self) {
+        CLOUD_SYNC_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+/// Acquire process-wide non-overlapping sync lock so manual, watcher, and timer syncs never collide.
+pub fn try_acquire_sync_lock() -> Option<CloudSyncGuard> {
+    if CLOUD_SYNC_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok()
+    {
+        Some(CloudSyncGuard)
+    } else {
+        None
+    }
+}
+
+pub fn mark_cloud_pull_now() {
+    LAST_CLOUD_PULL_MS.store(now_unix_ms(), Ordering::Release);
+}
+
+/// Returns true if Cloud Sync wrote local Markdown within the last `within_ms` milliseconds
+/// (used by the file watcher to avoid echo-pushing files it just pulled from Cloud).
+pub fn was_recent_cloud_pull(within_ms: u64) -> bool {
+    let last = LAST_CLOUD_PULL_MS.load(Ordering::Acquire);
+    if last == 0 {
+        return false;
+    }
+    now_unix_ms().saturating_sub(last) <= within_ms
+}
+
+/// Non-blocking wrapper used by background timers and file watchers: skips cleanly if a sync is already running.
+pub fn sync_cloud_if_idle(
+    vault: &Path,
+    index_dir: &Path,
+    ollama_url: Option<&str>,
+    embed_model: Option<&str>,
+) -> Result<Option<CloudSyncReport>> {
+    let Some(_guard) = try_acquire_sync_lock() else {
+        return Ok(None);
+    };
+    let report = sync_cloud_bidirectional_unlocked(vault, index_dir, ollama_url, embed_model)?;
+    Ok(Some(report))
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CloudMcpCredentials {
@@ -1002,6 +1061,28 @@ pub fn sync_cloud_bidirectional(
     ollama_url: Option<&str>,
     embed_model: Option<&str>,
 ) -> Result<CloudSyncReport> {
+    let Some(_guard) = try_acquire_sync_lock() else {
+        let synced_at = Local::now().to_rfc3339();
+        return Ok(CloudSyncReport {
+            pushed: 0,
+            pulled: 0,
+            unchanged: 0,
+            conflicts: 0,
+            skipped: 0,
+            errors: Vec::new(),
+            summary: "sync already in progress".to_string(),
+            synced_at,
+        });
+    };
+    sync_cloud_bidirectional_unlocked(vault, index_dir, ollama_url, embed_model)
+}
+
+fn sync_cloud_bidirectional_unlocked(
+    vault: &Path,
+    index_dir: &Path,
+    ollama_url: Option<&str>,
+    embed_model: Option<&str>,
+) -> Result<CloudSyncReport> {
     let mut creds = load_cloud_credentials();
     let url = normalize_cloud_mcp_url(&creds.url)?;
     if creds.token.trim().is_empty() {
@@ -1210,6 +1291,7 @@ pub fn sync_cloud_bidirectional(
     }
 
     if pulled > 0 || conflicts > 0 {
+        mark_cloud_pull_now();
         let _ = index_vault_hybrid_if_changed(vault, index_dir, ollama_url, embed_model);
     }
 
@@ -1337,5 +1419,21 @@ mod tests {
         assert!(!journal_stems_match("2026_12_24_a", "2026_12_24_b"));
         assert!(is_truncated_cloud_read("abc\n... [truncated at 12000 chars]"));
         assert!(!is_truncated_cloud_read("abc\nnormal note body"));
+    }
+
+    #[test]
+    fn test_sync_lock_and_recent_pull_echo_suppression() {
+        let g1 = try_acquire_sync_lock();
+        assert!(g1.is_some());
+        // Second acquisition must fail while first guard is alive
+        assert!(try_acquire_sync_lock().is_none());
+        drop(g1);
+        // After drop, acquisition succeeds again
+        let g2 = try_acquire_sync_lock();
+        assert!(g2.is_some());
+        drop(g2);
+
+        mark_cloud_pull_now();
+        assert!(was_recent_cloud_pull(5_000));
     }
 }
