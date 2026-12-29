@@ -192,10 +192,14 @@ pub fn build_chat_app_cards(
     });
     let using_cloud_mcp = cloud_mcp_url.is_some();
     let remote_mcp_url = cloud_mcp_url.or_else(|| {
-        tunnel
-            .public_url
-            .as_deref()
-            .map(|u| format!("{}/mcp", u.trim_end_matches('/')))
+        tunnel.public_url.as_deref().map(|u| {
+            let trimmed = u.trim_end_matches('/');
+            if trimmed.ends_with("/mcp") {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}/mcp")
+            }
+        })
     });
     let cloud_clients = read_cloud_clients_from_path(&state_dir().join("oauth_tokens.json"));
 

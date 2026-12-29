@@ -578,9 +578,18 @@ export function DevicesView({
                 Connected web &amp; chat apps
               </h2>
               <span className="text-[11px] flex items-center gap-1.5" style={{ color: "var(--ink-3)" }}>
-                <StatusDot status={overview?.remote_tunnel.http_mcp_running ? "green" : "disabled"} />
+                <StatusDot
+                  status={
+                    overview?.remote_tunnel.cloud_mcp_active ||
+                    overview?.remote_tunnel.http_mcp_running
+                      ? "green"
+                      : "disabled"
+                  }
+                />
                 <span>
-                  {overview?.remote_tunnel.http_mcp_running
+                  {overview?.remote_tunnel.cloud_mcp_active
+                    ? "Cloud MCP live"
+                    : overview?.remote_tunnel.http_mcp_running
                     ? overview.remote_tunnel.tunnel_running
                       ? "HTTPS tunnel live"
                       : "Local HTTP active"
@@ -658,11 +667,18 @@ export function DevicesView({
                 className="px-3.5 py-2 rounded-lg flex items-center justify-between gap-3 text-xs"
                 style={{ backgroundColor: "var(--surface-subtle)" }}
               >
-                <span className="font-mono text-[11px] truncate select-text" style={{ color: "var(--ink-2)" }}>
-                  {overview.remote_tunnel.public_url}
-                </span>
+                <div className="min-w-0">
+                  <div className="text-[10.5px]" style={{ color: "var(--ink-3)" }}>
+                    {overview.remote_tunnel.cloud_mcp_active
+                      ? "Cloud MCP endpoint (OAuth 2.1 + Bearer)"
+                      : "Local tunnel MCP endpoint"}
+                  </div>
+                  <div className="font-mono text-[11px] truncate select-text" style={{ color: "var(--ink-2)" }}>
+                    {overview.remote_tunnel.public_url}
+                  </div>
+                </div>
                 <button
-                  onClick={() => copyText(overview.remote_tunnel.public_url!, "Remote MCP URL")}
+                  onClick={() => copyText(overview.remote_tunnel.public_url!, "Cloud MCP URL")}
                   className="h-6 px-2 rounded btn-subtle text-[11px] shrink-0 cursor-pointer"
                 >
                   Copy URL
@@ -670,7 +686,31 @@ export function DevicesView({
               </div>
             )}
 
-            {overview && !overview.remote_tunnel.http_mcp_running && (
+            {overview?.remote_tunnel.cloud_mcp_active && overview.remote_tunnel.mobile_app_url && (
+              <div
+                className="px-3.5 py-2 rounded-lg flex items-center justify-between gap-3 text-xs"
+                style={{ backgroundColor: "var(--surface-subtle)" }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[10.5px]" style={{ color: "var(--ink-3)" }}>
+                    iPhone /app companion tunnel
+                  </div>
+                  <div className="font-mono text-[11px] truncate select-text" style={{ color: "var(--ink-2)" }}>
+                    {overview.remote_tunnel.mobile_app_url}
+                  </div>
+                </div>
+                <button
+                  onClick={() => copyText(overview.remote_tunnel.mobile_app_url!, "iPhone /app URL")}
+                  className="h-6 px-2 rounded btn-subtle text-[11px] shrink-0 cursor-pointer"
+                >
+                  Copy URL
+                </button>
+              </div>
+            )}
+
+            {overview &&
+              !overview.remote_tunnel.cloud_mcp_active &&
+              !overview.remote_tunnel.http_mcp_running && (
               <details className="pt-1 text-xs">
                 <summary className="cursor-pointer" style={{ color: "var(--ink-3)" }}>
                   How to start Remote HTTP MCP for Gemini Web or Mobile

@@ -95,6 +95,12 @@ pub struct RemoteTunnelInfo {
     pub tunnel_running: bool,
     pub public_url: Option<String>,
     pub oauth_enabled: bool,
+    #[serde(default)]
+    pub cloud_mcp_active: bool,
+    #[serde(default)]
+    pub cloud_mcp_url: Option<String>,
+    #[serde(default)]
+    pub mobile_app_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -694,17 +700,19 @@ pub fn probe_remote_tunnel() -> RemoteTunnelInfo {
         .map(|o| o.status.success())
         .unwrap_or(false);
 
-    let public_url = if tunnel_running {
+    let tunnel_base = if tunnel_running {
         let log_path = home_dir().join(".memorydeck/logs/cloudflared.err.log");
         read_tail_string(&log_path, 16_384).and_then(|txt| {
             trycloudflare_re()
                 .find_iter(&txt)
                 .last()
-                .map(|m| format!("{}/mcp", m.as_str()))
+                .map(|m| m.as_str().to_string())
         })
     } else {
         None
     };
+    let public_url = tunnel_base.as_ref().map(|b| format!("{b}/mcp"));
+    let mobile_app_url = tunnel_base.as_ref().map(|b| format!("{b}/app"));
 
     RemoteTunnelInfo {
         http_mcp_running,
@@ -712,7 +720,40 @@ pub fn probe_remote_tunnel() -> RemoteTunnelInfo {
         tunnel_running,
         public_url,
         oauth_enabled,
+        cloud_mcp_active: false,
+        cloud_mcp_url: None,
+        mobile_app_url,
     }
+}
+
+/// Overlay active Cloud Run MCP URL from manifest / local credentials onto `RemoteTunnelInfo`
+/// so the Devices tab always displays the active Cloud MCP endpoint instead of legacy tunnel `/mcp`.
+fn apply_active_cloud_mcp_to_tunnel(
+    mut info: RemoteTunnelInfo,
+    manifest: &AgentsManifest,
+) -> RemoteTunnelInfo {
+    if manifest.mcp_server.engine == "remote-http" {
+        let raw_cloud = manifest
+            .mcp_server
+            .remote_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                let c = crate::cloud_sync::load_cloud_credentials();
+                let u = c.url.trim().to_string();
+                if u.is_empty() { None } else { Some(u) }
+            });
+        if let Some(raw) = raw_cloud {
+            let norm = crate::cloud_sync::normalize_cloud_mcp_url(&raw).unwrap_or(raw);
+            info.cloud_mcp_active = true;
+            info.cloud_mcp_url = Some(norm.clone());
+            info.public_url = Some(norm);
+            info.oauth_enabled = true;
+        }
+    }
+    info
 }
 
 /// Build the unified Devices overview (this Mac + synced peer Macs + connected cloud apps).
@@ -740,10 +781,14 @@ pub fn get_devices_overview(
                 tunnel_running: false,
                 public_url: None,
                 oauth_enabled: false,
+                cloud_mcp_active: false,
+                cloud_mcp_url: None,
+                mobile_app_url: None,
             }),
             h_oauth.join().unwrap_or_default(),
         )
     });
+    let remote_tunnel = apply_active_cloud_mcp_to_tunnel(remote_tunnel, manifest);
 
     let git_remote_url = raw_git_remote.map(|u| redact_git_remote_url(&u));
     let vault_folder = find_vault_syncthing_folder(&st.folders, &vault);
@@ -1679,6 +1724,32 @@ mod tests {
         assert!(hb1.device_id.starts_with("Mac-mini-Pro-"));
         let gi = fs::read_to_string(vault.join(".gitignore")).unwrap();
         assert!(gi.contains("04_progress/devices/"));
+
+        // Verify Cloud MCP overrides legacy tunnel MCP URL on Devices overview
+        let mut cloud_manifest = default_open_source_manifest();
+        cloud_manifest.mcp_server.engine = "remote-http".to_string();
+        cloud_manifest.mcp_server.remote_url =
+            Some("https://cloud-mcp.example.run.app/mcp".to_string());
+        let legacy_tunnel = RemoteTunnelInfo {
+            http_mcp_running: true,
+            port: 7842,
+            tunnel_running: true,
+            public_url: Some("https://old-tunnel.trycloudflare.com/mcp".to_string()),
+            oauth_enabled: true,
+            cloud_mcp_active: false,
+            cloud_mcp_url: None,
+            mobile_app_url: Some("https://old-tunnel.trycloudflare.com/app".to_string()),
+        };
+        let resolved = apply_active_cloud_mcp_to_tunnel(legacy_tunnel, &cloud_manifest);
+        assert!(resolved.cloud_mcp_active);
+        assert_eq!(
+            resolved.public_url.as_deref(),
+            Some("https://cloud-mcp.example.run.app/mcp")
+        );
+        assert_eq!(
+            resolved.mobile_app_url.as_deref(),
+            Some("https://old-tunnel.trycloudflare.com/app")
+        );
 
         // Second non-forced call within 10 minutes must NOT mutate timestamp (zero watcher loop)
         std::thread::sleep(Duration::from_millis(15));

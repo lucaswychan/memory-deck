@@ -555,6 +555,9 @@ export interface RemoteTunnelInfo {
   tunnel_running: boolean;
   public_url?: string | null;
   oauth_enabled: boolean;
+  cloud_mcp_active?: boolean;
+  cloud_mcp_url?: string | null;
+  mobile_app_url?: string | null;
 }
 
 export interface DevicesOverview {
