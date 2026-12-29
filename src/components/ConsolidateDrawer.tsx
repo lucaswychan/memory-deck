@@ -68,7 +68,10 @@ export function ConsolidateDrawer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -172,6 +175,7 @@ export function ConsolidateDrawer({
     setSelectedAgent(agentId);
     try {
       await api.setDreamAgent(agentId);
+      await onRefresh();
     } catch {
       // ignore non-critical preference save error
     }

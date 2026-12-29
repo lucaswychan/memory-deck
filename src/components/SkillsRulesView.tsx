@@ -13,7 +13,8 @@ interface SkillsRulesViewProps {
   snapshot: DashboardSnapshot;
   requestedFile?: string | null;
   onConsumeRequestedFile?: () => void;
-  createSkillSignal?: number;
+  requestedCreateSkill?: boolean;
+  onConsumeCreateSkill?: () => void;
   paletteOpen?: boolean;
   vaultRevision?: number;
   lastChangedPaths?: string[];
@@ -161,7 +162,8 @@ export function SkillsRulesView({
   snapshot,
   requestedFile,
   onConsumeRequestedFile,
-  createSkillSignal,
+  requestedCreateSkill,
+  onConsumeCreateSkill,
   paletteOpen = false,
   vaultRevision = 0,
   lastChangedPaths = [],
@@ -202,6 +204,10 @@ export function SkillsRulesView({
     },
     [onDirtyChange]
   );
+
+  useEffect(() => {
+    return () => onDirtyChange?.(false);
+  }, [onDirtyChange]);
 
   const loadFileDirect = useCallback(
     async (relPath: string) => {
@@ -248,10 +254,11 @@ export function SkillsRulesView({
   }, [requestedFile, requestFileSwitch, onConsumeRequestedFile]);
 
   useEffect(() => {
-    if (createSkillSignal && createSkillSignal > 0) {
+    if (requestedCreateSkill) {
       setShowNewSkill(true);
+      onConsumeCreateSkill?.();
     }
-  }, [createSkillSignal]);
+  }, [requestedCreateSkill, onConsumeCreateSkill]);
 
   // Real-time external reload when an AI agent edits the open file on disk
   useEffect(() => {

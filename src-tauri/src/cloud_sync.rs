@@ -230,6 +230,33 @@ pub struct HttpPostResult {
     pub session_id: Option<String>,
 }
 
+fn is_loopback_http_url(url_str: &str) -> bool {
+    url::Url::parse(url_str)
+        .map(|u| {
+            u.scheme() == "http"
+                && matches!(
+                    u.host_str().unwrap_or(""),
+                    "127.0.0.1" | "localhost" | "::1" | "[::1]"
+                )
+        })
+        .unwrap_or(false)
+}
+
+fn create_private_exclusive_file(path: &Path, content: &[u8]) -> Result<()> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    if !content.is_empty() {
+        f.write_all(content)?;
+    }
+    Ok(())
+}
+
 /// Low-level HTTPS JSON-RPC POST via `/usr/bin/curl --config -` so Bearer tokens never appear in `ps aux`.
 pub fn post_cloud_mcp_raw(
     endpoint_url: &str,
@@ -238,9 +265,28 @@ pub fn post_cloud_mcp_raw(
     session_id: Option<&str>,
     timeout_secs: u64,
 ) -> Result<HttpPostResult> {
-    let tmp_dir = std::env::temp_dir();
+    let norm_url = normalize_cloud_mcp_url(endpoint_url)?;
+    if norm_url.chars().any(|c| c.is_control()) {
+        anyhow::bail!("Cloud MCP URL contains illegal control characters");
+    }
+    let clean_token = bearer_token.trim();
+    if clean_token.chars().any(|c| c.is_control()) {
+        anyhow::bail!("Cloud MCP token contains illegal control characters");
+    }
+    let clean_sid = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            if s.len() > 256 || !s.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                anyhow::bail!("Invalid Mcp-Session-Id header");
+            }
+            Some(s)
+        }
+        None => None,
+    };
+
+    let tmp_dir = state_dir().join("tmp");
+    crate::config::ensure_private_dir(&tmp_dir)?;
     let nonce = format!(
-        "mdk_hdr_{}_{}",
+        "mdk_{}_{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -249,16 +295,24 @@ pub fn post_cloud_mcp_raw(
     );
     let hdr_file = tmp_dir.join(format!("{nonce}.hdr"));
     let body_file = tmp_dir.join(format!("{nonce}.req"));
-    fs::write(&body_file, payload_json.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&body_file, fs::Permissions::from_mode(0o600));
+    create_private_exclusive_file(&hdr_file, b"")?;
+    if let Err(e) = create_private_exclusive_file(&body_file, payload_json.as_bytes()) {
+        let _ = fs::remove_file(&hdr_file);
+        return Err(e);
     }
 
+    let proto_rule = if is_loopback_http_url(&norm_url) {
+        "=http,https"
+    } else {
+        "=https"
+    };
+
     let mut cfg_lines = vec![
-        format!("url = \"{}\"", curl_escape(endpoint_url)),
+        format!("url = \"{}\"", curl_escape(&norm_url)),
         "request = \"POST\"".to_string(),
+        format!("proto = \"{proto_rule}\""),
+        "proto-redir = \"=https\"".to_string(),
+        "max-redirs = 0".to_string(),
         "header = \"Content-Type: application/json\"".to_string(),
         "header = \"Accept: application/json, text/event-stream\"".to_string(),
         format!("dump-header = \"{}\"", curl_escape(&hdr_file.to_string_lossy())),
@@ -268,16 +322,14 @@ pub fn post_cloud_mcp_raw(
         "silent".to_string(),
         "show-error".to_string(),
     ];
-    if !bearer_token.trim().is_empty() {
+    if !clean_token.is_empty() {
         cfg_lines.push(format!(
             "header = \"Authorization: Bearer {}\"",
-            curl_escape(bearer_token.trim())
+            curl_escape(clean_token)
         ));
     }
-    if let Some(sid) = session_id {
-        if !sid.trim().is_empty() {
-            cfg_lines.push(format!("header = \"Mcp-Session-Id: {}\"", curl_escape(sid)));
-        }
+    if let Some(sid) = clean_sid {
+        cfg_lines.push(format!("header = \"Mcp-Session-Id: {}\"", curl_escape(sid)));
     }
     let cfg_str = format!("{}\n", cfg_lines.join("\n"));
 
@@ -1004,8 +1056,20 @@ pub fn decide_three_way_action(
 
 fn validate_safe_cloud_rel_path(vault: &Path, rel_path: &str) -> Result<PathBuf> {
     let clean = rel_path.trim().trim_start_matches("./");
-    if clean.is_empty() || !clean.ends_with(".md") || clean.contains("..") || clean.contains('\\') {
+    if clean.is_empty()
+        || !clean.ends_with(".md")
+        || clean.contains("..")
+        || clean.contains('\\')
+        || clean.contains('\0')
+        || clean.starts_with("02_memory/templates/")
+        || clean.contains("/templates/")
+    {
         anyhow::bail!("Rejected unsafe cloud path '{rel_path}'");
+    }
+    for seg in clean.split('/') {
+        if seg.is_empty() || seg.starts_with('.') {
+            anyhow::bail!("Rejected hidden or empty path segment in '{rel_path}'");
+        }
     }
     let allowed = clean.starts_with("02_memory/")
         || clean.starts_with("06_sources/")
@@ -1013,7 +1077,7 @@ fn validate_safe_cloud_rel_path(vault: &Path, rel_path: &str) -> Result<PathBuf>
     if !allowed {
         anyhow::bail!("Cloud path '{clean}' outside synced folders");
     }
-    Ok(vault.join(clean))
+    crate::vault::safe_vault_join(vault, clean)
 }
 
 fn push_note_to_cloud(client: &mut CloudMcpClient, note: &LocalSyncNote) -> Result<()> {

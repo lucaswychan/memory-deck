@@ -60,6 +60,23 @@ export function TrayPopover() {
   }, [syncTheme]);
 
   useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (capturing) {
+          setCapturing(false);
+        } else if (query) {
+          setQuery("");
+        } else {
+          void api.hideTrayPopover();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [capturing, query]);
+
+  useEffect(() => {
     syncTheme();
     if (!document.hidden) {
       void load();
@@ -82,67 +99,62 @@ export function TrayPopover() {
         syncTheme();
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (capturing) {
-          setCapturing(false);
-        } else if (query) {
-          setQuery("");
-        } else {
-          void api.hideTrayPopover();
-        }
-      }
-    };
     window.addEventListener("storage", onStorage);
-    window.addEventListener("keydown", onKey);
     window.addEventListener("focus", refreshIfNeeded);
     document.addEventListener("visibilitychange", refreshIfNeeded);
 
+    let disposed = false;
     const unsubs: Array<() => void> = [];
-    api
-      .onGlassSettingsChanged((ev) => {
+    const register = (promise: Promise<() => void>) => {
+      void promise.then((u) => {
+        if (disposed) u();
+        else unsubs.push(u);
+      });
+    };
+
+    register(
+      api.onGlassSettingsChanged((ev) => {
         saveLocalGlassPrefs({
           style: normalizeGlassStyle(ev.style),
           transparency: normalizeGlassTransparency(ev.transparency),
         });
         syncTheme();
       })
-      .then((u) => unsubs.push(u));
-    api
-      .onTrayOpened(() => {
+    );
+    register(
+      api.onTrayOpened(() => {
         void load();
         window.requestAnimationFrame(() => searchInputRef.current?.focus());
       })
-      .then((u) => unsubs.push(u));
-    api
-      .onVaultChanged(() => {
+    );
+    register(
+      api.onVaultChanged(() => {
         if (document.hidden) {
           staleWhileHiddenRef.current = true;
           return;
         }
         void load();
       })
-      .then((u) => unsubs.push(u));
-    api
-      .onTraySyncComplete(() => {
+    );
+    register(
+      api.onTraySyncComplete(() => {
         if (document.hidden) {
           staleWhileHiddenRef.current = true;
           return;
         }
         void load();
       })
-      .then((u) => unsubs.push(u));
+    );
 
     return () => {
+      disposed = true;
       window.removeEventListener("storage", onStorage);
-      window.removeEventListener("keydown", onKey);
       window.removeEventListener("focus", refreshIfNeeded);
       document.removeEventListener("visibilitychange", refreshIfNeeded);
       if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
       unsubs.forEach((u) => u());
     };
-  }, [load, syncTheme, capturing, query]);
+  }, [load, syncTheme]);
 
   // Debounced instant hybrid search inside Tray
   useEffect(() => {

@@ -33,6 +33,7 @@ export function renderLatexToHtml(tex: string, displayMode: boolean): string {
       strict: "ignore",
       trust: false,
       maxExpand: 200,
+      maxSize: 20,
       errorColor: "#be2424",
     });
   } catch {

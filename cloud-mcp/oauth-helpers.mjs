@@ -13,6 +13,9 @@ const ALLOWED_AUTH_METHODS = new Set([
 export function isValidRedirectUri(raw) {
   try {
     const parsed = new URL(raw);
+    if (parsed.hash !== "" || parsed.username !== "" || parsed.password !== "") {
+      return false;
+    }
     if (parsed.protocol === "https:") return true;
     if (
       parsed.protocol === "http:" &&
@@ -26,6 +29,23 @@ export function isValidRedirectUri(raw) {
   } catch {
     return false;
   }
+}
+
+export function sanitizeSingleLine(val, maxLen, fallback = "") {
+  if (typeof val !== "string") return fallback;
+  const cleaned = val
+    .replace(/[\r\n\0]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+  return cleaned || fallback;
+}
+
+export function hasWriteScope(scopeStr) {
+  const scopes = String(scopeStr || "")
+    .split(/\s+/)
+    .filter(Boolean);
+  return scopes.includes("memory:write") || scopes.includes("mcp");
 }
 
 export function isFirestoreDocIdSafe(id) {
@@ -96,8 +116,14 @@ export function validateOAuthApprovePayload(body) {
   if (codeChallenge.length > MAX_OAUTH_CODE_CHALLENGE_LEN) {
     return { error: "Invalid PKCE code_challenge." };
   }
-  const codeChallengeMethod =
-    body.code_challenge_method === "plain" ? "plain" : "S256";
+  const rawMethod =
+    typeof body.code_challenge_method === "string"
+      ? body.code_challenge_method.trim()
+      : "";
+  if (rawMethod && rawMethod.toUpperCase() !== "S256") {
+    return { error: "Only PKCE S256 code_challenge_method is supported." };
+  }
+  const codeChallengeMethod = "S256";
 
   const rawScope = typeof body.scope === "string" ? body.scope.trim() : "";
   if (rawScope.length > MAX_OAUTH_SCOPE_LEN) {

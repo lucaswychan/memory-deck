@@ -575,7 +575,17 @@ function setupOAuthConsentView() {
         }),
       });
       if (result?.redirectTo) {
-        window.location.assign(result.redirectTo);
+        const dest = new URL(result.redirectTo);
+        const isSafeRedirect =
+          dest.protocol === "https:" ||
+          (dest.protocol === "http:" &&
+            (dest.hostname === "localhost" ||
+              dest.hostname === "127.0.0.1" ||
+              dest.hostname === "[::1]"));
+        if (!isSafeRedirect) {
+          throw new Error("Blocked unsafe redirect_uri protocol.");
+        }
+        window.location.assign(dest.toString());
       }
     } catch (err) {
       showBanner(err.message, "error");
@@ -583,15 +593,12 @@ function setupOAuthConsentView() {
   });
 
   el("btn-oauth-deny").addEventListener("click", () => {
-    if (!redirectUri) return;
-    try {
-      const target = new URL(redirectUri);
-      target.searchParams.set("error", "access_denied");
-      if (stateParam) target.searchParams.set("state", stateParam);
-      window.location.assign(target.toString());
-    } catch {
-      showBanner("Access denied.", "info");
-    }
+    // Never redirect to an unverified query redirect_uri on Deny (blocks DOM XSS & Open Redirect)
+    showBanner("Authorization cancelled. You may close this tab.", "info");
+    const approveBtn = el("btn-oauth-approve");
+    const denyBtn = el("btn-oauth-deny");
+    if (approveBtn) approveBtn.disabled = true;
+    if (denyBtn) denyBtn.disabled = true;
   });
 }
 

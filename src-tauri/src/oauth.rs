@@ -71,18 +71,13 @@ fn now_epoch() -> u64 {
         .unwrap_or(0)
 }
 
-/// Cryptographically secure random hex string from `/dev/urandom`.
+/// Cryptographically secure random hex string from `/dev/urandom` (fails closed; never deterministic fallback).
 pub fn random_hex(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
-    } else {
-        // Fallback entropy only if /dev/urandom is unavailable
-        let t = now_epoch();
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = ((t.wrapping_mul(6364136223846793005).wrapping_add(i as u64)) >> 24) as u8;
-        }
-    }
+    let mut f = fs::File::open("/dev/urandom")
+        .expect("Failed to open /dev/urandom for CSPRNG token generation");
+    f.read_exact(&mut buf)
+        .expect("Failed to read cryptographic entropy from /dev/urandom");
     let mut s = String::with_capacity(num_bytes * 2);
     for b in buf {
         s.push_str(&format!("{b:02x}"));
@@ -254,13 +249,16 @@ pub fn base64_decode(input: &str) -> Option<String> {
 }
 
 pub fn verify_pkce(verifier: &str, challenge: &str, method: Option<&str>) -> bool {
+    // OAuth 2.1 strictly enforces S256 (reject plain downgrade)
     match method.unwrap_or("S256") {
         "S256" | "s256" => {
+            if verifier.len() < 43 || verifier.len() > 128 {
+                return false;
+            }
             let digest = sha256(verifier.as_bytes());
             let computed = base64url_nopad(&digest);
             ct_eq(&computed, challenge)
         }
-        "plain" => ct_eq(verifier, challenge),
         _ => false,
     }
 }
@@ -330,19 +328,15 @@ impl OAuthStore {
 
     fn save_locked(&self, inner: &mut OAuthInner) {
         if let Some(parent) = self.store_path.parent() {
-            let _ = fs::create_dir_all(parent);
+            let _ = crate::config::ensure_private_dir(parent);
         }
         let persisted = PersistedOAuthData {
             clients: inner.clients.clone(),
             tokens: inner.tokens.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&persisted) {
-            let _ = fs::write(&self.store_path, json);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&self.store_path, fs::Permissions::from_mode(0o600));
-            }
+            let _ = crate::mobile_vault::atomic_write_text(&self.store_path, &json);
+            crate::config::set_private_file_mode(&self.store_path);
             inner.last_mtime = fs::metadata(&self.store_path)
                 .and_then(|m| m.modified())
                 .ok();
@@ -380,6 +374,28 @@ impl OAuthStore {
             return true;
         }
         self.is_valid_issued_token(token)
+    }
+
+    /// Returns true if the caller holds either the master passcode or an unexpired OAuth token with write scope.
+    pub fn token_has_write_scope(&self, token: &str) -> bool {
+        if !self.passcode.is_empty() && ct_eq_secret(token, &self.passcode) {
+            return true;
+        }
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        self.reload_if_changed_locked(&mut inner);
+        let now = now_epoch();
+        inner
+            .tokens
+            .get(token)
+            .filter(|t| t.expires_at > now)
+            .map(|t| {
+                t.scope
+                    .split_whitespace()
+                    .any(|s| matches!(s, "memory:write" | "mcp"))
+            })
+            .unwrap_or(false)
     }
 
     /// Issue a 30-day persisted session token for MemoryDeck Mobile (iOS app / PWA).
@@ -473,9 +489,9 @@ impl OAuthStore {
             "response_modes_supported": ["query"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
-            "code_challenge_methods_supported": ["S256", "plain"],
+            "code_challenge_methods_supported": ["S256"],
             "scopes_supported": ["memory:read", "memory:write", "mcp"],
-            "client_id_metadata_document_supported": true
+            "client_id_metadata_document_supported": false
         })
     }
 
@@ -634,6 +650,12 @@ impl OAuthStore {
             return Err("Invalid redirect_uri.");
         }
         let parsed_redir = url::Url::parse(&redirect_uri).map_err(|_| "Invalid redirect_uri.")?;
+        if parsed_redir.fragment().is_some()
+            || !parsed_redir.username().is_empty()
+            || parsed_redir.password().is_some()
+        {
+            return Err("Invalid redirect_uri.");
+        }
         let scheme = parsed_redir.scheme();
         let host = parsed_redir.host_str().unwrap_or("");
         let is_loopback_http = scheme == "http"
@@ -641,22 +663,32 @@ impl OAuthStore {
         if scheme != "https" && !is_loopback_http {
             return Err("Invalid redirect_uri.");
         }
+        if let Some(ref method) = code_challenge_method {
+            if !method.eq_ignore_ascii_case("S256") {
+                return Err("Only PKCE S256 code_challenge_method is supported.");
+            }
+        }
         let code = format!("md_code_{}", random_hex(24));
         if let Ok(mut inner) = self.inner.lock() {
             self.reload_if_changed_locked(&mut inner);
-            if let Some(client) = inner.clients.get(&client_id) {
-                if !client.redirect_uris.is_empty()
-                    && !client.redirect_uris.iter().any(|u| u == &redirect_uri)
-                {
-                    return Err("redirect_uri is not registered for this client.");
-                }
+            let Some(client) = inner.clients.get(&client_id) else {
+                return Err("Unknown OAuth client_id.");
+            };
+            if client.redirect_uris.is_empty()
+                || !client.redirect_uris.iter().any(|u| u == &redirect_uri)
+            {
+                return Err("redirect_uri is not registered for this client.");
+            }
+            let is_public = client.token_endpoint_auth_method == "none" || client.client_secret.is_none();
+            if is_public && code_challenge.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                return Err("PKCE code_challenge (S256) is required.");
             }
             let pending = PendingAuthCode {
                 code: code.clone(),
                 client_id,
                 redirect_uri,
                 code_challenge,
-                code_challenge_method,
+                code_challenge_method: code_challenge_method.or_else(|| Some("S256".to_string())),
                 scope,
                 expires_at: now_epoch() + AUTH_CODE_TTL_SECS,
             };
@@ -691,19 +723,33 @@ impl OAuthStore {
         self.reload_if_changed_locked(&mut inner);
         let now = now_epoch();
 
-        // Confidential clients registered with a client_secret must always present the matching secret
-        if let Some(client) = inner.clients.get(&req_client_id) {
-            if let Some(ref expected_sec) = client.client_secret {
-                if client.token_endpoint_auth_method != "none" {
-                    let provided = req_client_secret
-                        .as_deref()
-                        .ok_or(("invalid_client", "missing client_secret"))?;
-                    if !ct_eq_secret(expected_sec, provided) {
-                        return Err(("invalid_client", "client_secret mismatch"));
+        // Helper: authenticate caller against the stored grant's registered client (prevents secret bypass by omitting client_id)
+        let verify_grant_client = |stored_client_id: &str,
+                                   clients: &HashMap<String, RegisteredClient>|
+         -> Result<(), (&'static str, &'static str)> {
+            if !req_client_id.is_empty()
+                && !stored_client_id.is_empty()
+                && req_client_id != stored_client_id
+            {
+                return Err(("invalid_grant", "client_id mismatch"));
+            }
+            if let Some(client) = clients.get(stored_client_id) {
+                if let Some(ref expected_sec) = client.client_secret {
+                    if client.token_endpoint_auth_method != "none" {
+                        if req_client_id != stored_client_id {
+                            return Err(("invalid_client", "missing client_id"));
+                        }
+                        let provided = req_client_secret
+                            .as_deref()
+                            .ok_or(("invalid_client", "missing client_secret"))?;
+                        if !ct_eq_secret(expected_sec, provided) {
+                            return Err(("invalid_client", "client_secret mismatch"));
+                        }
                     }
                 }
             }
-        }
+            Ok(())
+        };
 
         match grant_type {
             "authorization_code" => {
@@ -717,16 +763,13 @@ impl OAuthStore {
                 if pending.expires_at < now {
                     return Err(("invalid_grant", "authorization code expired"));
                 }
-                if !req_client_id.is_empty()
-                    && !pending.client_id.is_empty()
-                    && req_client_id != pending.client_id
-                {
-                    return Err(("invalid_grant", "client_id mismatch"));
-                }
-                if let Some(redir) = params.get("redirect_uri") {
-                    if !redir.is_empty() && redir != &pending.redirect_uri {
-                        return Err(("invalid_grant", "redirect_uri mismatch"));
-                    }
+                verify_grant_client(&pending.client_id, &inner.clients)?;
+                let redir = params
+                    .get("redirect_uri")
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
+                if redir.is_empty() || redir != pending.redirect_uri {
+                    return Err(("invalid_grant", "redirect_uri mismatch"));
                 }
                 if let Some(ref challenge) = pending.code_challenge {
                     let verifier = params
@@ -772,14 +815,12 @@ impl OAuthStore {
                     .find(|(_, t)| ct_eq(&t.refresh_token, rt))
                     .map(|(k, _)| k.clone())
                     .ok_or(("invalid_grant", "unknown refresh_token"))?;
-                if let Some(existing) = inner.tokens.get(&old_key) {
-                    if !req_client_id.is_empty()
-                        && !existing.client_id.is_empty()
-                        && req_client_id != existing.client_id
-                    {
-                        return Err(("invalid_grant", "refresh_token client_id mismatch"));
-                    }
-                }
+                let stored_client_id = inner
+                    .tokens
+                    .get(&old_key)
+                    .map(|t| t.client_id.clone())
+                    .unwrap_or_default();
+                verify_grant_client(&stored_client_id, &inner.clients)?;
                 let old = inner.tokens.remove(&old_key).unwrap();
                 let access_token = format!("md_at_{}", random_hex(24));
                 let refresh_token = format!("md_rt_{}", random_hex(24));
@@ -975,10 +1016,22 @@ mod tests {
         // 5. Reusing single-use code fails
         assert!(store.exchange_token(&params, None).is_err());
 
-        // 6. Refresh token rotates cleanly & persists to disk
+        // 5b. Confidential client refresh without client_secret MUST fail (H1 security invariant)
+        let mut rparams_no_sec = HashMap::new();
+        rparams_no_sec.insert("grant_type".into(), "refresh_token".into());
+        rparams_no_sec.insert("refresh_token".into(), refresh.clone());
+        assert!(store.exchange_token(&rparams_no_sec, None).is_err());
+
+        // 5c. PKCE plain downgrade MUST be rejected
+        assert!(!verify_pkce(verifier, verifier, Some("plain")));
+        assert!(store.token_has_write_scope(&access));
+
+        // 6. Refresh token rotates cleanly with client credentials & persists to disk
         let mut rparams = HashMap::new();
         rparams.insert("grant_type".into(), "refresh_token".into());
         rparams.insert("refresh_token".into(), refresh);
+        rparams.insert("client_id".into(), client_id);
+        rparams.insert("client_secret".into(), client_secret);
         let tok2 = store.exchange_token(&rparams, None).unwrap();
         let access2 = tok2["access_token"].as_str().unwrap().to_string();
 

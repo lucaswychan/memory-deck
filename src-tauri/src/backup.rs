@@ -77,7 +77,10 @@ impl BackupSession {
             Err(_) => return Ok(false), // Doesn't exist yet; nothing to back up
         };
         self.seen.insert(target.to_path_buf());
-        fs::create_dir_all(&self.root)?;
+        if let Some(base_parent) = self.root.parent() {
+            let _ = crate::config::ensure_private_dir(base_parent);
+        }
+        crate::config::ensure_private_dir(&self.root)?;
 
         if meta.file_type().is_symlink() {
             let link_target = fs::read_link(target)
@@ -102,7 +105,7 @@ impl BackupSession {
             };
             let dest = self.root.join("files").join(&rel);
             if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)?;
+                crate::config::ensure_private_dir(parent)?;
             }
             fs::copy(target, &dest).with_context(|| {
                 format!(
@@ -111,6 +114,7 @@ impl BackupSession {
                     dest.display()
                 )
             })?;
+            crate::config::set_private_file_mode(&dest);
             self.entries.push(BackupEntry {
                 original_path: target.to_string_lossy().to_string(),
                 backup_rel_path: Some(
@@ -142,6 +146,7 @@ impl BackupSession {
         };
         let manifest_path = self.root.join("backup_manifest.json");
         fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
+        crate::config::set_private_file_mode(&manifest_path);
         if self.label == "sync_all" {
             if let Some(parent) = self.root.parent() {
                 let _ = prune_automatic_backups_in(parent, 30);

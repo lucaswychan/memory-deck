@@ -1033,6 +1033,38 @@ pub fn open_external_url_cmd(url: String) -> Result<(), String> {
     Ok(())
 }
 
+fn is_globally_routable_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let octs = v4.octets();
+            let is_cgnat = octs[0] == 100 && (octs[1] & 0b1100_0000) == 64; // 100.64.0.0/10
+            let is_bench = octs[0] == 198 && (octs[1] == 18 || octs[1] == 19);
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || is_cgnat
+                || is_bench)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_globally_routable_ip(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_unique_local
+                || is_link_local)
+        }
+    }
+}
+
 fn is_disallowed_fetch_host(host: &str) -> bool {
     let h = host.trim().trim_matches(['[', ']']).to_lowercase();
     if h.is_empty()
@@ -1040,20 +1072,11 @@ fn is_disallowed_fetch_host(host: &str) -> bool {
         || h.ends_with(".local")
         || h.ends_with(".internal")
         || h.ends_with(".localhost")
-        || h == "::1"
-        || h.starts_with("fe80:")
-        || h.starts_with("fc")
-        || h.starts_with("fd")
     {
         return true;
     }
-    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
-        return ip.is_loopback()
-            || ip.is_private()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || ip.is_broadcast()
-            || ip.is_multicast();
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return !is_globally_routable_ip(ip);
     }
     false
 }
@@ -1075,41 +1098,53 @@ fn decode_basic_html_entities(input: &str) -> String {
 #[tauri::command]
 pub async fn fetch_url_metadata_cmd(url: String) -> Result<UrlMetadata, String> {
     run_blocking(move || {
+        use std::net::ToSocketAddrs;
         let trimmed = url.trim().to_string();
-        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        if trimmed.chars().any(|c| c.is_control()) {
+            return Err("Invalid URL".to_string());
+        }
+        let parsed = url::Url::parse(&trimmed).map_err(|_| "Enter a valid https:// or http:// URL".to_string())?;
+        if !matches!(parsed.scheme(), "https" | "http") {
             return Err("Enter an https:// or http:// URL".to_string());
         }
-        let after_scheme = trimmed
-            .strip_prefix("https://")
-            .or_else(|| trimmed.strip_prefix("http://"))
-            .unwrap_or("");
-        let authority = after_scheme.split('/').next().unwrap_or("");
-        let host = authority
-            .rsplit('@')
-            .next()
-            .unwrap_or("")
-            .split(':')
-            .next()
-            .unwrap_or("");
-        if is_disallowed_fetch_host(host) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err("URLs with embedded credentials are not supported".to_string());
+        }
+        let host = parsed.host_str().unwrap_or("").trim().to_string();
+        if is_disallowed_fetch_host(&host) {
             return Err("Refusing to fetch private or localhost addresses".to_string());
         }
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let addrs: Vec<std::net::SocketAddr> = (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|_| "Could not resolve host".to_string())?
+            .collect();
+        if addrs.is_empty() || !addrs.iter().all(|a| is_globally_routable_ip(a.ip())) {
+            return Err("Refusing to fetch private or non-public IP addresses".to_string());
+        }
+        let pinned_ip = addrs[0].ip();
+        let resolve_arg = match pinned_ip {
+            std::net::IpAddr::V4(v4) => format!("{host}:{port}:{v4}"),
+            std::net::IpAddr::V6(v6) => format!("{host}:{port}:[{v6}]"),
+        };
 
         let out = std::process::Command::new("/usr/bin/curl")
             .args([
-                "-fsSL",
+                "-fsS",
                 "--max-time",
                 "6",
                 "--max-filesize",
                 "300000",
                 "--max-redirs",
-                "3",
+                "0",
                 "--proto",
                 "=http,https",
+                "--resolve",
+                &resolve_arg,
                 "-A",
                 "MemoryDeck/1.0 (+https://github.com/lucaswychan/memory-deck)",
                 "--",
-                &trimmed,
+                parsed.as_str(),
             ])
             .output()
             .map_err(|e| format!("Could not run curl: {e}"))?;
@@ -1307,15 +1342,23 @@ pub fn hide_tray_popover_cmd(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn set_app_theme_cmd(app: AppHandle, dark: bool) -> Result<(), String> {
-    let theme = if dark {
-        Some(tauri::Theme::Dark)
+    let target_theme = if dark {
+        tauri::Theme::Dark
     } else {
-        Some(tauri::Theme::Light)
+        tauri::Theme::Light
     };
-    let cfg = load_config();
+    let mut cfg = load_config();
+    if cfg.dark_mode != Some(dark) {
+        cfg.dark_mode = Some(dark);
+        let _ = save_config(&cfg);
+    }
     for label in ["main", "tray-popover"] {
         if let Some(win) = app.get_webview_window(label) {
-            let _ = win.set_theme(theme);
+            // Skip redundant NSWindow appearance invalidation when theme already matches (prevents startup blink)
+            if win.theme().ok() == Some(target_theme) {
+                continue;
+            }
+            let _ = win.set_theme(Some(target_theme));
             #[cfg(target_os = "macos")]
             if cfg.glass_style == "tinted" {
                 let (radius, mat) = if label == "main" {

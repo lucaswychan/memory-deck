@@ -4,13 +4,29 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>MemoryDeck</title>
+    <style>
+      html { background: #f6f8fa; }
+      html.dark { background: #111519; }
+      html.desktop-glass, html.desktop-glass body { background: transparent !important; }
+    </style>
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem("memorydeck-theme");
+          var view = new URLSearchParams(window.location.search).get("view");
           var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-          if (saved === "dark" || (!saved && prefersDark)) {
-            document.documentElement.classList.add("dark");
+          if (view === "mobile") {
+            var mobTheme = localStorage.getItem("memorydeck-mobile-theme") || "system";
+            if (mobTheme === "dark" || (mobTheme === "system" && prefersDark)) {
+              document.documentElement.classList.add("dark");
+            }
+          } else {
+            var saved = localStorage.getItem("memorydeck-theme");
+            if (saved === "dark" || (!saved && prefersDark)) {
+              document.documentElement.classList.add("dark");
+            }
+            if ("__TAURI_INTERNALS__" in window) {
+              document.documentElement.classList.add("desktop-glass");
+            }
           }
         } catch (e) {}
       })();

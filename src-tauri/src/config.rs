@@ -54,6 +54,8 @@ pub struct AppConfig {
     pub glass_style: String,
     #[serde(default = "default_glass_transparency")]
     pub glass_transparency: u8,
+    #[serde(default)]
+    pub dark_mode: Option<bool>,
 }
 
 fn default_glass_style() -> String {
@@ -106,7 +108,28 @@ impl Default for AppConfig {
             keybindings: BTreeMap::new(),
             glass_style: default_glass_style(),
             glass_transparency: default_glass_transparency(),
+            dark_mode: None,
         }
+    }
+}
+
+/// Create a directory and enforce owner-only `0700` permissions on Unix.
+pub fn ensure_private_dir(path: &Path) -> Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+/// Enforce owner-only `0600` permissions on sensitive local files on Unix.
+pub fn set_private_file_mode(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
 }
 
@@ -221,10 +244,11 @@ pub fn load_config() -> AppConfig {
 pub fn save_config(cfg: &AppConfig) -> Result<()> {
     let path = config_file_path();
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        ensure_private_dir(parent)?;
     }
     let content = serde_json::to_string_pretty(cfg)?;
-    fs::write(&path, format!("{content}\n"))?;
+    crate::mobile_vault::atomic_write_text(&path, &format!("{content}\n"))?;
+    set_private_file_mode(&path);
     Ok(())
 }
 

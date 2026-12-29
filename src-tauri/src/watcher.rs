@@ -59,11 +59,17 @@ fn trigger_cloud_sync_background(app: AppHandle, vault: PathBuf) {
 }
 
 /// Periodic background Cloud <-> Local two-way pull loop (startup warmup + every 5 min).
-pub fn start_cloud_auto_sync_loop(app: AppHandle, vault_path: PathBuf) {
+pub fn start_cloud_auto_sync_loop(app: AppHandle, initial_vault: PathBuf) {
     thread::spawn(move || {
         // Short startup delay so initial UI render finishes immediately
         thread::sleep(Duration::from_secs(15));
         loop {
+            let cfg_vault = PathBuf::from(load_config().vault_path);
+            let vault_path = if cfg_vault.is_dir() {
+                cfg_vault
+            } else {
+                initial_vault.clone()
+            };
             if vault_path.is_dir() && is_cloud_configured() {
                 if let Ok(manifest) = load_manifest(&vault_path) {
                     if manifest.mcp_server.engine == "remote-http" {
@@ -143,12 +149,12 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                         Some(&manifest.mcp_server.ollama_url),
                         Some(&manifest.mcp_server.embedding_model),
                     );
+                    // Never auto-execute synced `registry/agents.manifest.yaml` changes without user action
                     let needs_sync = paths.iter().any(|p| {
                         p == "AGENTS.md"
                             || p == "MEMORY.md"
                             || p == "USER.md"
                             || p.starts_with("03_skills/")
-                            || p == "registry/agents.manifest.yaml"
                     });
                     if needs_sync {
                         let cfg = load_config();
@@ -166,15 +172,22 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
             let _ = app.emit("vault-changed", payload);
         };
 
+        let mut active_vault = vault_path;
+        let mut last_cfg_check = Instant::now();
+
         loop {
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(Ok(event)) => {
+                    if matches!(event.kind, notify::EventKind::Access(_)) {
+                        continue;
+                    }
                     for p in &event.paths {
                         let s = p.to_string_lossy();
                         let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
                         if s.contains("/.git/")
                             || s.contains("/.obsidian/")
                             || s.contains("/.trash/")
+                            || s.contains("/.index/")
                             || s.ends_with(".DS_Store")
                             || s.ends_with(".tmp")
                             || fname.starts_with(".syncthing.")
@@ -182,9 +195,9 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                         {
                             continue;
                         }
-                        if let Ok(rel) = p.strip_prefix(&vault_path) {
+                        if let Ok(rel) = p.strip_prefix(&active_vault) {
                             let rel_s = rel.to_string_lossy().to_string();
-                            if !pending_paths.contains(&rel_s) {
+                            if !rel_s.is_empty() && !pending_paths.contains(&rel_s) {
                                 pending_paths.push(rel_s);
                             }
                         }
@@ -197,14 +210,28 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                         {
                             pending_cloud_push_since = Some(Instant::now());
                         }
-                        handle_batch(&app, &vault_path, last_kind.clone(), batch);
+                        handle_batch(&app, &active_vault, last_kind.clone(), batch);
                         last_emit = Instant::now();
                     }
                 }
                 Ok(Err(_)) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if !watching && vault_path.is_dir() {
-                        if watcher.watch(&vault_path, RecursiveMode::Recursive).is_ok() {
+                    // Re-attach watcher dynamically if user updated vault_path in Settings
+                    if last_cfg_check.elapsed() >= Duration::from_secs(5) {
+                        last_cfg_check = Instant::now();
+                        let next_vault = PathBuf::from(load_config().vault_path);
+                        if next_vault != active_vault && next_vault.is_dir() {
+                            if watching {
+                                let _ = watcher.unwatch(&active_vault);
+                            }
+                            active_vault = next_vault;
+                            watching = watcher
+                                .watch(&active_vault, RecursiveMode::Recursive)
+                                .is_ok();
+                        }
+                    }
+                    if !watching && active_vault.is_dir() {
+                        if watcher.watch(&active_vault, RecursiveMode::Recursive).is_ok() {
                             watching = true;
                         }
                     }
@@ -215,13 +242,13 @@ pub fn start_vault_watcher(app: AppHandle, vault_path: PathBuf) {
                         {
                             pending_cloud_push_since = Some(Instant::now());
                         }
-                        handle_batch(&app, &vault_path, last_kind.clone(), batch);
+                        handle_batch(&app, &active_vault, last_kind.clone(), batch);
                         last_emit = Instant::now();
                     }
                     if let Some(since) = pending_cloud_push_since {
                         if since.elapsed() >= CLOUD_LOCAL_PUSH_DEBOUNCE {
                             pending_cloud_push_since = None;
-                            trigger_cloud_sync_background(app.clone(), vault_path.clone());
+                            trigger_cloud_sync_background(app.clone(), active_vault.clone());
                         }
                     }
                 }

@@ -33,7 +33,8 @@ interface KnowledgeGraphViewProps {
   onConsumeRequestedPath?: () => void;
   requestedTag?: string | null;
   onConsumeRequestedTag?: () => void;
-  createNoteSignal?: number;
+  requestedCreateNote?: boolean;
+  onConsumeCreateNote?: () => void;
   paletteOpen?: boolean;
   vaultRevision?: number;
   lastChangedPaths?: string[];
@@ -75,7 +76,8 @@ export function KnowledgeGraphView({
   onConsumeRequestedPath,
   requestedTag,
   onConsumeRequestedTag,
-  createNoteSignal,
+  requestedCreateNote,
+  onConsumeCreateNote,
   paletteOpen = false,
   vaultRevision = 0,
   lastChangedPaths = [],
@@ -206,10 +208,11 @@ export function KnowledgeGraphView({
   }, [requestedTag, onConsumeRequestedTag]);
 
   useEffect(() => {
-    if (createNoteSignal && createNoteSignal > 0) {
+    if (requestedCreateNote) {
       setShowCreate(true);
+      onConsumeCreateNote?.();
     }
-  }, [createNoteSignal]);
+  }, [requestedCreateNote, onConsumeCreateNote]);
 
   // Real-time external reload when an AI agent edits the open note on disk
   useEffect(() => {

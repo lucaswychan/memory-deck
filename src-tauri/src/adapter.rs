@@ -542,8 +542,62 @@ fn evaluate_agent(
     }
 }
 
+/// Reject sensitive OS / shell / credential target paths so a tampered manifest cannot overwrite them.
+fn validate_agent_target_path(target: &Path) -> Result<()> {
+    let raw = target.to_string_lossy();
+    if raw.trim().is_empty() || raw.contains('\0') {
+        anyhow::bail!("Invalid target path");
+    }
+    for c in target.components() {
+        if matches!(c, std::path::Component::ParentDir) {
+            anyhow::bail!("Target path cannot contain '..': {}", target.display());
+        }
+    }
+    let home = crate::config::home_dir();
+    let blocked_prefixes = [
+        home.join(".ssh"),
+        home.join(".gnupg"),
+        home.join(".aws"),
+        home.join("Library/LaunchAgents"),
+        home.join("Library/LaunchDaemons"),
+        std::path::PathBuf::from("/etc"),
+        std::path::PathBuf::from("/System"),
+        std::path::PathBuf::from("/usr"),
+        std::path::PathBuf::from("/bin"),
+        std::path::PathBuf::from("/sbin"),
+    ];
+    for bp in &blocked_prefixes {
+        if target.starts_with(bp) {
+            anyhow::bail!("Refusing to modify protected path: {}", target.display());
+        }
+    }
+    if let Some(fname) = target.file_name().and_then(|n| n.to_str()) {
+        if matches!(
+            fname,
+            ".zshrc"
+                | ".zshenv"
+                | ".zprofile"
+                | ".bashrc"
+                | ".bash_profile"
+                | ".profile"
+                | "authorized_keys"
+                | "id_rsa"
+                | "id_ed25519"
+        ) {
+            anyhow::bail!("Refusing to modify sensitive startup/key file: {}", target.display());
+        }
+    }
+    Ok(())
+}
+
 /// Safely replace a path with a symlink after backing up any existing file or mismatched symlink.
-fn ensure_symlink(source: &Path, target: &Path, backup: &mut BackupSession) -> Result<bool> {
+fn ensure_symlink(
+    source: &Path,
+    target: &Path,
+    backup: &mut BackupSession,
+    allow_replace_dir: bool,
+) -> Result<bool> {
+    validate_agent_target_path(target)?;
     if is_symlink_pointing_to(target, source) {
         return Ok(false); // Already up to date
     }
@@ -555,13 +609,19 @@ fn ensure_symlink(source: &Path, target: &Path, backup: &mut BackupSession) -> R
             backup.backup_target(target)?;
             fs::remove_file(target)?;
         } else if meta.is_dir() {
-            // Back up existing duplicate directory before replacing with symlink
+            if !allow_replace_dir {
+                anyhow::bail!(
+                    "Refusing to recursively delete existing directory at {}",
+                    target.display()
+                );
+            }
+            // Back up existing duplicate skill directory before replacing with symlink
             let dir_backup = backup
                 .root
                 .join("dirs")
                 .join(target.file_name().unwrap_or_default());
             if let Some(parent) = dir_backup.parent() {
-                fs::create_dir_all(parent)?;
+                crate::config::ensure_private_dir(parent)?;
             }
             copy_dir_recursive(target, &dir_backup)?;
             fs::remove_dir_all(target)?;
@@ -627,10 +687,21 @@ pub fn sync_agents(
         // A. Rules mapping
         match agent.rules_mapping.mode.as_str() {
             "symlink" => {
-                let src = vault_path.join(&agent.rules_mapping.source);
+                let src = match crate::vault::safe_vault_join(vault_path, &agent.rules_mapping.source) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "rules".to_string(),
+                            status: "error".to_string(),
+                            message: format!("Invalid rules source: {e}"),
+                        });
+                        continue;
+                    }
+                };
                 for raw_target in &agent.rules_mapping.targets {
                     let target = expand_path(raw_target, Some(vault_path));
-                    match ensure_symlink(&src, &target, &mut backup) {
+                    match ensure_symlink(&src, &target, &mut backup, false) {
                         Ok(changed) => logs.push(SyncActionLog {
                             agent_id: agent.id.clone(),
                             category: "rules".to_string(),
@@ -651,10 +722,30 @@ pub fn sync_agents(
                 }
             }
             "copy" => {
-                let src = vault_path.join(&agent.rules_mapping.source);
+                let src = match crate::vault::safe_vault_join(vault_path, &agent.rules_mapping.source) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "rules".to_string(),
+                            status: "error".to_string(),
+                            message: format!("Invalid rules source: {e}"),
+                        });
+                        continue;
+                    }
+                };
                 let src_content = fs::read_to_string(&src).unwrap_or_default();
                 for raw_target in &agent.rules_mapping.targets {
                     let target = expand_path(raw_target, Some(vault_path));
+                    if let Err(e) = validate_agent_target_path(&target) {
+                        logs.push(SyncActionLog {
+                            agent_id: agent.id.clone(),
+                            category: "rules".to_string(),
+                            status: "error".to_string(),
+                            message: e.to_string(),
+                        });
+                        continue;
+                    }
                     if let Some(parent) = target.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
@@ -700,7 +791,7 @@ pub fn sync_agents(
                     for sk in &active_skills {
                         let src = skills_root.join(sk);
                         let dst = dir.join(sk);
-                        match ensure_symlink(&src, &dst, &mut backup) {
+                        match ensure_symlink(&src, &dst, &mut backup, true) {
                             Ok(true) => linked_now += 1,
                             Ok(false) => {}
                             Err(e) => logs.push(SyncActionLog {
@@ -746,7 +837,7 @@ pub fn sync_agents(
             "dir_symlink" => {
                 for raw_dir in &agent.skills_mapping.targets {
                     let dst = expand_path(raw_dir, Some(vault_path));
-                    match ensure_symlink(&skills_root, &dst, &mut backup) {
+                    match ensure_symlink(&skills_root, &dst, &mut backup, true) {
                         Ok(_) => logs.push(SyncActionLog {
                             agent_id: agent.id.clone(),
                             category: "skills".to_string(),
@@ -927,6 +1018,15 @@ pub fn sync_agents(
         // D. MCP surgical config merge
         for mcp_target in &agent.mcp_mapping.targets {
             let target = expand_path(&mcp_target.config_path, Some(vault_path));
+            if let Err(e) = validate_agent_target_path(&target) {
+                logs.push(SyncActionLog {
+                    agent_id: agent.id.clone(),
+                    category: "mcp".to_string(),
+                    status: "error".to_string(),
+                    message: e.to_string(),
+                });
+                continue;
+            }
             if let Some(parent) = target.parent() {
                 let _ = fs::create_dir_all(parent);
             }
@@ -962,6 +1062,9 @@ pub fn sync_agents(
                                 message: format!("Write failed for {}: {e}", target.display()),
                             });
                             continue;
+                        }
+                        if payload.bearer_token.is_some() {
+                            crate::config::set_private_file_mode(&target);
                         }
                     }
                     logs.push(SyncActionLog {

@@ -9,7 +9,10 @@
         "title": "MemoryDeck",
         "url": "index.html?view=mobile"
       }
-    ]
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    }
   },
   "bundle": {
     "iOS": {

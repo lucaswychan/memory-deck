@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { PanelLeftOpen } from "lucide-react";
 import { api } from "./api";
 import type { DashboardSnapshot, SyncAllDevicesReport, SyncReport, ToastAction } from "./types";
@@ -124,9 +125,9 @@ function DashboardApp() {
   const [requestedSourcePath, setRequestedSourcePath] = useState<string | null>(null);
   const [requestedPlaybookPath, setRequestedPlaybookPath] = useState<string | null>(null);
   const [requestedMemoryTag, setRequestedMemoryTag] = useState<string | null>(null);
-  const [createNoteSignal, setCreateNoteSignal] = useState(0);
-  const [createSourceSignal, setCreateSourceSignal] = useState(0);
-  const [createSkillSignal, setCreateSkillSignal] = useState(0);
+  const [requestedCreateNote, setRequestedCreateNote] = useState(false);
+  const [requestedCreateSource, setRequestedCreateSource] = useState(false);
+  const [requestedCreateSkill, setRequestedCreateSkill] = useState(false);
   const [showConsolidate, setShowConsolidate] = useState(false);
   const [playbooksDirty, setPlaybooksDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
@@ -140,16 +141,43 @@ function DashboardApp() {
   const toastTimerRef = useRef<number | null>(null);
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
+  const windowRevealedRef = useRef(false);
 
-  useEffect(() => {
+  // Synchronous before-paint CSS theme & Liquid Glass variable application (prevents Frame 1 opaque flash)
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("memorydeck-theme", dark ? "dark" : "light");
     applyLiquidGlassVars(glassPrefs, dark);
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       document.documentElement.classList.add("desktop-glass");
-      void api.setAppTheme(dark).catch(() => {});
     }
   }, [dark, glassPrefs]);
+
+  // Native NSWindow appearance sync decoupled from 120Hz glass slider previews
+  useEffect(() => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void api.setAppTheme(dark).catch(() => {});
+    }
+  }, [dark]);
+
+  // Reveal main window only after initial snapshot (or error) renders its first styled frame (zero blink)
+  useEffect(() => {
+    if (windowRevealedRef.current) return;
+    if (snapshot === null && loadErr === null) return;
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    windowRevealedRef.current = true;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const win = getCurrentWindow();
+        void win.show().then(() => win.setFocus()).catch(() => {});
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [snapshot, loadErr]);
 
   useEffect(() => {
     localStorage.setItem("memorydeck-sidebar-collapsed", sidebarCollapsed ? "true" : "false");
@@ -222,9 +250,11 @@ function DashboardApp() {
 
   const commitNavigation = useCallback(
     (targetTab: NavTab, path?: string, createIntent?: "note" | "source" | "skill") => {
-      setPlaybooksDirty(false);
-      setMemoryDirty(false);
-      setSourcesDirty(false);
+      if (targetTab !== tab) {
+        setPlaybooksDirty(false);
+        setMemoryDirty(false);
+        setSourcesDirty(false);
+      }
       setPendingNav(null);
       if (path) {
         if (targetTab === "playbooks") {
@@ -236,11 +266,11 @@ function DashboardApp() {
         }
       }
       setTab(targetTab);
-      if (createIntent === "note") setCreateNoteSignal((n) => n + 1);
-      else if (createIntent === "source") setCreateSourceSignal((n) => n + 1);
-      else if (createIntent === "skill") setCreateSkillSignal((n) => n + 1);
+      if (createIntent === "note") setRequestedCreateNote(true);
+      else if (createIntent === "source") setRequestedCreateSource(true);
+      else if (createIntent === "skill") setRequestedCreateSkill(true);
     },
-    []
+    [tab]
   );
 
   const hasUnsavedInCurrentTab =
@@ -278,7 +308,7 @@ function DashboardApp() {
 
   const handleNewMemoryNote = useCallback(() => {
     if (tab === "memory") {
-      setCreateNoteSignal((n) => n + 1);
+      setRequestedCreateNote(true);
       return;
     }
     if (hasUnsavedInCurrentTab) {
@@ -290,7 +320,7 @@ function DashboardApp() {
 
   const handleNewSource = useCallback(() => {
     if (tab === "sources") {
-      setCreateSourceSignal((n) => n + 1);
+      setRequestedCreateSource(true);
       return;
     }
     if (hasUnsavedInCurrentTab) {
@@ -302,7 +332,7 @@ function DashboardApp() {
 
   const handleNewSkill = useCallback(() => {
     if (tab === "playbooks") {
-      setCreateSkillSignal((n) => n + 1);
+      setRequestedCreateSkill(true);
       return;
     }
     if (hasUnsavedInCurrentTab) {
@@ -451,9 +481,13 @@ function DashboardApp() {
     [notify, refresh]
   );
 
+  const openVaultPathRef = useRef(handleOpenVaultPath);
+  openVaultPathRef.current = handleOpenVaultPath;
+
   useEffect(() => {
     refresh();
 
+    let disposed = false;
     let vaultDebounce: number | null = null;
     const scheduleRefresh = () => {
       if (vaultDebounce !== null) window.clearTimeout(vaultDebounce);
@@ -464,27 +498,35 @@ function DashboardApp() {
     };
 
     const unsubs: Array<() => void> = [];
-    api
-      .onVaultChanged((ev) => {
+    const register = (promise: Promise<() => void>) => {
+      void promise.then((u) => {
+        if (disposed) u();
+        else unsubs.push(u);
+      });
+    };
+
+    register(
+      api.onVaultChanged((ev) => {
         if (ev.paths && ev.paths.length > 0) {
           setLastChangedPaths(ev.paths);
           setVaultRevision((r) => r + 1);
         }
         scheduleRefresh();
       })
-      .then((u) => unsubs.push(u));
-    api.onTraySyncComplete(() => scheduleRefresh()).then((u) => unsubs.push(u));
-    api
-      .onOpenVaultPath((relPath) => {
-        if (relPath) handleOpenVaultPath(relPath);
+    );
+    register(api.onTraySyncComplete(() => scheduleRefresh()));
+    register(
+      api.onOpenVaultPath((relPath) => {
+        if (relPath) openVaultPathRef.current(relPath);
       })
-      .then((u) => unsubs.push(u));
+    );
 
     return () => {
+      disposed = true;
       if (vaultDebounce !== null) window.clearTimeout(vaultDebounce);
       unsubs.forEach((u) => u());
     };
-  }, [refresh, handleOpenVaultPath]);
+  }, [refresh]);
 
   useEffect(() => {
     if (snapshot?.config) {
@@ -511,7 +553,6 @@ function DashboardApp() {
       transparency: normalizeGlassTransparency(next.transparency),
     };
     setGlassPrefs(clean);
-    saveLocalGlassPrefs(clean);
   }, []);
 
   const handleCommitGlass = useCallback(async (next: LiquidGlassPrefs) => {
@@ -643,13 +684,13 @@ function DashboardApp() {
       if (matchesBinding(e, "new_item")) {
         if (tab === "memory") {
           e.preventDefault();
-          setCreateNoteSignal((n) => n + 1);
+          setRequestedCreateNote(true);
         } else if (tab === "sources") {
           e.preventDefault();
-          setCreateSourceSignal((n) => n + 1);
+          setRequestedCreateSource(true);
         } else if (tab === "playbooks") {
           e.preventDefault();
-          setCreateSkillSignal((n) => n + 1);
+          setRequestedCreateSkill(true);
         } else if (tab === "home") {
           e.preventDefault();
           handleNewMemoryNote();
@@ -790,8 +831,9 @@ function DashboardApp() {
                   snapshot={snapshot}
                   requestedFile={requestedPlaybookPath}
                   onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
-                  createSkillSignal={createSkillSignal}
-                  paletteOpen={showPalette || settingsSection !== null}
+                  requestedCreateSkill={requestedCreateSkill}
+                  onConsumeCreateSkill={() => setRequestedCreateSkill(false)}
+                  paletteOpen={showPalette || settingsSection !== null || showConsolidate}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onDirtyChange={setPlaybooksDirty}
@@ -807,8 +849,9 @@ function DashboardApp() {
                   onConsumeRequestedPath={() => setRequestedMemoryPath(null)}
                   requestedTag={requestedMemoryTag}
                   onConsumeRequestedTag={() => setRequestedMemoryTag(null)}
-                  createNoteSignal={createNoteSignal}
-                  paletteOpen={showPalette || settingsSection !== null}
+                  requestedCreateNote={requestedCreateNote}
+                  onConsumeCreateNote={() => setRequestedCreateNote(false)}
+                  paletteOpen={showPalette || settingsSection !== null || showConsolidate}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onTogglePin={handleTogglePin}
@@ -823,8 +866,9 @@ function DashboardApp() {
                   snapshot={snapshot}
                   requestedPath={requestedSourcePath}
                   onConsumeRequestedPath={() => setRequestedSourcePath(null)}
-                  createSourceSignal={createSourceSignal}
-                  paletteOpen={showPalette || settingsSection !== null}
+                  requestedCreateSource={requestedCreateSource}
+                  onConsumeCreateSource={() => setRequestedCreateSource(false)}
+                  paletteOpen={showPalette || settingsSection !== null || showConsolidate}
                   vaultRevision={vaultRevision}
                   lastChangedPaths={lastChangedPaths}
                   onTogglePin={handleTogglePin}

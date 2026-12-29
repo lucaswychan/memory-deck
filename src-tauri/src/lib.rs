@@ -270,7 +270,18 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            let initial_theme = cfg.dark_mode.map(|d| {
+                if d {
+                    tauri::Theme::Dark
+                } else {
+                    tauri::Theme::Light
+                }
+            });
+
             if let Some(pop) = app.get_webview_window("tray-popover") {
+                if let Some(t) = initial_theme {
+                    let _ = pop.set_theme(Some(t));
+                }
                 #[cfg(target_os = "macos")]
                 apply_macos_liquid_glass(
                     &pop,
@@ -288,6 +299,9 @@ pub fn run() {
             }
 
             if let Some(main_win) = app.get_webview_window("main") {
+                if let Some(t) = initial_theme {
+                    let _ = main_win.set_theme(Some(t));
+                }
                 #[cfg(target_os = "macos")]
                 apply_macos_liquid_glass(
                     &main_win,
@@ -301,6 +315,16 @@ pub fn run() {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         let _ = main_clone.hide();
+                    }
+                });
+
+                // Safety fallback: reveal main window even if frontend boot stalls or errors
+                let main_fallback = main_win.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(750));
+                    if !main_fallback.is_visible().unwrap_or(true) {
+                        let _ = main_fallback.show();
+                        let _ = main_fallback.set_focus();
                     }
                 });
             }

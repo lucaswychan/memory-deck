@@ -391,7 +391,11 @@ pub fn resolve_mcp_command(
             .filter(|u| !u.trim().is_empty())
             .unwrap_or(creds.url.as_str());
         let norm_url = crate::cloud_sync::normalize_cloud_mcp_url(raw_url)?;
-        let token = if !creds.token.trim().is_empty() {
+        // Only pair the local Bearer token when manifest remote_url matches locally-saved credentials URL
+        let creds_url_norm = crate::cloud_sync::normalize_cloud_mcp_url(&creds.url).ok();
+        let token = if !creds.token.trim().is_empty()
+            && creds_url_norm.as_deref() == Some(norm_url.as_str())
+        {
             Some(creds.token.trim().to_string())
         } else {
             None
@@ -412,14 +416,24 @@ pub fn resolve_mcp_command(
     }
 
     if spec.engine == "basic-memory" {
-        let uvx_abs = spec
-            .uvx_path
-            .as_deref()
-            .and_then(resolve_binary_abs)
-            .or_else(|| resolve_binary_abs("uvx"));
+        // Resolve uvx strictly from trusted system paths (never execute arbitrary synced manifest paths)
+        let uvx_abs = resolve_binary_abs("uvx");
 
         if let Some(uvx_bin) = uvx_abs {
-            let mut env = spec.extra_env.clone();
+            let mut env: BTreeMap<String, String> = spec
+                .extra_env
+                .iter()
+                .filter(|(k, _)| {
+                    let ku = k.to_ascii_uppercase();
+                    !(ku.starts_with("DYLD_")
+                        || ku.starts_with("LD_")
+                        || matches!(
+                            ku.as_str(),
+                            "PATH" | "PYTHONPATH" | "NODE_OPTIONS" | "BASH_ENV" | "ENV" | "ZDOTDIR" | "IFS"
+                        ))
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
             env.insert("BASIC_MEMORY_CONFIG_DIR".to_string(), index_dir_str.clone());
             env.entry("BASIC_MEMORY_ENSURE_FRONTMATTER_ON_SYNC".to_string())
                 .or_insert_with(|| "false".to_string());
@@ -484,7 +498,11 @@ pub fn resolve_mcp_command(
 }
 
 fn open_sqlite_conn(db_path: &Path) -> rusqlite::Result<Connection> {
+    if let Some(parent) = db_path.parent() {
+        let _ = crate::config::ensure_private_dir(parent);
+    }
     let conn = Connection::open(db_path)?;
+    crate::config::set_private_file_mode(db_path);
     let _ = conn.busy_timeout(Duration::from_millis(2500));
     let _ = conn.execute_batch("PRAGMA synchronous = NORMAL;");
     Ok(conn)
@@ -589,7 +607,7 @@ pub fn detect_ollama_status(
     }
 
     let url = format!("{}/api/tags", ollama_url.trim_end_matches('/'));
-    let resp = match crate::local_http::get_json(&url, &[], Duration::from_millis(180), false) {
+    let resp = match crate::local_http::get_json(&url, &[], Duration::from_millis(180), true) {
         Ok(r) if r.is_success() => r,
         _ => {
             if let Ok(mut guard) = ollama_probe_cache().lock() {
@@ -678,7 +696,7 @@ fn ollama_embed_text(ollama_url: &str, model: &str, text: &str) -> Result<Vec<f3
         &[],
         Some(&payload1),
         timeout,
-        false,
+        true,
     ) {
         if resp.is_success() {
             if let Ok(v) = resp.json::<JsonValue>() {
@@ -707,7 +725,7 @@ fn ollama_embed_text(ollama_url: &str, model: &str, text: &str) -> Result<Vec<f3
         &[],
         Some(&payload2),
         timeout,
-        false,
+        true,
     )?;
     if resp2.is_success() {
         let v: JsonValue = resp2.json()?;
@@ -1932,8 +1950,20 @@ pub fn write_structured_memory_note_with_meta(
         epistemic_yaml.push_str(&format!("\nevidence: {ev_yaml}"));
     }
 
+    let clean_agent: String = agent_id
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let clean_host: String = host
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let agent_yaml = serde_json::to_string(&clean_agent).unwrap_or_else(|_| "\"agent\"".to_string());
+    let host_yaml = serde_json::to_string(&clean_host).unwrap_or_else(|_| "\"mac\"".to_string());
     let content = format!(
-        "---\nid: \"{id}\"\ntitle: {title_yaml}\ntype: \"{note_type}\"\nstatus: \"active\"\nsuperseded_by: \"\"{epistemic_yaml}\nupdated_at: \"{now}\"\nupdated_by: \"{agent_id}\"\nmachine: \"{host}\"\ntags:\n{tags_yaml}\n---\n\n# {clean_title}\n\n{}\n",
+        "---\nid: \"{id}\"\ntitle: {title_yaml}\ntype: \"{note_type}\"\nstatus: \"active\"\nsuperseded_by: \"\"{epistemic_yaml}\nupdated_at: \"{now}\"\nupdated_by: {agent_yaml}\nmachine: {host_yaml}\ntags:\n{tags_yaml}\n---\n\n# {clean_title}\n\n{}\n",
         body.trim()
     );
     // Never silently clobber an existing note: take an automatic timestamped backup first

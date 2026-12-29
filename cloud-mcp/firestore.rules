@@ -85,11 +85,13 @@ service cloud.firestore {
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.relPath, 260)
+        && data.relPath.matches('^(02_memory/(decisions|facts|lessons)/[a-zA-Z0-9_-]+|06_sources/[a-zA-Z0-9_-]+|05_journals/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+)\\.md$')
         && data.folder in ['02_memory', '06_sources', '05_journals']
         && data.kind in ['decision', 'fact', 'lesson', 'source', 'journal']
         && isNonEmptyString(data.slug, 120)
         && data.slug.matches('^[a-zA-Z0-9_-]+$')
         && isNonEmptyString(data.title, 200)
+        && !data.title.matches('.*[\\r\\n].*')
         && isNonEmptyString(data.body, 50000)
         && data.tags is list
         && data.tags.size() <= 20

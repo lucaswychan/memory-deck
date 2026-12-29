@@ -666,8 +666,26 @@ pub fn create_claim(
     fs::create_dir_all(&dir)?;
     let file_path = dir.join(format!("{clean_id}.md"));
     let now = Local::now().to_rfc3339();
+    let clean_agent: String = agent_id
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let clean_machine: String = machine
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let clean_branch: String = branch
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let agent_yaml = serde_json::to_string(&clean_agent).unwrap_or_else(|_| "\"agent\"".to_string());
+    let machine_yaml = serde_json::to_string(&clean_machine).unwrap_or_else(|_| "\"mac\"".to_string());
+    let branch_yaml = serde_json::to_string(&clean_branch).unwrap_or_else(|_| "\"main\"".to_string());
     let content = format!(
-        "---\ntask_id: \"{clean_id}\"\nstatus: \"in_progress\"\nclaimed_by_agent: \"{agent_id}\"\nclaimed_on_machine: \"{machine}\"\nstarted_at: \"{now}\"\nbranch: \"{branch}\"\n---\n\n# Task Claim: {clean_id}\n\n{}\n",
+        "---\ntask_id: \"{clean_id}\"\nstatus: \"in_progress\"\nclaimed_by_agent: {agent_yaml}\nclaimed_on_machine: {machine_yaml}\nstarted_at: \"{now}\"\nbranch: {branch_yaml}\n---\n\n# Task Claim: {clean_id}\n\n{}\n",
         if notes.trim().is_empty() {
             "- Atomic lock created via MemoryDeck."
         } else {
@@ -678,24 +696,45 @@ pub fn create_claim(
     Ok(TaskClaim {
         task_id: clean_id.clone(),
         status: "in_progress".to_string(),
-        claimed_by_agent: agent_id.to_string(),
-        claimed_on_machine: machine.to_string(),
+        claimed_by_agent: clean_agent,
+        claimed_on_machine: clean_machine,
         started_at: now,
-        branch: branch.to_string(),
+        branch: clean_branch,
         rel_path: format!("04_progress/claims/{clean_id}.md"),
         body: notes.trim().to_string(),
     })
 }
 
+fn validate_claim_id(task_id: &str) -> Result<String> {
+    let trimmed = task_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 120
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        anyhow::bail!("Invalid claim task_id '{task_id}' (allowed: ASCII alphanumeric, '-', '_')");
+    }
+    Ok(trimmed.to_lowercase())
+}
+
 pub fn release_claim(vault_path: &Path, task_id: &str, delete_file: bool) -> Result<()> {
-    let file_path = vault_path
-        .join("04_progress")
-        .join("claims")
-        .join(format!("{task_id}.md"));
-    if !file_path.is_file() {
-        anyhow::bail!("Claim file not found for task '{task_id}'");
+    let clean_id = validate_claim_id(task_id)?;
+    let claims_dir = vault_path.join("04_progress").join("claims");
+    let file_path = claims_dir.join(format!("{clean_id}.md"));
+    let meta = fs::symlink_metadata(&file_path)
+        .with_context(|| format!("Claim file not found for task '{clean_id}'"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        anyhow::bail!("Refusing to modify non-regular or symlink claim file '{clean_id}'");
+    }
+    let canon_vault = fs::canonicalize(vault_path)?;
+    let canon_file = fs::canonicalize(&file_path)?;
+    if !canon_file.starts_with(&canon_vault) {
+        anyhow::bail!("Claim path escapes memory directory");
     }
     if delete_file {
+        let mut session = crate::backup::BackupSession::new(&format!("delete_claim_{clean_id}"));
+        let _ = session.backup_target(&file_path);
         fs::remove_file(&file_path)?;
     } else {
         let raw = fs::read_to_string(&file_path)?;
@@ -711,13 +750,40 @@ pub fn release_claim(vault_path: &Path, task_id: &str, delete_file: bool) -> Res
 }
 
 pub fn safe_vault_join(vault_path: &Path, rel_path: &str) -> Result<PathBuf> {
+    if rel_path.trim().is_empty() || rel_path.contains('\0') {
+        anyhow::bail!("Illegal memory relative path: {rel_path}");
+    }
     let rel = Path::new(rel_path);
     for c in rel.components() {
         if matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
             anyhow::bail!("Illegal memory relative path: {rel_path}");
         }
     }
-    Ok(vault_path.join(rel))
+    let candidate = vault_path.join(rel);
+    if let Ok(canon_vault) = fs::canonicalize(vault_path) {
+        if candidate.exists() || fs::symlink_metadata(&candidate).is_ok() {
+            let canon_target = fs::canonicalize(&candidate)
+                .with_context(|| format!("Cannot resolve memory path: {rel_path}"))?;
+            if !canon_target.starts_with(&canon_vault) {
+                anyhow::bail!("Symlink escapes memory directory: {rel_path}");
+            }
+        } else {
+            // Walk up to deepest existing ancestor to block symlinked parent directories
+            let mut cur = candidate.parent();
+            while let Some(dir) = cur {
+                if dir.exists() {
+                    let canon_dir = fs::canonicalize(dir)
+                        .with_context(|| format!("Cannot resolve parent for: {rel_path}"))?;
+                    if !canon_dir.starts_with(&canon_vault) {
+                        anyhow::bail!("Parent symlink escapes memory directory: {rel_path}");
+                    }
+                    break;
+                }
+                cur = dir.parent();
+            }
+        }
+    }
+    Ok(candidate)
 }
 
 pub fn read_vault_file(vault_path: &Path, rel_path: &str) -> Result<String> {
@@ -1316,5 +1382,43 @@ mod tests {
         let restored = crate::backup::restore_backup_from(&backups, &backup_id).unwrap();
         assert_eq!(restored.len(), 1);
         assert_eq!(fs::read_to_string(vault.join(note_rel)).unwrap(), orig);
+    }
+
+    #[test]
+    fn test_security_claim_traversal_yaml_quoting_and_symlink_escape() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let outside = dir.path().join("outside_secret.md");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+        fs::write(&outside, "secret outside vault").unwrap();
+
+        // C1: path traversal in release_claim MUST be rejected (cannot delete AGENTS.md or outside files)
+        assert!(release_claim(&vault, "../../AGENTS", true).is_err());
+        assert!(release_claim(&vault, "../../../outside_secret", true).is_err());
+        assert!(vault.join("AGENTS.md").is_file());
+        assert!(outside.is_file());
+
+        // M4: control chars / quotes in create_claim metadata must be JSON-quoted safely
+        let claim = create_claim(
+            &vault,
+            "sec-check",
+            "agent\"\nstatus: \"released",
+            "mac\nline2",
+            "main\"\nevil: true",
+            "notes",
+        )
+        .unwrap();
+        let raw_claim = fs::read_to_string(vault.join(&claim.rel_path)).unwrap();
+        assert!(!raw_claim.contains("\nevil: true"));
+        assert!(!raw_claim.contains("\nstatus: \"released"));
+        assert!(release_claim(&vault, "sec-check", true).is_ok());
+
+        // H4: symlink inside vault pointing outside vault MUST be rejected by safe_vault_join
+        #[cfg(unix)]
+        {
+            let link_path = vault.join("02_memory/facts/escape_link.md");
+            std::os::unix::fs::symlink(&outside, &link_path).unwrap();
+            assert!(safe_vault_join(&vault, "02_memory/facts/escape_link.md").is_err());
+        }
     }
 }

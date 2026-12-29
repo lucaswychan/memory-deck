@@ -304,11 +304,29 @@ fn parse_args() -> CliOpts {
                 opts.auth_token = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--token-file" if i + 1 < args.len() => {
+                if let Ok(raw) = std::fs::read_to_string(&args[i + 1]) {
+                    let trimmed = raw.trim().to_string();
+                    if !trimmed.is_empty() {
+                        opts.auth_token = Some(trimmed);
+                    }
+                }
+                i += 2;
+            }
             "--remote" if i + 1 < args.len() => {
                 opts.remote_url = Some(args[i + 1].clone());
                 i += 2;
             }
             _ => i += 1,
+        }
+    }
+    if opts.http_mode && opts.auth_token.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        let token_path = memorydeck_lib::config::state_dir().join("http_mcp_token");
+        if let Ok(raw) = std::fs::read_to_string(&token_path) {
+            let trimmed = raw.trim().to_string();
+            if !trimmed.is_empty() {
+                opts.auth_token = Some(trimmed);
+            }
         }
     }
     opts
@@ -318,8 +336,13 @@ fn parse_args() -> CliOpts {
 /// Reads Bearer token securely from `~/.memorydeck/cloud_mcp.json` (0600) or `MEMORYDECK_CLOUD_TOKEN`.
 fn run_remote_stdio_proxy(raw_url: &str, token_override: Option<&str>) {
     let creds = memorydeck_lib::cloud_sync::load_cloud_credentials();
-    let endpoint = memorydeck_lib::cloud_sync::normalize_cloud_mcp_url(raw_url)
-        .unwrap_or_else(|_| raw_url.trim().to_string());
+    let endpoint = match memorydeck_lib::cloud_sync::normalize_cloud_mcp_url(raw_url) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("Refusing invalid Cloud MCP URL: {e}");
+            std::process::exit(1);
+        }
+    };
     let token = token_override
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -444,7 +467,20 @@ fn format_compact_hits(mode: &str, hits: &[memorydeck_lib::mcp::VaultSearchHit])
     out.trim_end().to_string()
 }
 
-fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
+fn validate_mcp_readable_markdown_path(rel_path: &str) -> Result<(), String> {
+    let clean = rel_path.trim().trim_start_matches("./");
+    if clean.is_empty() || !clean.ends_with(".md") || clean.contains('\0') || clean.contains('\\') {
+        return Err("Only Markdown (.md) notes inside shared memory can be read via MCP".to_string());
+    }
+    for seg in clean.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.') {
+            return Err(format!("Blocked hidden or invalid path segment in '{rel_path}'"));
+        }
+    }
+    Ok(())
+}
+
+fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Value> {
     let id_val = req.get("id")?.clone();
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let vault_path = &opts.vault;
@@ -659,14 +695,19 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         .get("max_chars")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(2400) as usize;
-                    let res = read_vault_section_or_lines(vault_path, rel, section, lines, max_chars)
-                        .map_err(|e| e.to_string());
+                    let res = validate_mcp_readable_markdown_path(rel).and_then(|_| {
+                        read_vault_section_or_lines(vault_path, rel, section, lines, max_chars)
+                            .map_err(|e| e.to_string())
+                    });
                     if res.is_ok() && !rel.trim().is_empty() {
                         tel_read_path = Some(rel.to_string());
                     }
                     res
                 }
                 "memorydeck_write" => {
+                    if !allow_write {
+                        Err("Insufficient scope: memory:write or mcp scope required".to_string())
+                    } else {
                     let write_mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("create");
                     let body = args
                         .get("body")
@@ -729,10 +770,27 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                                         '_'
                                     }
                                 })
+                                .take(80)
                                 .collect();
+                            let clean_agent: String = agent
+                                .chars()
+                                .map(|c| {
+                                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                        c
+                                    } else {
+                                        '_'
+                                    }
+                                })
+                                .take(40)
+                                .collect();
+                            let clean_agent = if clean_agent.is_empty() {
+                                "agent".to_string()
+                            } else {
+                                clean_agent
+                            };
                             let host = detect_hostname();
                             let date = Local::now().format("%Y_%m_%d").to_string();
-                            let rel = format!("05_journals/{host}/{agent}/{date}_{clean_slug}.md");
+                            let rel = format!("05_journals/{host}/{clean_agent}/{date}_{clean_slug}.md");
                             write_vault_file(vault_path, &rel, body)
                                 .map(|_| format!("ok {rel}"))
                                 .map_err(|e| e.to_string())
@@ -771,6 +829,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                             .map_err(|e| e.to_string())
                         }
                     }
+                    }
                 }
                 "memorydeck_claim" => {
                     let op = args
@@ -784,6 +843,9 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                         .unwrap_or("");
                     tel_mode = op.to_string();
                     tel_target = tid.to_string();
+                    if op != "list" && !allow_write {
+                        Err("Insufficient scope: memory:write or mcp scope required".to_string())
+                    } else {
                     match op {
                         "list" => scan_claims(vault_path)
                             .map(|claims| {
@@ -845,6 +907,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts) -> Option<Value> {
                             .map(|_| format!("removed {tid}"))
                             .map_err(|e| e.to_string()),
                         other => Err(format!("unknown op '{other}'")),
+                    }
                     }
                 }
                 other => Err(format!("unknown tool '{other}'")),
@@ -909,10 +972,15 @@ fn read_http_body<R: BufRead>(
             let hex_part = size_line.split(';').next().unwrap_or("").trim();
             let chunk_size = usize::from_str_radix(hex_part, 16).map_err(|_| BodyError::Invalid)?;
             if chunk_size == 0 {
+                let mut trailers = 0usize;
                 loop {
                     let trailer = read_line_limited(reader, 1024).unwrap_or_default();
                     if trailer.is_empty() || trailer == "\r\n" || trailer == "\n" {
                         break;
+                    }
+                    trailers += 1;
+                    if trailers > 32 {
+                        return Err(BodyError::Invalid);
                     }
                 }
                 break;
@@ -945,7 +1013,22 @@ impl Drop for ActiveWorkerGuard {
 
 /// Lightweight Streamable HTTP MCP transport (`POST /mcp`) with built-in OAuth 2.1 + PKCE + DCR
 /// for Gemini Web/Mobile Custom Apps behind Cloudflare Tunnel or Tailscale Funnel.
-fn run_streamable_http(opts: CliOpts) {
+fn run_streamable_http(mut opts: CliOpts) {
+    // Fail closed: never serve --http without a Bearer passcode (auto-generate 0600 token file if absent)
+    if opts.auth_token.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        let token_path = memorydeck_lib::config::state_dir().join("http_mcp_token");
+        let generated = memorydeck_lib::oauth::random_hex(24);
+        if let Some(parent) = token_path.parent() {
+            let _ = memorydeck_lib::config::ensure_private_dir(parent);
+        }
+        let _ = memorydeck_lib::mobile_vault::atomic_write_text(&token_path, &format!("{generated}\n"));
+        memorydeck_lib::config::set_private_file_mode(&token_path);
+        opts.auth_token = Some(generated);
+        eprintln!(
+            "Generated private HTTP MCP passcode at {} (mode 0600).",
+            token_path.display()
+        );
+    }
     let addr = format!("127.0.0.1:{}", opts.port);
     let listener = TcpListener::bind(&addr).expect("Failed to bind Streamable HTTP MCP port");
     let oauth_path = opts
@@ -1008,6 +1091,8 @@ fn run_streamable_http(opts: CliOpts) {
             eprintln!("[HTTP-IN] {method} {log_path}");
 
             let mut content_length: usize = 0;
+            let mut seen_content_length = false;
+            let mut invalid_framing = false;
             let mut is_chunked = false;
             let mut expect_continue = false;
             let mut auth_header = String::new();
@@ -1043,9 +1128,22 @@ fn run_streamable_http(opts: CliOpts) {
                     let kl = k.trim().to_lowercase();
                     let val = v.trim();
                     match kl.as_str() {
-                        "content-length" => content_length = val.parse().unwrap_or(0),
-                        "transfer-encoding" if val.to_lowercase().contains("chunked") => {
-                            is_chunked = true;
+                        "content-length" => match val.parse::<usize>() {
+                            Ok(n) => {
+                                if seen_content_length && content_length != n {
+                                    invalid_framing = true;
+                                }
+                                content_length = n;
+                                seen_content_length = true;
+                            }
+                            Err(_) => invalid_framing = true,
+                        },
+                        "transfer-encoding" => {
+                            if val.to_lowercase().contains("chunked") {
+                                is_chunked = true;
+                            } else {
+                                invalid_framing = true;
+                            }
                         }
                         "expect" if val.to_lowercase().contains("100-continue") => {
                             expect_continue = true;
@@ -1088,6 +1186,12 @@ fn run_streamable_http(opts: CliOpts) {
                 peer_ip
             };
 
+            if invalid_framing || (seen_content_length && is_chunked) {
+                let mut w = &stream;
+                let _ = w.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+
             if expect_continue {
                 let mut w = &stream;
                 let _ = w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
@@ -1119,9 +1223,8 @@ fn run_streamable_http(opts: CliOpts) {
                     "HTTP/1.1 {status}\r\n\
                      Content-Type: {content_type}\r\n\
                      Content-Length: {}\r\n\
-                     Access-Control-Allow-Origin: *\r\n\
-                     Access-Control-Allow-Methods: POST, GET, DELETE, OPTIONS\r\n\
-                     Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version\r\n\
+                     X-Content-Type-Options: nosniff\r\n\
+                     Referrer-Policy: no-referrer\r\n\
                      {extra_headers}\
                      Connection: close\r\n\r\n{body}",
                     body.len()
@@ -1255,6 +1358,17 @@ fn run_streamable_http(opts: CliOpts) {
                     return;
                 }
                 if method == "POST" {
+                    if sec_fetch_site == "cross-site"
+                        || (!origin_header.is_empty() && !origin_header.eq_ignore_ascii_case(&origin))
+                    {
+                        write_resp(
+                            "403 Forbidden",
+                            "text/plain",
+                            frame_sec,
+                            "Cross-site OAuth authorization submission rejected",
+                        );
+                        return;
+                    }
                     let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
                         Ok(b) => b,
                         Err(BodyError::TooLarge) => {
@@ -1302,16 +1416,19 @@ fn run_streamable_http(opts: CliOpts) {
                     ) {
                         Ok(code) => {
                             limiter_ref.record_success(&client_ip);
-                            let sep = if redirect_uri.contains('?') { "&" } else { "?" };
-                            let mut loc = format!(
-                                "{redirect_uri}{sep}code={}",
-                                urlencoding::encode(&code)
-                            );
-                            if !state.is_empty() {
-                                loc.push_str(&format!("&state={}", urlencoding::encode(&state)));
+                            if let Ok(mut target_url) = url::Url::parse(&redirect_uri) {
+                                {
+                                    let mut qp = target_url.query_pairs_mut();
+                                    qp.append_pair("code", &code);
+                                    if !state.is_empty() {
+                                        qp.append_pair("state", &state);
+                                    }
+                                }
+                                let extra = format!("Location: {}\r\nCache-Control: no-store\r\n", target_url.as_str());
+                                write_resp("302 Found", "text/plain", &extra, "Redirecting...");
+                            } else {
+                                write_resp("400 Bad Request", "text/plain", frame_sec, "Invalid redirect_uri");
                             }
-                            let extra = format!("Location: {loc}\r\nCache-Control: no-store\r\n");
-                            write_resp("302 Found", "text/plain", &extra, "Redirecting...");
                         }
                         Err(err_msg) => {
                             let _ = limiter_ref.record_failure(&client_ip);
@@ -1461,10 +1578,10 @@ fn run_streamable_http(opts: CliOpts) {
                     .filter(|s| !s.is_empty());
                 let cookie_tok = extract_cookie(&cookie_header, "md_mob_sess");
                 let presented_tok = bearer_tok.or(cookie_tok);
-                let using_cookie_auth = bearer_tok.is_none() && cookie_tok.is_some();
+                let _using_cookie_auth = bearer_tok.is_none() && cookie_tok.is_some();
 
-                // CSRF protection on Cookie-authenticated POST mutations
-                if method == "POST" && using_cookie_auth && norm_path != "/api/mobile/auth" {
+                // CSRF protection on all state-mutating POST endpoints under /api/mobile/*
+                if method == "POST" && norm_path != "/api/mobile/auth" {
                     if !content_type_req.contains("application/json")
                         || sec_fetch_site == "cross-site"
                         || sec_fetch_site == "same-site"
@@ -1890,8 +2007,17 @@ fn run_streamable_http(opts: CliOpts) {
                 return;
             }
 
-            // Auth check for MCP endpoints: OAuth access token OR master Bearer passcode OR /mcp/<passcode>
-            if opts_ref.auth_token.is_some() {
+            // Auth check for MCP endpoints: check already-valid OAuth token BEFORE rate limiter so external scanners cannot DoS valid sessions
+            let bearer_tok = auth_header
+                .strip_prefix("Bearer ")
+                .or_else(|| auth_header.strip_prefix("bearer "))
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty());
+            let valid_issued_oauth = bearer_tok
+                .map(|tok| oauth_ref.is_valid_issued_token(tok))
+                .unwrap_or(false);
+
+            if !valid_issued_oauth {
                 if let Some(wait_s) = limiter_ref.check(&client_ip) {
                     write_resp(
                         "429 Too Many Requests",
@@ -1902,13 +2028,9 @@ fn run_streamable_http(opts: CliOpts) {
                     return;
                 }
             }
-            let (authorized, valid_mcp_path, attempted_secret) = match opts_ref.auth_token {
+
+            let (authorized, valid_mcp_path, attempted_secret, allow_write) = match opts_ref.auth_token {
                 Some(ref expected) => {
-                    let bearer_tok = auth_header
-                        .strip_prefix("Bearer ")
-                        .or_else(|| auth_header.strip_prefix("bearer "))
-                        .map(|t| t.trim())
-                        .filter(|t| !t.is_empty());
                     let bearer_ok = bearer_tok
                         .map(|tok| oauth_ref.is_valid_bearer(tok))
                         .unwrap_or(false);
@@ -1917,13 +2039,18 @@ fn run_streamable_http(opts: CliOpts) {
                         .map(|cand| ct_eq_secret(cand, expected))
                         .unwrap_or(false);
                     let base_mcp_path = norm_path == "/mcp" || norm_path == "/";
+                    let can_write = path_secret_ok
+                        || bearer_tok
+                            .map(|tok| oauth_ref.token_has_write_scope(tok))
+                            .unwrap_or(false);
                     (
                         bearer_ok || path_secret_ok,
                         base_mcp_path || path_secret_ok,
                         bearer_tok.is_some() || path_secret_candidate.is_some(),
+                        can_write,
                     )
                 }
-                None => (true, norm_path == "/mcp" || norm_path == "/", false),
+                None => (false, false, false, false),
             };
 
             if !authorized {
@@ -2005,9 +2132,18 @@ fn run_streamable_http(opts: CliOpts) {
 
             match serde_json::from_slice::<Value>(&body_buf) {
                 Ok(Value::Array(batch)) => {
+                    if batch.len() > 16 {
+                        write_resp(
+                            "400 Bad Request",
+                            "application/json",
+                            "",
+                            r#"{"error":"batch_too_large","max":16}"#,
+                        );
+                        return;
+                    }
                     let mut replies = Vec::new();
                     for item in &batch {
-                        if let Some(r) = handle_jsonrpc(item, &opts_ref) {
+                        if let Some(r) = handle_jsonrpc(item, &opts_ref, allow_write) {
                             replies.push(r);
                         }
                     }
@@ -2023,7 +2159,7 @@ fn run_streamable_http(opts: CliOpts) {
                     }
                 }
                 Ok(req_val) => {
-                    if let Some(resp_val) = handle_jsonrpc(&req_val, &opts_ref) {
+                    if let Some(resp_val) = handle_jsonrpc(&req_val, &opts_ref, allow_write) {
                         write_resp("200 OK", "application/json", "", &resp_val.to_string());
                     } else {
                         write_resp("202 Accepted", "application/json", "", "");
@@ -2073,7 +2209,7 @@ fn main() {
             Ok(v) => v,
             Err(_) => continue,
         };
-        if let Some(response) = handle_jsonrpc(&req, &opts) {
+        if let Some(response) = handle_jsonrpc(&req, &opts, true) {
             let _ = writeln!(stdout, "{}", response);
             let _ = stdout.flush();
         }

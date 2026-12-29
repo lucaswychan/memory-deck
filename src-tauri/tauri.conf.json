@@ -20,7 +20,7 @@
         "minWidth": 980,
         "minHeight": 660,
         "resizable": true,
-        "visible": true,
+        "visible": false,
         "center": true,
         "transparent": true,
         "titleBarStyle": "Overlay",
@@ -42,7 +42,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     }
   },
   "bundle": {

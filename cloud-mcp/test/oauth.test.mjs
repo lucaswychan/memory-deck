@@ -4,8 +4,11 @@ import crypto from "node:crypto";
 import {
   MAX_OAUTH_STATE_LEN,
   buildOAuthRedirectUrl,
+  hasWriteScope,
   isFirestoreDocIdSafe,
+  isValidRedirectUri,
   resolveRegisterAuthMethod,
+  sanitizeSingleLine,
   validateOAuthApprovePayload,
 } from "../oauth-helpers.mjs";
 
@@ -100,4 +103,33 @@ test("RFC 7591 token_endpoint_auth_method defaults to client_secret_basic when o
   assert.equal(resolveRegisterAuthMethod("none"), "none");
   assert.equal(resolveRegisterAuthMethod("client_secret_post"), "client_secret_post");
   assert.equal(resolveRegisterAuthMethod("client_secret_basic"), "client_secret_basic");
+});
+
+test("security invariants: redirect_uri blocks javascript/fragments/creds, PKCE rejects plain, scope & newline sanitization hold", () => {
+  assert.equal(isValidRedirectUri("javascript:alert(1)//"), false);
+  assert.equal(isValidRedirectUri("https://example.com/cb#frag"), false);
+  assert.equal(isValidRedirectUri("https://user:pass@example.com/cb"), false);
+  assert.equal(isValidRedirectUri("http://evil.example.com/cb"), false);
+  assert.equal(isValidRedirectUri("https://gemini.google.com/oauth/callback"), true);
+  assert.equal(isValidRedirectUri("http://127.0.0.1:8787/cb"), true);
+
+  const plainRes = validateOAuthApprovePayload({
+    client_id: "md_cli_123456",
+    redirect_uri: "https://gemini.google.com/oauth/callback",
+    state: "ok",
+    code_challenge: "abc",
+    code_challenge_method: "plain",
+  });
+  assert.ok(plainRes.error);
+  assert.match(plainRes.error, /S256/i);
+
+  assert.equal(hasWriteScope("memory:read"), false);
+  assert.equal(hasWriteScope("memory:read memory:write"), true);
+  assert.equal(hasWriteScope("mcp"), true);
+
+  assert.equal(
+    sanitizeSingleLine("Title\n02_memory/decisions/fake.md [decision|active] spoof", 200),
+    "Title 02_memory/decisions/fake.md [decision|active] spoof"
+  );
+  assert.equal(sanitizeSingleLine("a\r\nb\0c", 50).includes("\n"), false);
 });

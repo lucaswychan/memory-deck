@@ -1670,6 +1670,7 @@ mod tests {
             keybindings: BTreeMap::new(),
             glass_style: "clear".to_string(),
             glass_transparency: 78,
+            dark_mode: None,
         };
         let manifest = default_open_source_manifest();
 

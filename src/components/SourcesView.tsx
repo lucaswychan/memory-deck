@@ -24,7 +24,8 @@ interface SourcesViewProps {
   snapshot: DashboardSnapshot;
   requestedPath?: string | null;
   onConsumeRequestedPath?: () => void;
-  createSourceSignal?: number;
+  requestedCreateSource?: boolean;
+  onConsumeCreateSource?: () => void;
   paletteOpen?: boolean;
   vaultRevision?: number;
   lastChangedPaths?: string[];
@@ -39,7 +40,8 @@ export function SourcesView({
   snapshot,
   requestedPath,
   onConsumeRequestedPath,
-  createSourceSignal,
+  requestedCreateSource,
+  onConsumeCreateSource,
   paletteOpen = false,
   vaultRevision = 0,
   lastChangedPaths = [],
@@ -188,10 +190,11 @@ export function SourcesView({
   }, [requestedPath, loadPath, onConsumeRequestedPath]);
 
   useEffect(() => {
-    if (createSourceSignal && createSourceSignal > 0) {
+    if (requestedCreateSource) {
       setShowCreate(true);
+      onConsumeCreateSource?.();
     }
-  }, [createSourceSignal]);
+  }, [requestedCreateSource, onConsumeCreateSource]);
 
   // Real-time external reload when an AI agent writes or appends to the open source
   useEffect(() => {
@@ -551,7 +554,7 @@ export function SourcesView({
         setDragHover(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragHover(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragHover(false);
       }}
       onDrop={handleDropFile}
     >

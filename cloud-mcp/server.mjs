@@ -8,10 +8,12 @@ import { getAuth } from "firebase-admin/auth";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import {
   buildOAuthRedirectUrl,
+  hasWriteScope,
   isFirestoreDocIdSafe,
   isValidRedirectUri,
   normalizeStringList,
   resolveRegisterAuthMethod,
+  sanitizeSingleLine,
   validateOAuthApprovePayload,
 } from "./oauth-helpers.mjs";
 
@@ -224,7 +226,16 @@ function isValidHostAuthority(host) {
 }
 
 function getRequestOrigin(req) {
-  const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || `localhost:${PORT}`)
+  if (process.env.PUBLIC_ORIGIN) {
+    try {
+      const parsed = new URL(process.env.PUBLIC_ORIGIN);
+      return { origin: parsed.origin, host: parsed.host };
+    } catch {
+      // fall through to Host header
+    }
+  }
+  // Prefer Host header set by Cloud Run / reverse proxy rather than untrusted client X-Forwarded-Host
+  const rawHost = String(req.headers.host || `localhost:${PORT}`)
     .split(",")[0]
     .trim();
   const host = isValidHostAuthority(rawHost) ? rawHost : `localhost:${PORT}`;
@@ -238,13 +249,64 @@ function getRequestOrigin(req) {
   return { origin: `${proto}://${host}`, host };
 }
 
+function getClientIp(req) {
+  const xff = String(req.headers["x-forwarded-for"] || "");
+  if (xff) return xff.split(",")[0].trim() || "unknown";
+  return req.socket?.remoteAddress || "unknown";
+}
+
+const rateBuckets = new Map();
+function checkRateLimit(bucketKey, maxHits, windowMs) {
+  const now = Date.now();
+  if (rateBuckets.size > 4096) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (v.resetAt <= now) rateBuckets.delete(k);
+    }
+  }
+  const cur = rateBuckets.get(bucketKey);
+  if (!cur || cur.resetAt <= now) {
+    rateBuckets.set(bucketKey, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (cur.count >= maxHits) return false;
+  cur.count += 1;
+  return true;
+}
+
+const HUB_CSP =
+  "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
 function securityHeaders(extra = {}) {
   return {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
-    "X-Frame-Options": "SAMEORIGIN",
+    "X-Frame-Options": "DENY",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Content-Security-Policy": HUB_CSP,
     ...extra,
   };
+}
+
+function isSameOriginBrowserRequest(req, expectedOrigin) {
+  const sfs = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+  if (sfs === "cross-site") return false;
+  const reqOrigin = String(req.headers.origin || "").trim();
+  if (reqOrigin && reqOrigin !== expectedOrigin) return false;
+  return true;
+}
+
+function sendSameOriginJson(req, res, statusCode, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(
+    statusCode,
+    securityHeaders({
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": Buffer.byteLength(body),
+      "Cache-Control": "no-store",
+      ...extraHeaders,
+    })
+  );
+  res.end(req.method === "HEAD" ? undefined : body);
 }
 
 function corsHeaders(req, extra = {}) {
@@ -312,7 +374,7 @@ async function verifyFirebaseUser(req) {
   const token = extractBearerToken(req);
   if (!token) return null;
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token, true);
     return {
       uid: decoded.uid,
       email: decoded.email || "",
@@ -344,15 +406,17 @@ async function authenticateMcpCaller(req) {
       uid: data.ownerId,
       authMethod: data.tokenKind,
       clientName: data.name || "MCP Client",
+      scope: String(data.scope || "mcp memory:read memory:write"),
     };
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token, true);
     return {
       uid: decoded.uid,
       authMethod: "firebase_id_token",
       clientName: decoded.email || "Firebase User",
+      scope: "mcp memory:read memory:write",
     };
   } catch {
     return null;
@@ -487,11 +551,11 @@ function searchNotes(notes, rawQuery, limit, folderFilter, statusFilter) {
 function renderNoteMarkdown(n) {
   const lines = [
     "---",
-    `title: ${JSON.stringify(n.title)}`,
-    `kind: ${n.kind}`,
-    `status: ${n.status}`,
-    `confidence: ${n.confidence}`,
-    `agent: ${n.agent}`,
+    `title: ${JSON.stringify(sanitizeSingleLine(n.title, 200, "note"))}`,
+    `kind: ${JSON.stringify(sanitizeSingleLine(n.kind, 20, "fact"))}`,
+    `status: ${JSON.stringify(sanitizeSingleLine(n.status, 20, "active"))}`,
+    `confidence: ${JSON.stringify(sanitizeSingleLine(n.confidence, 20, "unspecified"))}`,
+    `agent: ${JSON.stringify(sanitizeSingleLine(n.agent, 80, "agent"))}`,
   ];
   if (n.tags && n.tags.length > 0) {
     lines.push(`tags: [${n.tags.map((t) => JSON.stringify(t)).join(", ")}]`);
@@ -575,7 +639,9 @@ function findMatchingNote(notes, rawPath) {
   );
 }
 
-async function handleMcpToolCall(uid, name, args = {}) {
+async function handleMcpToolCall(caller, name, args = {}) {
+  const uid = caller.uid;
+  const canWrite = hasWriteScope(caller.scope);
   if (name === "memorydeck_find") {
     const mode = typeof args.mode === "string" ? args.mode : "search";
     const notes = await listOwnerNotes(uid);
@@ -698,6 +764,9 @@ async function handleMcpToolCall(uid, name, args = {}) {
   }
 
   if (name === "memorydeck_write") {
+    if (!canWrite) {
+      throw new Error("Insufficient scope: memory:write or mcp scope required");
+    }
     const writeMode = typeof args.mode === "string" ? args.mode : "create";
     const body = clampString(args.body ?? args.content ?? "", 50000);
     if (!body) throw new Error("Missing required parameter: body");
@@ -705,7 +774,7 @@ async function handleMcpToolCall(uid, name, args = {}) {
     const now = Timestamp.now();
     const confidenceRaw = clampString(args.confidence, 20, "unspecified");
     const confidence = VALID_CONFIDENCE.has(confidenceRaw) ? confidenceRaw : "unspecified";
-    const evidence = clampString(args.evidence, 2000, "");
+    const evidence = sanitizeSingleLine(args.evidence, 2000, "");
 
     if (writeMode === "append") {
       const targetPath = String(args.path || args.rel_path || "").trim();
@@ -729,10 +798,10 @@ async function handleMcpToolCall(uid, name, args = {}) {
     const rawKind = clampString(args.kind ?? args.type, 20, "fact");
     const kind = VALID_KINDS.has(rawKind) ? rawKind : "fact";
     const slug = sanitizeSlug(args.slug ?? args.topic ?? args.title ?? "note", "note");
-    const title = clampString(args.title, 200) || slug;
-    const agent = clampString(args.agent ?? args.agent_id, 80, "agent");
+    const title = sanitizeSingleLine(args.title, 200) || slug;
+    const agent = sanitizeSingleLine(args.agent ?? args.agent_id, 80, "agent");
     const tags = sanitizeTags(args.tags);
-    const supersedesRaw = clampString(args.supersedes, 260, "");
+    const supersedesRaw = sanitizeSingleLine(args.supersedes, 260, "");
 
     const { folder, relPath } = computeRelPath(kind, slug, agent);
     const docId = noteDocId(uid, relPath);
@@ -781,6 +850,10 @@ async function handleMcpToolCall(uid, name, args = {}) {
   if (name === "memorydeck_claim") {
     const op = clampString(args.op, 20, "list");
     const taskId = sanitizeTaskId(args.id ?? args.task_id ?? "");
+
+    if (op !== "list" && !canWrite) {
+      throw new Error("Insufficient scope: memory:write or mcp scope required");
+    }
 
     if (op === "list") {
       const snap = await db.collection("claims").where("ownerId", "==", uid).get();
@@ -864,7 +937,7 @@ async function handleMcpToolCall(uid, name, args = {}) {
   throw new Error(`Unknown tool '${name}'`);
 }
 
-async function handleJsonRpcItem(uid, item) {
+async function handleJsonRpcItem(caller, item) {
   if (!item || typeof item !== "object") {
     return {
       jsonrpc: "2.0",
@@ -910,7 +983,7 @@ async function handleJsonRpcItem(uid, item) {
     const toolName = item.params?.name || "";
     const toolArgs = item.params?.arguments || {};
     try {
-      const text = await handleMcpToolCall(uid, toolName, toolArgs);
+      const text = await handleMcpToolCall(caller, toolName, toolArgs);
       return {
         jsonrpc: "2.0",
         id,
@@ -942,6 +1015,9 @@ async function getRegisteredOAuthClient(clientId) {
 }
 
 async function handleOAuthRegister(req, res) {
+  if (!checkRateLimit(`dcr:${getClientIp(req)}`, 10, 10 * 60 * 1000)) {
+    return sendJson(req, res, 429, { error: "too_many_requests" });
+  }
   let body;
   try {
     body = JSON.parse(await readBody(req, 64 * 1024));
@@ -949,7 +1025,7 @@ async function handleOAuthRegister(req, res) {
     return sendJson(req, res, 400, { error: "invalid_client_metadata" });
   }
 
-  const clientName = clampString(body.client_name, 120, "MCP Client");
+  const clientName = sanitizeSingleLine(body.client_name, 120, "MCP Client");
   const rawUris = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
   const redirectUris = rawUris
     .filter((u) => typeof u === "string" && u.length <= 4096 && isValidRedirectUri(u))
@@ -968,7 +1044,7 @@ async function handleOAuthRegister(req, res) {
     "refresh_token",
   ]);
   const responseTypes = normalizeStringList(body.response_types, ["code"]);
-  const scope = typeof body.scope === "string" && body.scope.trim() ? body.scope.trim().slice(0, 1024) : "";
+  const scope = sanitizeSingleLine(body.scope, 1024, "");
 
   const clientId = `md_cli_${randomHex(12)}`;
   const clientSecret = authMethod === "none" ? "" : `md_sec_${randomHex(24)}`;
@@ -981,6 +1057,7 @@ async function handleOAuthRegister(req, res) {
     redirectUris,
     tokenEndpointAuthMethod: authMethod,
     createdAt: now,
+    expiresAt: Timestamp.fromMillis(Date.now() + 180 * 24 * 60 * 60 * 1000),
   });
 
   const resp = {
@@ -1002,22 +1079,25 @@ async function handleOAuthRegister(req, res) {
   return sendJson(req, res, 201, resp);
 }
 
-async function handleOAuthApprove(req, res) {
+async function handleOAuthApprove(req, res, origin) {
+  if (!isSameOriginBrowserRequest(req, origin)) {
+    return sendSameOriginJson(req, res, 403, { error: "Cross-origin approval rejected." });
+  }
   const user = await verifyFirebaseUser(req);
   if (!user) {
-    return sendJson(req, res, 401, { error: "Sign in with Google required to approve access." });
+    return sendSameOriginJson(req, res, 401, { error: "Sign in with Google required to approve access." });
   }
 
   let body;
   try {
     body = JSON.parse(await readBody(req, 64 * 1024));
   } catch {
-    return sendJson(req, res, 400, { error: "Invalid JSON payload." });
+    return sendSameOriginJson(req, res, 400, { error: "Invalid JSON payload." });
   }
 
   const validated = validateOAuthApprovePayload(body);
   if (validated.error) {
-    return sendJson(req, res, 400, { error: validated.error });
+    return sendSameOriginJson(req, res, 400, { error: validated.error });
   }
   const {
     clientId,
@@ -1029,19 +1109,14 @@ async function handleOAuthApprove(req, res) {
   } = validated.value;
 
   const client = await getRegisteredOAuthClient(clientId);
-  if (client) {
-    if (!Array.isArray(client.redirectUris) || !client.redirectUris.includes(redirectUri)) {
-      return sendJson(req, res, 400, { error: "redirect_uri does not match registered client." });
-    }
-  } else if (!clientId.startsWith("https://")) {
-    return sendJson(req, res, 400, { error: "Unknown OAuth client_id." });
+  if (!client) {
+    return sendSameOriginJson(req, res, 400, { error: "Unknown OAuth client_id." });
   }
-
-  const isConfidential = Boolean(
-    client?.clientSecretHash && client?.tokenEndpointAuthMethod !== "none"
-  );
-  if (!codeChallenge && !isConfidential) {
-    return sendJson(req, res, 400, { error: "PKCE code_challenge is required." });
+  if (!Array.isArray(client.redirectUris) || !client.redirectUris.includes(redirectUri)) {
+    return sendSameOriginJson(req, res, 400, { error: "redirect_uri does not match registered client." });
+  }
+  if (!codeChallenge) {
+    return sendSameOriginJson(req, res, 400, { error: "PKCE code_challenge (S256) is required." });
   }
 
   const rawCode = `md_code_${randomHex(24)}`;
@@ -1062,7 +1137,7 @@ async function handleOAuthApprove(req, res) {
   });
 
   const redirectTo = buildOAuthRedirectUrl(redirectUri, rawCode, state);
-  return sendJson(req, res, 200, { redirectTo });
+  return sendSameOriginJson(req, res, 200, { redirectTo });
 }
 
 function parseTokenRequestParams(rawBody, contentType) {
@@ -1096,6 +1171,9 @@ function extractBasicAuth(req) {
 }
 
 async function handleOAuthToken(req, res) {
+  if (!checkRateLimit(`token:${getClientIp(req)}`, 30, 10 * 60 * 1000)) {
+    return sendJson(req, res, 429, { error: "too_many_requests" });
+  }
   let rawBody;
   try {
     rawBody = await readBody(req, 64 * 1024);
@@ -1113,7 +1191,7 @@ async function handleOAuthToken(req, res) {
     const code = String(params.code || "").trim();
     const redirectUri = String(params.redirect_uri || "").trim();
     const codeVerifier = String(params.code_verifier || "").trim();
-    if (!code) {
+    if (!code || !redirectUri) {
       return sendJson(req, res, 400, { error: "invalid_request" });
     }
 
@@ -1133,40 +1211,41 @@ async function handleOAuthToken(req, res) {
     if (clientId && codeData.clientId !== clientId) {
       return sendJson(req, res, 400, { error: "invalid_grant" });
     }
-    if (redirectUri && codeData.redirectUri !== redirectUri) {
+    if (codeData.redirectUri !== redirectUri) {
       return sendJson(req, res, 400, { error: "invalid_grant" });
     }
 
     const clientInfo = await getRegisteredOAuthClient(codeData.clientId);
     if (clientInfo?.clientSecretHash && clientInfo?.tokenEndpointAuthMethod !== "none") {
-      if (!clientSecret || !safeTimingEqual(sha256Hex(clientSecret), clientInfo.clientSecretHash)) {
+      if (
+        clientId !== codeData.clientId ||
+        !clientSecret ||
+        !safeTimingEqual(sha256Hex(clientSecret), clientInfo.clientSecretHash)
+      ) {
         return sendJson(req, res, 401, { error: "invalid_client" });
       }
     }
 
-    if (codeData.codeChallenge) {
-      if (!codeVerifier) {
-        return sendJson(req, res, 400, { error: "invalid_request" });
-      }
-      const expectedChallenge =
-        codeData.codeChallengeMethod === "plain"
-          ? codeVerifier
-          : sha256Base64Url(codeVerifier);
-      if (!safeTimingEqual(expectedChallenge, codeData.codeChallenge)) {
-        return sendJson(req, res, 400, { error: "invalid_grant" });
-      }
+    if (!codeData.codeChallenge || !codeVerifier || codeVerifier.length < 43 || codeVerifier.length > 128) {
+      return sendJson(req, res, 400, { error: "invalid_grant" });
+    }
+    const expectedChallenge = sha256Base64Url(codeVerifier);
+    if (!safeTimingEqual(expectedChallenge, codeData.codeChallenge)) {
+      return sendJson(req, res, 400, { error: "invalid_grant" });
     }
 
     const now = Timestamp.now();
+    const grantId = randomHex(12);
     const accessToken = `mdo_${randomHex(24)}`;
     const refreshToken = `mdr_${randomHex(24)}`;
     const accessTtlSec = 30 * 24 * 60 * 60;
     const refreshTtlSec = 90 * 24 * 60 * 60;
-    const label = clampString(clientInfo?.clientName || codeData.clientId, 100, "OAuth MCP Client");
+    const label = sanitizeSingleLine(clientInfo?.clientName || codeData.clientId, 100, "OAuth MCP Client");
 
     await Promise.all([
       db.collection("mcp_tokens").doc(sha256Hex(accessToken)).set({
         ownerId: codeData.ownerId,
+        grantId,
         name: label,
         prefix: `${accessToken.slice(0, 12)}...`,
         scope: codeData.scope,
@@ -1179,6 +1258,7 @@ async function handleOAuthToken(req, res) {
       }),
       db.collection("mcp_tokens").doc(sha256Hex(refreshToken)).set({
         ownerId: codeData.ownerId,
+        grantId,
         name: `${label} (Refresh)`,
         prefix: `${refreshToken.slice(0, 12)}...`,
         scope: codeData.scope,
@@ -1205,7 +1285,8 @@ async function handleOAuthToken(req, res) {
     if (!refreshToken.startsWith("mdr_")) {
       return sendJson(req, res, 400, { error: "invalid_grant" });
     }
-    const snap = await db.collection("mcp_tokens").doc(sha256Hex(refreshToken)).get();
+    const oldRefreshRef = db.collection("mcp_tokens").doc(sha256Hex(refreshToken));
+    const snap = await oldRefreshRef.get();
     if (!snap.exists) return sendJson(req, res, 400, { error: "invalid_grant" });
     const d = snap.data();
     if (
@@ -1217,27 +1298,61 @@ async function handleOAuthToken(req, res) {
       return sendJson(req, res, 400, { error: "invalid_grant" });
     }
 
+    // Verify confidential client secret on refresh_token grant too (H1)
+    const clientInfo = await getRegisteredOAuthClient(d.clientId);
+    if (clientInfo?.clientSecretHash && clientInfo?.tokenEndpointAuthMethod !== "none") {
+      if (
+        clientId !== d.clientId ||
+        !clientSecret ||
+        !safeTimingEqual(sha256Hex(clientSecret), clientInfo.clientSecretHash)
+      ) {
+        return sendJson(req, res, 401, { error: "invalid_client" });
+      }
+    }
+
     const now = Timestamp.now();
+    const grantId = d.grantId || randomHex(12);
     const accessToken = `mdo_${randomHex(24)}`;
+    const nextRefreshToken = `mdr_${randomHex(24)}`;
     const accessTtlSec = 30 * 24 * 60 * 60;
-    await db.collection("mcp_tokens").doc(sha256Hex(accessToken)).set({
-      ownerId: d.ownerId,
-      name: clampString(d.name.replace(/\s*\(Refresh\)$/, ""), 100, "OAuth MCP Client"),
-      prefix: `${accessToken.slice(0, 12)}...`,
-      scope: d.scope,
-      clientId: d.clientId,
-      tokenKind: "access",
-      revoked: false,
-      createdAt: now,
-      lastUsedAt: now,
-      expiresAt: Timestamp.fromMillis(Date.now() + accessTtlSec * 1000),
-    });
-    snap.ref.update({ lastUsedAt: now }).catch(() => {});
+    const refreshTtlSec = 90 * 24 * 60 * 60;
+    const label = sanitizeSingleLine(d.name.replace(/\s*\(Refresh\)$/, ""), 100, "OAuth MCP Client");
+
+    await Promise.all([
+      oldRefreshRef.delete(),
+      db.collection("mcp_tokens").doc(sha256Hex(accessToken)).set({
+        ownerId: d.ownerId,
+        grantId,
+        name: label,
+        prefix: `${accessToken.slice(0, 12)}...`,
+        scope: d.scope,
+        clientId: d.clientId,
+        tokenKind: "access",
+        revoked: false,
+        createdAt: now,
+        lastUsedAt: now,
+        expiresAt: Timestamp.fromMillis(Date.now() + accessTtlSec * 1000),
+      }),
+      db.collection("mcp_tokens").doc(sha256Hex(nextRefreshToken)).set({
+        ownerId: d.ownerId,
+        grantId,
+        name: `${label} (Refresh)`,
+        prefix: `${nextRefreshToken.slice(0, 12)}...`,
+        scope: d.scope,
+        clientId: d.clientId,
+        tokenKind: "refresh",
+        revoked: false,
+        createdAt: now,
+        lastUsedAt: now,
+        expiresAt: Timestamp.fromMillis(Date.now() + refreshTtlSec * 1000),
+      }),
+    ]);
 
     return sendJson(req, res, 200, {
       access_token: accessToken,
       token_type: "Bearer",
       expires_in: accessTtlSec,
+      refresh_token: nextRefreshToken,
       scope: d.scope,
     });
   }
@@ -1245,10 +1360,13 @@ async function handleOAuthToken(req, res) {
   return sendJson(req, res, 400, { error: "unsupported_grant_type" });
 }
 
-async function handleApiTokens(req, res, pathname) {
+async function handleApiTokens(req, res, pathname, origin) {
+  if (!isSameOriginBrowserRequest(req, origin)) {
+    return sendSameOriginJson(req, res, 403, { error: "Cross-origin token API request rejected." });
+  }
   const user = await verifyFirebaseUser(req);
   if (!user) {
-    return sendJson(req, res, 401, { error: "Sign in with Google required." });
+    return sendSameOriginJson(req, res, 401, { error: "Sign in with Google required." });
   }
 
   if (pathname === "/api/tokens" && req.method === "GET") {
@@ -1268,10 +1386,10 @@ async function handleApiTokens(req, res, pathname) {
           expiresAt: d.expiresAt?.toDate?.()?.toISOString?.() || null,
         };
       })
-      .filter((t) => !t.revoked && t.tokenKind !== "refresh")
+      .filter((t) => !t.revoked)
       .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
 
-    return sendJson(req, res, 200, { tokens });
+    return sendSameOriginJson(req, res, 200, { tokens });
   }
 
   if (pathname === "/api/tokens" && req.method === "POST") {
@@ -1279,19 +1397,19 @@ async function handleApiTokens(req, res, pathname) {
     try {
       body = JSON.parse(await readBody(req, 16 * 1024));
     } catch {
-      return sendJson(req, res, 400, { error: "Invalid JSON body." });
+      return sendSameOriginJson(req, res, 400, { error: "Invalid JSON body." });
     }
 
-    const name = clampString(body.name, 100);
+    const name = sanitizeSingleLine(body.name, 100);
     if (!name) {
-      return sendJson(req, res, 400, { error: "Token name is required." });
+      return sendSameOriginJson(req, res, 400, { error: "Token name is required." });
     }
     const ttlDays = Math.min(365, Math.max(1, Number(body.ttlDays) || 90));
 
     const existing = await db.collection("mcp_tokens").where("ownerId", "==", user.uid).get();
-    const activeCount = existing.docs.filter((d) => !d.data().revoked).length;
+    const activeCount = existing.docs.filter((d) => !d.data().revoked && d.data().tokenKind === "pat").length;
     if (activeCount >= MAX_TOKENS_PER_USER) {
-      return sendJson(req, res, 400, {
+      return sendSameOriginJson(req, res, 400, {
         error: `Maximum of ${MAX_TOKENS_PER_USER} active tokens reached. Revoke an unused token first.`,
       });
     }
@@ -1314,7 +1432,7 @@ async function handleApiTokens(req, res, pathname) {
       expiresAt,
     });
 
-    return sendJson(req, res, 201, {
+    return sendSameOriginJson(req, res, 201, {
       id: tokenHash,
       token: rawToken,
       name,
@@ -1326,18 +1444,31 @@ async function handleApiTokens(req, res, pathname) {
   if (pathname.startsWith("/api/tokens/") && req.method === "DELETE") {
     const tokenId = decodeURIComponent(pathname.slice("/api/tokens/".length)).trim();
     if (!/^[a-f0-9]{64}$/.test(tokenId)) {
-      return sendJson(req, res, 400, { error: "Invalid token ID." });
+      return sendSameOriginJson(req, res, 400, { error: "Invalid token ID." });
     }
     const ref = db.collection("mcp_tokens").doc(tokenId);
     const snap = await ref.get();
     if (!snap.exists || snap.data().ownerId !== user.uid) {
-      return sendJson(req, res, 404, { error: "Token not found." });
+      return sendSameOriginJson(req, res, 404, { error: "Token not found." });
     }
-    await ref.delete();
-    return sendJson(req, res, 200, { revoked: true, id: tokenId });
+    const data = snap.data();
+    const deletes = [ref.delete()];
+    // Also revoke sibling access/refresh tokens belonging to the same OAuth grant
+    if (data.grantId) {
+      const siblings = await db
+        .collection("mcp_tokens")
+        .where("ownerId", "==", user.uid)
+        .where("grantId", "==", data.grantId)
+        .get();
+      for (const doc of siblings.docs) {
+        if (doc.id !== tokenId) deletes.push(doc.ref.delete());
+      }
+    }
+    await Promise.all(deletes);
+    return sendSameOriginJson(req, res, 200, { revoked: true, id: tokenId });
   }
 
-  return sendJson(req, res, 405, { error: "Method not allowed." });
+  return sendSameOriginJson(req, res, 405, { error: "Method not allowed." });
 }
 
 function serveStaticFile(req, res, relFile) {
@@ -1422,9 +1553,9 @@ const server = http.createServer(async (req, res) => {
           "client_secret_post",
           "client_secret_basic",
         ],
-        code_challenge_methods_supported: ["S256", "plain"],
+        code_challenge_methods_supported: ["S256"],
         scopes_supported: ["memory:read", "memory:write", "mcp"],
-        client_id_metadata_document_supported: true,
+        client_id_metadata_document_supported: false,
       });
     }
 
@@ -1453,7 +1584,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === "/oauth/approve" && req.method === "POST") {
-      return await handleOAuthApprove(req, res);
+      return await handleOAuthApprove(req, res, origin);
     }
 
     if (pathname === "/oauth/token" && req.method === "POST") {
@@ -1465,7 +1596,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === "/api/tokens" || pathname.startsWith("/api/tokens/")) {
-      return await handleApiTokens(req, res, pathname);
+      return await handleApiTokens(req, res, pathname, origin);
     }
 
     if (pathname === "/mcp") {
@@ -1518,16 +1649,19 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (Array.isArray(payload)) {
+        if (payload.length > 16) {
+          return sendJson(req, res, 400, { error: "JSON-RPC batch size exceeds maximum (16)." });
+        }
         const replies = [];
-        for (const item of payload.slice(0, 32)) {
-          const reply = await handleJsonRpcItem(caller.uid, item);
+        for (const item of payload) {
+          const reply = await handleJsonRpcItem(caller, item);
           if (reply) replies.push(reply);
         }
         if (replies.length === 0) return sendEmpty(req, res, 202);
         return sendJson(req, res, 200, replies);
       }
 
-      const reply = await handleJsonRpcItem(caller.uid, payload);
+      const reply = await handleJsonRpcItem(caller, payload);
       if (!reply) return sendEmpty(req, res, 202);
       return sendJson(req, res, 200, reply);
     }

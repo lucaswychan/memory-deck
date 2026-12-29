@@ -21,6 +21,7 @@ export interface AppConfig {
   keybindings?: Record<string, string>;
   glass_style?: LiquidGlassStyle | string;
   glass_transparency?: number;
+  dark_mode?: boolean | null;
 }
 
 export interface McpServerSpec {
