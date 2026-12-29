@@ -10,6 +10,7 @@ import type {
   CloudSyncReport,
   DashboardSnapshot,
   DevicesOverview,
+  DreamAgentModelsResult,
   DreamApplyResult,
   DreamBrief,
   DreamHunk,
@@ -139,10 +140,20 @@ export const api = {
     invoke<void>("dismiss_staged_proposal_cmd", { proposalId }),
   draftDreamOllama: (model?: string | null) =>
     invoke<DreamProposal>("draft_dream_ollama_cmd", { model: model ?? null }),
-  draftDreamWithAgent: (agentId?: string | null) =>
-    invoke<DreamProposal>("draft_dream_with_agent_cmd", { agentId: agentId ?? null }),
+  listDreamAgentModels: (agentId: string, forceRefresh = false) =>
+    invoke<DreamAgentModelsResult>("list_dream_agent_models_cmd", {
+      agentId,
+      forceRefresh,
+    }),
+  draftDreamWithAgent: (agentId?: string | null, model?: string | null) =>
+    invoke<DreamProposal>("draft_dream_with_agent_cmd", {
+      agentId: agentId ?? null,
+      model: model ?? null,
+    }),
   setDreamAgent: (agentId: string) =>
     invoke<string>("set_dream_agent_cmd", { agentId }),
+  setDreamAgentModel: (agentId: string, model: string) =>
+    invoke<string>("set_dream_agent_model_cmd", { agentId, model }),
   toggleAutoDream: (enabled: boolean, hour?: number, minute?: number) =>
     invoke<boolean>("toggle_auto_dream_cmd", {
       enabled,

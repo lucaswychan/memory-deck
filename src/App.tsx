@@ -1172,6 +1172,8 @@ function DashboardApp() {
       {showConsolidate && snapshot && (
         <Suspense fallback={null}>
           <ConsolidateDrawer
+            configDreamAgent={snapshot.config.dream_agent ?? ""}
+            configDreamModels={snapshot.config.dream_agent_models}
             onClose={() => setShowConsolidate(false)}
             onOpenVaultPath={handleOpenVaultPath}
             onRefresh={refresh}

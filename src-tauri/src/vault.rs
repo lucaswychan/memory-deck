@@ -1237,7 +1237,27 @@ pub fn ensure_vault_ignore_rules(vault_path: &Path) {
 
     let gitignore_path = vault_path.join(".gitignore");
     let existing_gi = fs::read_to_string(&gitignore_path).unwrap_or_default();
-    let required_gi = ["04_progress/devices/", "*.tmp", ".memorydeck-lock"];
+    // If `.gitignore` is missing or empty, always write the complete default rule set rather than
+    // a 3-line stub (prevents Companion Macs from clobbering the full `.gitignore` over Syncthing).
+    let required_gi: &[&str] = if existing_gi.trim().is_empty() {
+        &[
+            ".DS_Store",
+            ".obsidian/workspace*.json",
+            ".obsidian/cache/",
+            ".trash/",
+            "*.db",
+            "*.db-shm",
+            "*.db-wal",
+            "*.sqlite*",
+            ".index/",
+            "*.sync-conflict-*",
+            "*.tmp",
+            ".memorydeck-lock",
+            "04_progress/devices/",
+        ]
+    } else {
+        &["04_progress/devices/", "*.tmp", ".memorydeck-lock"]
+    };
     let missing_gi: Vec<&str> = required_gi
         .iter()
         .copied()

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowDownCircle,
   ArrowLeftRight,
@@ -19,6 +19,7 @@ import { api } from "../api";
 import type {
   CloudMcpStatus,
   DashboardSnapshot,
+  DreamAgentModelsResult,
   DreamBrief,
   LiquidGlassStyle,
   MachineRole,
@@ -124,6 +125,17 @@ export function SettingsModal({
   // Dream settings state
   const [dreamBrief, setDreamBrief] = useState<DreamBrief | null>(null);
   const [selectedDreamAgent, setSelectedDreamAgent] = useState(snapshot.config.dream_agent ?? "");
+  const [dreamModelsByAgent, setDreamModelsByAgent] = useState<Record<string, string>>(
+    snapshot.config.dream_agent_models ?? {}
+  );
+  const [fetchedModelsByAgent, setFetchedModelsByAgent] = useState<
+    Record<string, DreamAgentModelsResult>
+  >({});
+  const [loadingModelsFor, setLoadingModelsFor] = useState<string | null>(null);
+  const [modelErrorsByAgent, setModelErrorsByAgent] = useState<Record<string, string | null>>({});
+  const [editingCustomModel, setEditingCustomModel] = useState(false);
+  const [customModelDraft, setCustomModelDraft] = useState("");
+  const inFlightAgentsRef = useRef<Set<string>>(new Set());
   const [dreamHour, setDreamHour] = useState(snapshot.config.auto_dream_hour ?? 3);
   const [dreamMinute, setDreamMinute] = useState(snapshot.config.auto_dream_minute ?? 30);
 
@@ -136,6 +148,7 @@ export function SettingsModal({
     setSyncthingUrl(snapshot.config.syncthing_url);
     setIntervalMins(snapshot.git.auto_snapshot_interval_minutes || 30);
     setSelectedDreamAgent(snapshot.config.dream_agent ?? "");
+    setDreamModelsByAgent(snapshot.config.dream_agent_models ?? {});
     setDreamHour(snapshot.config.auto_dream_hour ?? 3);
     setDreamMinute(snapshot.config.auto_dream_minute ?? 30);
   }, [snapshot.config, snapshot.git.auto_snapshot_interval_minutes]);
@@ -158,9 +171,66 @@ export function SettingsModal({
       .then((b) => {
         setDreamBrief(b);
         setSelectedDreamAgent(b.preferred_dream_agent || snapshot.config.dream_agent || "");
+        if (b.preferred_dream_models) {
+          setDreamModelsByAgent(b.preferred_dream_models);
+        }
       })
       .catch(() => {});
   }, [section, dreamBrief, snapshot.config.dream_agent]);
+
+  const availableDreamAgents = dreamBrief?.available_dream_agents ?? [];
+  const activeDreamAgentId =
+    availableDreamAgents.length > 0
+      ? availableDreamAgents.some((a) => a.id === selectedDreamAgent)
+        ? selectedDreamAgent
+        : dreamBrief?.preferred_dream_agent || availableDreamAgents[0].id
+      : "";
+
+  const fetchModelsForAgent = async (agentId: string, forceRefresh = false) => {
+    if (!agentId) return;
+    if (!forceRefresh && inFlightAgentsRef.current.has(agentId)) return;
+    inFlightAgentsRef.current.add(agentId);
+    setLoadingModelsFor(agentId);
+    setModelErrorsByAgent((prev) => ({ ...prev, [agentId]: null }));
+    try {
+      const res = await api.listDreamAgentModels(agentId, forceRefresh);
+      setFetchedModelsByAgent((prev) => ({ ...prev, [agentId]: res }));
+      setModelErrorsByAgent((prev) => ({ ...prev, [agentId]: res.warning ?? null }));
+    } catch (err) {
+      setModelErrorsByAgent((prev) => ({ ...prev, [agentId]: String(err) }));
+    } finally {
+      inFlightAgentsRef.current.delete(agentId);
+      setLoadingModelsFor((cur) => (cur === agentId ? null : cur));
+    }
+  };
+
+  useEffect(() => {
+    setEditingCustomModel(false);
+    setCustomModelDraft("");
+  }, [section, activeDreamAgentId]);
+
+  useEffect(() => {
+    if (section !== "dream" || !dreamBrief || !activeDreamAgentId) return;
+    if (fetchedModelsByAgent[activeDreamAgentId] || inFlightAgentsRef.current.has(activeDreamAgentId)) {
+      return;
+    }
+    inFlightAgentsRef.current.add(activeDreamAgentId);
+    setLoadingModelsFor(activeDreamAgentId);
+    setModelErrorsByAgent((prev) => ({ ...prev, [activeDreamAgentId]: null }));
+    api
+      .listDreamAgentModels(activeDreamAgentId, false)
+      .then((res) => {
+        setFetchedModelsByAgent((prev) => ({ ...prev, [activeDreamAgentId]: res }));
+        setModelErrorsByAgent((prev) => ({ ...prev, [activeDreamAgentId]: res.warning ?? null }));
+      })
+      .catch((err) => {
+        setModelErrorsByAgent((prev) => ({ ...prev, [activeDreamAgentId]: String(err) }));
+      })
+      .finally(() => {
+        inFlightAgentsRef.current.delete(activeDreamAgentId);
+        setLoadingModelsFor((cur) => (cur === activeDreamAgentId ? null : cur));
+      });
+  }, [section, dreamBrief, activeDreamAgentId, fetchedModelsByAgent]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -286,6 +356,7 @@ export function SettingsModal({
 
   const handleSelectDreamAgent = async (agentId: string) => {
     setSelectedDreamAgent(agentId);
+    setEditingCustomModel(false);
     try {
       await api.setDreamAgent(agentId);
       await onRefresh();
@@ -293,6 +364,35 @@ export function SettingsModal({
     } catch (err) {
       onNotify(String(err));
     }
+  };
+
+  const handleSelectDreamModel = async (agentId: string, model: string) => {
+    if (!agentId) return;
+    if (model === "__custom__") {
+      setCustomModelDraft(dreamModelsByAgent[agentId] ?? "");
+      setEditingCustomModel(true);
+      return;
+    }
+    try {
+      const saved = await api.setDreamAgentModel(agentId, model);
+      setEditingCustomModel(false);
+      setDreamModelsByAgent((prev) => {
+        const next = { ...prev };
+        if (saved) next[agentId] = saved;
+        else delete next[agentId];
+        return next;
+      });
+      await onRefresh();
+      onNotify(saved ? `Saved Dream model: ${saved}` : "Using CLI default model");
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleSaveCustomDreamModel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDreamAgentId) return;
+    await handleSelectDreamModel(activeDreamAgentId, customModelDraft.trim());
   };
 
   const handleExportBootstrap = async () => {
@@ -402,7 +502,7 @@ export function SettingsModal({
           <div className="px-2.5 pt-1.5 pb-2.5">
             <h2 className="text-[14px] font-semibold tracking-tight">Settings</h2>
             <p className="text-[11px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
-              MemoryDeck {snapshot.app_version ?? "1.0.2"}
+              MemoryDeck {snapshot.app_version ?? "1.0.3"}
             </p>
           </div>
           <LiquidGlassTrack
@@ -696,7 +796,7 @@ export function SettingsModal({
                       <div className="text-[11.5px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
                         {updateInfo?.update_available
                           ? `MemoryDeck ${updateInfo.latest_version} is ready to install (you're on ${snapshot.app_version ?? updateInfo.current_version})`
-                          : `Version ${snapshot.app_version ?? "1.0.2"} · Up to date`}
+                          : `Version ${snapshot.app_version ?? "1.0.3"} · Up to date`}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -1068,10 +1168,8 @@ export function SettingsModal({
                         </div>
                       ) : (
                         (dreamBrief?.available_dream_agents ?? []).map((ag) => {
-                          const selected =
-                            selectedDreamAgent === ag.id ||
-                            (!selectedDreamAgent &&
-                              dreamBrief?.preferred_dream_agent === ag.id);
+                          const selected = activeDreamAgentId === ag.id;
+                          const savedModel = dreamModelsByAgent[ag.id] ?? "";
                           return (
                             <button
                               key={ag.id}
@@ -1107,11 +1205,146 @@ export function SettingsModal({
                               >
                                 {ag.detail}
                               </div>
+                              {savedModel && (
+                                <div
+                                  className="text-[10.5px] font-mono mt-1 truncate"
+                                  style={{ color: selected ? "var(--accent)" : "var(--ink-2)" }}
+                                >
+                                  Model: {savedModel}
+                                </div>
+                              )}
                             </button>
                           );
                         })
                       )}
                     </div>
+
+                    {activeDreamAgentId && (() => {
+                      const activeMeta = (dreamBrief?.available_dream_agents ?? []).find(
+                        (a) => a.id === activeDreamAgentId
+                      );
+                      const fetched = fetchedModelsByAgent[activeDreamAgentId];
+                      const models = fetched?.models ?? [];
+                      const isFetching = loadingModelsFor === activeDreamAgentId;
+                      const savedModel = dreamModelsByAgent[activeDreamAgentId] ?? "";
+                      const isOllama = activeDreamAgentId === "ollama";
+                      const effectiveValue =
+                        isOllama && !savedModel && models.length > 0 ? models[0].id : savedModel;
+                      const savedMissingFromList =
+                        Boolean(effectiveValue) && !models.some((m) => m.id === effectiveValue);
+
+                      return (
+                        <div
+                          className="mt-3 p-3 rounded-2xl space-y-2"
+                          style={{
+                            backgroundColor: "var(--glass-control)",
+                            boxShadow:
+                              "0 0 0 0.5px var(--glass-rim-outer), inset 0 1px 0 var(--glass-specular)",
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label
+                              htmlFor="settings-dream-model"
+                              className="text-xs font-semibold"
+                            >
+                              Model for {activeMeta?.label ?? activeDreamAgentId}
+                            </label>
+                            <button
+                              type="button"
+                              disabled={isFetching}
+                              onClick={() => void fetchModelsForAgent(activeDreamAgentId, true)}
+                              className="h-6 px-2 rounded-full btn-ghost text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              title="Re-fetch live models from CLI"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${isFetching ? "animate-spin" : ""}`}
+                              />
+                              <span>{isFetching ? "Fetching…" : "Refresh models"}</span>
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <select
+                              id="settings-dream-model"
+                              disabled={isFetching && models.length === 0}
+                              value={editingCustomModel ? "__custom__" : effectiveValue}
+                              onChange={(e) =>
+                                void handleSelectDreamModel(activeDreamAgentId, e.target.value)
+                              }
+                              className="flex-1 min-w-0 h-8 px-2.5 rounded-xl text-xs font-medium cursor-pointer border"
+                              style={{
+                                backgroundColor: "var(--surface)",
+                                borderColor: "var(--hairline-strong)",
+                                color: "var(--ink)",
+                              }}
+                            >
+                              {!isOllama && <option value="">CLI default</option>}
+                              {isOllama && models.length === 0 && !savedMissingFromList && (
+                                <option value="">
+                                  {isFetching ? "Loading models…" : "No local chat models"}
+                                </option>
+                              )}
+                              {savedMissingFromList && (
+                                <option value={effectiveValue}>{effectiveValue}</option>
+                              )}
+                              {models.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label}
+                                  {m.is_default ? " (default)" : ""}
+                                </option>
+                              ))}
+                              {!isOllama && <option value="__custom__">Custom model ID…</option>}
+                            </select>
+                          </div>
+
+                          {editingCustomModel && (
+                            <form
+                              onSubmit={handleSaveCustomDreamModel}
+                              className="flex items-center gap-2 pt-0.5"
+                            >
+                              <input
+                                type="text"
+                                value={customModelDraft}
+                                onChange={(e) => setCustomModelDraft(e.target.value)}
+                                placeholder="Enter model ID accepted by this CLI"
+                                className="flex-1 min-w-0 h-7 px-2.5 rounded-lg text-xs font-mono border"
+                                style={{
+                                  backgroundColor: "var(--surface)",
+                                  borderColor: "var(--hairline-strong)",
+                                  color: "var(--ink)",
+                                }}
+                                autoFocus
+                              />
+                              <button
+                                type="submit"
+                                className="h-7 px-2.5 rounded-lg btn-primary text-xs font-medium cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCustomModel(false)}
+                                className="h-7 px-2 rounded-lg btn-ghost text-xs cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          )}
+
+                          <div className="text-[11px]" style={{ color: "var(--ink-3)" }}>
+                            {isFetching
+                              ? `Fetching live model list from ${activeMeta?.label ?? activeDreamAgentId}…`
+                              : modelErrorsByAgent[activeDreamAgentId]
+                              ? modelErrorsByAgent[activeDreamAgentId]
+                              : fetched
+                              ? `Fetched from ${fetched.source} · ${models.length} model${
+                                  models.length === 1 ? "" : "s"
+                                }`
+                              : "Each CLI stores its own model preference."}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </section>
 
                   <section

@@ -8,7 +8,8 @@ use memorydeck_lib::{
     },
     config::{expand_path, load_config, load_config_readonly, MachineRole},
     dream::{
-        build_dream_brief, draft_dream_proposal_with_agent, stage_deterministic_dream_proposal,
+        build_dream_brief, draft_dream_proposal_with_agent, list_dream_agent_models,
+        stage_deterministic_dream_proposal,
     },
     manifest::{load_manifest, manifest_path, save_manifest},
     mcp::{index_vault_hybrid, live_mcp_search, probe_mcp_health},
@@ -31,7 +32,7 @@ fn print_help() {
            memorydeck reindex                   Rebuild local search index\n\
            memorydeck health-check              Probe local live memory server handshake\n\
            memorydeck snapshot [--message msg]  Create a Git snapshot on Primary Mac\n\
-           memorydeck dream [--stage | --agent <id>]  Inspect or stage consolidation via any agent\n\
+           memorydeck dream [--stage | --models <agent> | --agent <id> [--model <m>]]  Inspect, list models, or stage consolidation via any agent\n\
            memorydeck export-bootstrap          Export Companion Mac setup script\n\
            memorydeck cloud-connect --url <URL> [--token <TOK> | --token-stdin]  Connect Cloud MCP, migrate agents & sync notes\n\
            memorydeck cloud-sync                Run two-way sync between local Markdown & Cloud MCP\n\
@@ -320,26 +321,69 @@ fn main() -> Result<()> {
         }
         "dream" => {
             let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
-            let stage = args.iter().any(|a| a == "--stage");
-            let agent_arg = args
-                .windows(2)
-                .find(|w| w[0] == "--agent")
-                .map(|w| w[1].clone());
-            if let Some(agent_id) = agent_arg {
+            let mut stage = false;
+            let mut models_arg: Option<String> = None;
+            let mut agent_arg: Option<String> = None;
+            let mut model_arg: Option<String> = None;
+
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--stage" => {
+                        stage = true;
+                        i += 1;
+                    }
+                    "--models" => {
+                        let val = args
+                            .get(i + 1)
+                            .filter(|v| !v.starts_with('-'))
+                            .ok_or_else(|| anyhow::anyhow!("--models requires an agent ID"))?;
+                        models_arg = Some(val.clone());
+                        i += 2;
+                    }
+                    "--agent" => {
+                        let val = args
+                            .get(i + 1)
+                            .filter(|v| !v.starts_with('-'))
+                            .ok_or_else(|| anyhow::anyhow!("--agent requires an agent ID"))?;
+                        agent_arg = Some(val.clone());
+                        i += 2;
+                    }
+                    "--model" => {
+                        let val = args
+                            .get(i + 1)
+                            .filter(|v| !v.starts_with('-'))
+                            .ok_or_else(|| anyhow::anyhow!("--model requires a model ID"))?;
+                        model_arg = Some(val.clone());
+                        i += 2;
+                    }
+                    other => anyhow::bail!("Unknown flag for `memorydeck dream`: {other}"),
+                }
+            }
+
+            if let Some(target_agent) = models_arg {
+                let res = list_dream_agent_models(&index_dir, &manifest, &target_agent, true)?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if agent_arg.is_some() || model_arg.is_some() {
                 let prop = draft_dream_proposal_with_agent(
                     &vault,
                     &index_dir,
                     &cfg,
                     &manifest,
-                    Some(&agent_id),
+                    agent_arg.as_deref(),
+                    model_arg.as_deref(),
                 )?;
-                println!(
-                    "Staged {} via {} ({} hunk(s)): {}",
-                    prop.id,
-                    prop.generator,
-                    prop.hunks.len(),
-                    prop.summary
-                );
+                if prop.hunks.is_empty() {
+                    println!("No edits needed via {}: {}", prop.generator, prop.summary);
+                } else {
+                    println!(
+                        "Staged {} via {} ({} hunk(s)): {}",
+                        prop.id,
+                        prop.generator,
+                        prop.hunks.len(),
+                        prop.summary
+                    );
+                }
             } else if stage {
                 match stage_deterministic_dream_proposal(&vault, &index_dir, &cfg, &manifest)? {
                     Some(prop) => println!("Staged {} ({} hunk(s))", prop.id, prop.hunks.len()),

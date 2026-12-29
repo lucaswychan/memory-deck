@@ -11,7 +11,7 @@ use crate::chat_apps::{
     build_chat_app_cards, import_chat_memories, mark_chat_app_synced, save_chat_app_tone_override,
     ChatAppCard, ImportChatMemoriesReport,
 };
-use crate::config::{expand_path, load_config, save_config, AppConfig, MachineRole};
+use crate::config::{expand_path, load_config, save_config, update_config, AppConfig, MachineRole};
 use crate::devices::{
     count_linked_devices_fast, enable_peer_sync, get_devices_overview, pair_syncthing_device,
     prepare_companion_mac, revoke_cloud_client, set_vault_git_remote, sync_all_devices,
@@ -20,7 +20,9 @@ use crate::devices::{
 use crate::dream::{
     apply_dream_hunks, apply_staged_proposal, build_dream_brief, count_pending_proposals,
     dismiss_proposal_under, draft_dream_proposal_with_agent, draft_dream_proposal_with_ollama,
-    dream_state_root, set_auto_dream, DreamApplyResult, DreamBrief, DreamHunk, DreamProposal,
+    dream_state_root, list_dream_agent_models, normalize_dream_agent_and_model, set_auto_dream,
+    validate_dream_model_id, DreamAgentModelsResult, DreamApplyResult, DreamBrief, DreamHunk,
+    DreamProposal,
 };
 use crate::manifest::{
     builtin_agent_catalog, default_open_source_manifest, delete_agent, load_manifest,
@@ -1371,21 +1373,63 @@ pub async fn draft_dream_ollama_cmd(model: Option<String>) -> Result<DreamPropos
 }
 
 #[tauri::command]
-pub async fn draft_dream_with_agent_cmd(agent_id: Option<String>) -> Result<DreamProposal, String> {
+pub async fn list_dream_agent_models_cmd(
+    agent_id: String,
+    force_refresh: Option<bool>,
+) -> Result<DreamAgentModelsResult, String> {
     run_blocking(move || {
-        let mut cfg = load_config();
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        let manifest = load_manifest(&vault).unwrap_or_else(|_| default_open_source_manifest());
+        let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
+        list_dream_agent_models(
+            &index_dir,
+            &manifest,
+            &agent_id,
+            force_refresh.unwrap_or(false),
+        )
+        .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn draft_dream_with_agent_cmd(
+    agent_id: Option<String>,
+    model: Option<String>,
+) -> Result<DreamProposal, String> {
+    run_blocking(move || {
+        let cfg = if let Some(ref aid) = agent_id {
+            let (norm_agent, inline_model) = normalize_dream_agent_and_model(aid, model.as_deref());
+            let clean_model = match inline_model {
+                Some(ref m_raw) => validate_dream_model_id(m_raw).map_err(err_str)?,
+                None => None,
+            };
+            update_config(|c| {
+                if !norm_agent.is_empty() {
+                    c.dream_agent = norm_agent.clone();
+                }
+                if let Some(ref clean_m) = clean_model {
+                    c.dream_agent_models.insert(norm_agent.clone(), clean_m.clone());
+                }
+                Ok(c.clone())
+            })
+            .map_err(err_str)?
+        } else {
+            load_config()
+        };
         let vault = PathBuf::from(&cfg.vault_path);
         let manifest = load_manifest(&vault).map_err(err_str)?;
         let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
-        if let Some(ref aid) = agent_id {
-            let trimmed = aid.trim();
-            if !trimmed.is_empty() && cfg.dream_agent != trimmed {
-                cfg.dream_agent = trimmed.to_string();
-                let _ = save_config(&cfg);
-            }
-        }
-        draft_dream_proposal_with_agent(&vault, &index_dir, &cfg, &manifest, agent_id.as_deref())
-            .map_err(err_str)
+        draft_dream_proposal_with_agent(
+            &vault,
+            &index_dir,
+            &cfg,
+            &manifest,
+            agent_id.as_deref(),
+            model.as_deref(),
+        )
+        .map_err(err_str)
     })
     .await
 }
@@ -1393,10 +1437,49 @@ pub async fn draft_dream_with_agent_cmd(agent_id: Option<String>) -> Result<Drea
 #[tauri::command]
 pub async fn set_dream_agent_cmd(agent_id: String) -> Result<String, String> {
     run_blocking(move || {
-        let mut cfg = load_config();
-        cfg.dream_agent = agent_id.trim().to_string();
-        save_config(&cfg).map_err(err_str)?;
-        Ok(cfg.dream_agent)
+        let (norm_agent, inline_model) = normalize_dream_agent_and_model(&agent_id, None);
+        let clean_inline = match inline_model {
+            Some(ref m) => validate_dream_model_id(m).map_err(err_str)?,
+            None => None,
+        };
+        update_config(|cfg| {
+            cfg.dream_agent = norm_agent.clone();
+            if let Some(clean) = clean_inline {
+                cfg.dream_agent_models.insert(norm_agent.clone(), clean);
+            }
+            Ok(cfg.dream_agent.clone())
+        })
+        .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_dream_agent_model_cmd(agent_id: String, model: String) -> Result<String, String> {
+    run_blocking(move || {
+        let (norm_agent, _) = normalize_dream_agent_and_model(&agent_id, None);
+        if norm_agent.is_empty() {
+            return Err("Dream agent ID is required".to_string());
+        }
+        let clean = validate_dream_model_id(&model).map_err(err_str)?;
+        update_config(|cfg| {
+            // Migrate any legacy `ollama:<old>` agent string cleanly
+            if cfg.dream_agent.starts_with("ollama:") && norm_agent == "ollama" {
+                cfg.dream_agent = "ollama".to_string();
+            }
+            let saved = match clean {
+                Some(m) => {
+                    cfg.dream_agent_models.insert(norm_agent.clone(), m.clone());
+                    m
+                }
+                None => {
+                    cfg.dream_agent_models.remove(&norm_agent);
+                    String::new()
+                }
+            };
+            Ok(saved)
+        })
+        .map_err(err_str)
     })
     .await
 }

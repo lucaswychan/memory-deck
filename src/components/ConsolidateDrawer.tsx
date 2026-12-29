@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,9 +9,11 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { DreamBrief, DreamHunk, ToastAction } from "../types";
+import type { DreamAgentModelsResult, DreamBrief, DreamHunk, ToastAction } from "../types";
 
 interface ConsolidateDrawerProps {
+  configDreamAgent?: string;
+  configDreamModels?: Record<string, string>;
   onClose: () => void;
   onOpenVaultPath: (relPath: string) => void;
   onRefresh: () => Promise<void>;
@@ -26,6 +28,8 @@ const BLOAT_LABELS: Record<string, string> = {
 };
 
 export function ConsolidateDrawer({
+  configDreamAgent,
+  configDreamModels,
   onClose,
   onOpenVaultPath,
   onRefresh,
@@ -35,18 +39,41 @@ export function ConsolidateDrawer({
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [drafting, setDrafting] = useState(false);
-  const [selectedAgent, setSelectedAgent] = useState("");
+  const [selectedAgent, setSelectedAgent] = useState(configDreamAgent ?? "");
+  const [modelsByAgent, setModelsByAgent] = useState<Record<string, string>>(
+    configDreamModels ?? {}
+  );
+  const [fetchedModelsByAgent, setFetchedModelsByAgent] = useState<
+    Record<string, DreamAgentModelsResult>
+  >({});
+  const [loadingModelsFor, setLoadingModelsFor] = useState<string | null>(null);
+  const inFlightAgentsRef = useRef<Set<string>>(new Set());
   const [expandedHunk, setExpandedHunk] = useState<string | null>(null);
+
+  // Stay in sync when user changes Dream agent or model in SettingsModal on top of this drawer
+  useEffect(() => {
+    if (configDreamAgent) {
+      setSelectedAgent(configDreamAgent);
+    }
+  }, [configDreamAgent]);
+
+  useEffect(() => {
+    if (configDreamModels) {
+      setModelsByAgent(configDreamModels);
+    }
+  }, [configDreamModels]);
 
   const loadBrief = useCallback(async () => {
     setLoading(true);
     try {
       const b = await api.getDreamBrief();
       setBrief(b);
+      if (b.preferred_dream_models) {
+        setModelsByAgent(b.preferred_dream_models);
+      }
       const agents = b.available_dream_agents ?? [];
       if (agents.length > 0) {
-        setSelectedAgent((prev) => {
-          if (prev && agents.some((a) => a.id === prev)) return prev;
+        setSelectedAgent(() => {
           if (b.preferred_dream_agent && agents.some((a) => a.id === b.preferred_dream_agent)) {
             return b.preferred_dream_agent;
           }
@@ -65,6 +92,33 @@ export function ConsolidateDrawer({
   useEffect(() => {
     void loadBrief();
   }, [loadBrief]);
+
+  const fetchAgentModels = useCallback(async (agentId: string, forceRefresh = false) => {
+    if (!agentId) return;
+    if (!forceRefresh && inFlightAgentsRef.current.has(agentId)) return;
+    inFlightAgentsRef.current.add(agentId);
+    setLoadingModelsFor(agentId);
+    try {
+      const res = await api.listDreamAgentModels(agentId, forceRefresh);
+      setFetchedModelsByAgent((prev) => ({ ...prev, [agentId]: res }));
+    } catch {
+      // Keep UI responsive with CLI default fallback if model fetch fails
+    } finally {
+      inFlightAgentsRef.current.delete(agentId);
+      setLoadingModelsFor((cur) => (cur === agentId ? null : cur));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      !selectedAgent ||
+      fetchedModelsByAgent[selectedAgent] ||
+      inFlightAgentsRef.current.has(selectedAgent)
+    ) {
+      return;
+    }
+    void fetchAgentModels(selectedAgent, false);
+  }, [selectedAgent, fetchedModelsByAgent, fetchAgentModels]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -183,21 +237,38 @@ export function ConsolidateDrawer({
     }
   };
 
+  const handleSelectModel = async (agentId: string, model: string) => {
+    try {
+      const saved = await api.setDreamAgentModel(agentId, model);
+      setModelsByAgent((prev) => {
+        const next = { ...prev };
+        if (saved) next[agentId] = saved;
+        else delete next[agentId];
+        return next;
+      });
+      await onRefresh();
+    } catch (e) {
+      onNotify(String(e));
+    }
+  };
+
   const handleDraftWithAgent = async () => {
     if (drafting || !selectedAgent) return;
     setDrafting(true);
     const label =
       brief?.available_dream_agents?.find((a) => a.id === selectedAgent)?.label ?? selectedAgent;
+    const chosenModel = modelsByAgent[selectedAgent] ?? "";
+    const runLabel = chosenModel ? `${label} (${chosenModel})` : label;
     try {
-      const prop = await api.draftDreamWithAgent(selectedAgent);
+      const prop = await api.draftDreamWithAgent(selectedAgent, chosenModel || null);
       await onRefresh();
       await loadBrief();
       if (prop.hunks.length > 0) {
         onNotify(
-          `${label} staged ${prop.hunks.length} draft change${prop.hunks.length === 1 ? "" : "s"} for review`
+          `${runLabel} staged ${prop.hunks.length} draft change${prop.hunks.length === 1 ? "" : "s"} for review`
         );
       } else {
-        onNotify(`${label}: ${prop.summary || "No edits needed"}`);
+        onNotify(`${runLabel}: ${prop.summary || "No edits needed"}`);
       }
     } catch (e) {
       onNotify(String(e));
@@ -260,10 +331,21 @@ export function ConsolidateDrawer({
           </div>
         </div>
 
-        {/* Quiet Action Strip — Choose any installed CLI agent or local Ollama model */}
+        {/* Quiet Action Strip — Choose any installed CLI agent & dynamically fetched model */}
         {brief && (() => {
           const agents = brief.available_dream_agents ?? [];
           const activeAgent = agents.find((a) => a.id === selectedAgent) ?? agents[0] ?? null;
+          const activeId = activeAgent?.id ?? "";
+          const fetched = activeId ? fetchedModelsByAgent[activeId] : undefined;
+          const models = fetched?.models ?? [];
+          const isFetchingModels = Boolean(activeId) && loadingModelsFor === activeId;
+          const isOllama = activeId === "ollama";
+          const savedModel = activeId ? modelsByAgent[activeId] ?? "" : "";
+          const effectiveModel =
+            isOllama && !savedModel && models.length > 0 ? models[0].id : savedModel;
+          const savedMissing =
+            Boolean(effectiveModel) && !models.some((m) => m.id === effectiveModel);
+
           return (
             <div
               className="px-6 py-3 border-b space-y-2 text-xs"
@@ -271,17 +353,17 @@ export function ConsolidateDrawer({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {agents.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
                     <label
                       htmlFor="dream-agent-select"
                       className="text-[11px] font-medium shrink-0"
                       style={{ color: "var(--ink-3)" }}
                     >
-                      Dream agent
+                      Agent
                     </label>
                     <select
                       id="dream-agent-select"
-                      value={activeAgent?.id ?? ""}
+                      value={activeId}
                       onChange={(e) => void handleSelectAgent(e.target.value)}
                       disabled={drafting}
                       className="h-7 px-2 rounded-md border text-[11.5px] font-medium cursor-pointer"
@@ -297,10 +379,49 @@ export function ConsolidateDrawer({
                         </option>
                       ))}
                     </select>
+                    <select
+                      id="dream-model-select"
+                      aria-label="Dream model"
+                      value={effectiveModel}
+                      onChange={(e) => void handleSelectModel(activeId, e.target.value)}
+                      disabled={drafting || (isFetchingModels && models.length === 0)}
+                      className="h-7 max-w-[210px] px-2 rounded-md border text-[11.5px] font-medium cursor-pointer truncate"
+                      style={{
+                        backgroundColor: "var(--surface)",
+                        borderColor: "var(--hairline-strong)",
+                        color: "var(--ink)",
+                      }}
+                    >
+                      {!isOllama && (
+                        <option value="">
+                          {isFetchingModels && models.length === 0 ? "Loading models…" : "CLI default"}
+                        </option>
+                      )}
+                      {isOllama && models.length === 0 && !savedMissing && (
+                        <option value="">
+                          {isFetchingModels ? "Loading models…" : "No local chat models"}
+                        </option>
+                      )}
+                      {savedMissing && <option value={effectiveModel}>{effectiveModel}</option>}
+                      {models.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={drafting || isFetchingModels || !activeId}
+                      onClick={() => void fetchAgentModels(activeId, true)}
+                      title="Refresh models from CLI"
+                      className="h-7 w-7 rounded-md btn-ghost inline-flex items-center justify-center cursor-pointer disabled:opacity-45 shrink-0"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isFetchingModels ? "animate-spin" : ""}`} />
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleDraftWithAgent()}
-                      disabled={drafting || !activeAgent}
+                      disabled={drafting || !activeAgent || (isOllama && !effectiveModel)}
                       className="h-7 px-2.5 rounded-md btn-primary font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
@@ -319,12 +440,14 @@ export function ConsolidateDrawer({
                   className="h-7 px-2.5 rounded-md btn-subtle font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   <ClipboardCopy className="w-3.5 h-3.5" />
-                  <span>Copy Dream prompt</span>
+                  <span>Copy prompt</span>
                 </button>
               </div>
               {activeAgent && (
                 <div className="text-[11px]" style={{ color: "var(--ink-3)" }}>
-                  {activeAgent.detail} · Stages diffs for approval without editing files directly.
+                  {activeAgent.detail}
+                  {fetched ? ` · ${models.length} live model${models.length === 1 ? "" : "s"} (${fetched.source})` : ""}
+                  {" · Stages diffs for approval without editing files directly."}
                 </div>
               )}
             </div>

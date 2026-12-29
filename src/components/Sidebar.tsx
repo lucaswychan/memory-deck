@@ -143,7 +143,7 @@ export function Sidebar({
             MemoryDeck
           </span>
           <span data-tauri-drag-region className="text-[11px] tabular" style={{ color: "var(--ink-3)" }}>
-            {snapshot?.app_version ?? "1.0.2"}
+            {snapshot?.app_version ?? "1.0.3"}
           </span>
         </div>
 

@@ -18,6 +18,7 @@ export interface AppConfig {
   auto_dream_hour?: number;
   auto_dream_minute?: number;
   dream_agent?: string;
+  dream_agent_models?: Record<string, string>;
   syncthing_url: string;
   pinned_paths?: string[];
   keybindings?: Record<string, string>;
@@ -331,6 +332,21 @@ export interface DreamAgentOption {
   detail: string;
 }
 
+export interface DreamModelOption {
+  id: string;
+  label: string;
+  detail?: string;
+  is_default?: boolean;
+}
+
+export interface DreamAgentModelsResult {
+  agent_id: string;
+  models: DreamModelOption[];
+  source: string;
+  fetched_at_hkt: string;
+  warning?: string | null;
+}
+
 export interface DreamBrief {
   generated_at_hkt: string;
   last_run_at?: string | null;
@@ -346,6 +362,7 @@ export interface DreamBrief {
   ollama_chat_models: string[];
   available_dream_agents?: DreamAgentOption[];
   preferred_dream_agent?: string;
+  preferred_dream_models?: Record<string, string>;
   auto_dream_enabled: boolean;
   auto_dream_hour?: number;
   auto_dream_minute?: number;

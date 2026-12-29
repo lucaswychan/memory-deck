@@ -4,6 +4,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+
+static CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn config_mutex() -> &'static Mutex<()> {
+    CONFIG_LOCK.get_or_init(|| Mutex::new(()))
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatAppProfileConfig {
@@ -46,6 +53,8 @@ pub struct AppConfig {
     pub auto_dream_minute: u8,
     #[serde(default)]
     pub dream_agent: String,
+    #[serde(default)]
+    pub dream_agent_models: BTreeMap<String, String>,
     #[serde(default = "default_syncthing_url")]
     pub syncthing_url: String,
     #[serde(default)]
@@ -116,6 +125,7 @@ impl Default for AppConfig {
             auto_dream_hour: default_dream_hour(),
             auto_dream_minute: default_dream_minute(),
             dream_agent: String::new(),
+            dream_agent_models: BTreeMap::new(),
             syncthing_url: default_syncthing_url(),
             pinned_paths: Vec::new(),
             chat_app_profiles: BTreeMap::new(),
@@ -231,6 +241,15 @@ pub fn load_config_readonly() -> AppConfig {
     if let Ok(content) = fs::read_to_string(&path) {
         #[allow(unused_mut)]
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
+            // Canonicalize legacy `ollama:<model>` and agent aliases so UI and runners always agree
+            if !cfg.dream_agent.trim().is_empty() {
+                let (norm_agent, inline_model) =
+                    crate::dream::normalize_dream_agent_and_model(&cfg.dream_agent, None);
+                cfg.dream_agent = norm_agent.clone();
+                if let Some(m) = inline_model {
+                    cfg.dream_agent_models.entry(norm_agent).or_insert(m);
+                }
+            }
             #[cfg(any(target_os = "ios", target_os = "android"))]
             {
                 cfg.vault_path = home_dir()
@@ -256,6 +275,13 @@ pub fn load_config() -> AppConfig {
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<()> {
+    let _guard = config_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    save_config_unlocked(cfg)
+}
+
+fn save_config_unlocked(cfg: &AppConfig) -> Result<()> {
     let path = config_file_path();
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent)?;
@@ -264,6 +290,20 @@ pub fn save_config(cfg: &AppConfig) -> Result<()> {
     crate::mobile_vault::atomic_write_text(&path, &format!("{content}\n"))?;
     set_private_file_mode(&path);
     Ok(())
+}
+
+/// Atomically serialize read-modify-write mutations to `config.json` across concurrent worker threads.
+pub fn update_config<F, T>(mutate: F) -> Result<T>
+where
+    F: FnOnce(&mut AppConfig) -> Result<T>,
+{
+    let _guard = config_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut cfg = load_config_readonly();
+    let out = mutate(&mut cfg)?;
+    save_config_unlocked(&cfg)?;
+    Ok(out)
 }
 
 /// Resolve an executable to an absolute path even when launched from a macOS GUI app

@@ -1711,6 +1711,7 @@ mod tests {
             auto_dream_hour: 3,
             auto_dream_minute: 30,
             dream_agent: String::new(),
+            dream_agent_models: BTreeMap::new(),
             syncthing_url: "http://127.0.0.1:1".to_string(),
             pinned_paths: Vec::new(),
             chat_app_profiles: BTreeMap::new(),
