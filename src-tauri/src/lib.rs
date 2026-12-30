@@ -130,6 +130,12 @@ pub fn run() {
             // Start real-time notify watcher on ~/agent_memory
             watcher::start_vault_watcher(app.handle().clone(), vault_path);
 
+            // Auto-upgrade any legacy `--stage` nightly Dream LaunchAgent plist to `--scheduled`
+            let dream_cfg = cfg.clone();
+            std::thread::spawn(move || {
+                dream::sync_dream_launch_agent_if_outdated(&dream_cfg);
+            });
+
             // Build native macOS Menu Bar right-click menu
             let open_item =
                 MenuItem::with_id(app, "open_dashboard", "Open MemoryDeck Dashboard", true, None::<&str>)?;

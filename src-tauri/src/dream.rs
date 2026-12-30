@@ -99,6 +99,8 @@ pub struct DreamAgentModelsResult {
 pub struct DreamBrief {
     pub generated_at_hkt: String,
     pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub last_ai_consolidation_at: Option<String>,
     pub auto_link_fixes: Vec<DreamHunk>,
     pub duplicate_pairs: Vec<DuplicatePair>,
     pub unconsolidated_journals: Vec<String>,
@@ -134,6 +136,36 @@ struct DreamLastRun {
     timestamp_unix: i64,
     timestamp_hkt: String,
     generator: String,
+    #[serde(default)]
+    last_ai_consolidation_unix: i64,
+    #[serde(default)]
+    last_ai_consolidation_hkt: Option<String>,
+}
+
+impl DreamLastRun {
+    fn effective_ai_consolidation_unix(&self) -> i64 {
+        if self.last_ai_consolidation_unix > 0 {
+            self.last_ai_consolidation_unix
+        } else if self.generator != "deterministic" && self.generator != "applied" {
+            // Backwards-compatible fallback for pre-v1.0.4 AI runs before the separate field existed
+            self.timestamp_unix
+        } else {
+            0
+        }
+    }
+
+    fn effective_ai_consolidation_hkt(&self) -> Option<String> {
+        if let Some(ref hkt) = self.last_ai_consolidation_hkt {
+            if !hkt.trim().is_empty() {
+                return Some(hkt.clone());
+            }
+        }
+        if self.generator != "deterministic" && self.generator != "applied" {
+            Some(self.timestamp_hkt.clone())
+        } else {
+            None
+        }
+    }
 }
 
 pub fn dream_state_root() -> PathBuf {
@@ -430,19 +462,34 @@ fn read_last_run(root: &Path) -> Option<DreamLastRun> {
     serde_json::from_str::<DreamLastRun>(&raw).ok()
 }
 
-fn write_last_run(root: &Path, generator: &str) {
+fn write_last_run(root: &Path, generator: &str, advance_ai_watermark: bool) {
     if root.starts_with(state_dir()) {
         let _ = ensure_private_dir(&state_dir());
     }
     let _ = ensure_private_dir(root);
+    let prev = read_last_run(root);
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    let now_hkt = Local::now().to_rfc3339();
+    let (ai_unix, ai_hkt) = if advance_ai_watermark {
+        (now_unix, Some(now_hkt.clone()))
+    } else {
+        (
+            prev.as_ref()
+                .map(|r| r.effective_ai_consolidation_unix())
+                .unwrap_or(0),
+            prev.as_ref()
+                .and_then(|r| r.effective_ai_consolidation_hkt()),
+        )
+    };
     let rec = DreamLastRun {
         timestamp_unix: now_unix,
-        timestamp_hkt: Local::now().to_rfc3339(),
+        timestamp_hkt: now_hkt,
         generator: generator.to_string(),
+        last_ai_consolidation_unix: ai_unix,
+        last_ai_consolidation_hkt: ai_hkt,
     };
     if let Ok(s) = serde_json::to_string_pretty(&rec) {
         let p = last_run_path(root);
@@ -833,9 +880,36 @@ pub fn detect_available_dream_agents(
     out
 }
 
+/// Construct a rich `$PATH` so scheduled `launchd` jobs and GUI invocations always find
+/// Homebrew (`node`, `codex`), `~/.local/bin` (`agy`, `claude`, `hermes`), and system tools.
+pub fn augmented_cli_path_env() -> String {
+    let home = home_dir();
+    let mut dirs: Vec<String> = vec![
+        home.join(".local/bin").to_string_lossy().to_string(),
+        home.join(".cargo/bin").to_string_lossy().to_string(),
+        "/opt/homebrew/bin".to_string(),
+        "/opt/homebrew/sbin".to_string(),
+        "/usr/local/bin".to_string(),
+        "/usr/bin".to_string(),
+        "/bin".to_string(),
+        "/usr/sbin".to_string(),
+        "/sbin".to_string(),
+    ];
+    if let Ok(existing) = std::env::var("PATH") {
+        for part in existing.split(':') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() && !dirs.iter().any(|d| d == trimmed) {
+                dirs.push(trimmed.to_string());
+            }
+        }
+    }
+    dirs.join(":")
+}
+
 #[cfg(unix)]
 fn configure_isolated_process_group(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
+    cmd.env("PATH", augmented_cli_path_env());
     cmd.process_group(0);
 }
 
@@ -1672,7 +1746,10 @@ pub fn build_dream_brief(
 ) -> DreamBrief {
     let root = dream_state_root();
     let last_run = read_last_run(&root);
-    let last_run_ts = last_run.as_ref().map(|r| r.timestamp_unix).unwrap_or(0);
+    let last_ai_ts = last_run
+        .as_ref()
+        .map(|r| r.effective_ai_consolidation_unix())
+        .unwrap_or(0);
 
     let (graph, broken_links, orphans) = build_knowledge_graph_with_health(vault_path);
     let memory_notes = scan_memory_notes(vault_path).unwrap_or_default();
@@ -1695,14 +1772,14 @@ pub fn build_dream_brief(
     let unconsolidated_journals: Vec<String> = journals
         .into_iter()
         .filter(|j| {
-            if last_run_ts == 0 {
+            if last_ai_ts == 0 {
                 return true;
             }
             fs::metadata(vault_path.join(&j.rel_path))
                 .ok()
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64 > last_run_ts)
+                .map(|d| d.as_secs() as i64 > last_ai_ts)
                 .unwrap_or(false)
         })
         .take(10)
@@ -1806,9 +1883,14 @@ pub fn build_dream_brief(
             .or_insert(lm);
     }
 
+    let last_ai_consolidation_at = last_run
+        .as_ref()
+        .and_then(|r| r.effective_ai_consolidation_hkt());
+
     DreamBrief {
         generated_at_hkt: Local::now().to_rfc3339(),
         last_run_at: last_run.map(|r| r.timestamp_hkt),
+        last_ai_consolidation_at,
         auto_link_fixes,
         duplicate_pairs,
         unconsolidated_journals,
@@ -1909,7 +1991,7 @@ pub fn apply_dream_hunks_with_backup_root(
 pub fn apply_dream_hunks(vault_path: &Path, hunks: &[DreamHunk]) -> Result<DreamApplyResult> {
     let res = apply_dream_hunks_with_backup_root(vault_path, hunks, &crate::config::backups_root())?;
     if res.applied > 0 {
-        write_last_run(&dream_state_root(), "applied");
+        write_last_run(&dream_state_root(), "applied", false);
     }
     Ok(res)
 }
@@ -1976,7 +2058,8 @@ pub fn stage_deterministic_dream_proposal(
 ) -> Result<Option<DreamProposal>> {
     let brief = build_dream_brief(vault_path, index_dir, cfg, manifest);
     let root = dream_state_root();
-    write_last_run(&root, "deterministic");
+    // Deterministic checks only inspect broken links; never advance the AI journal consolidation watermark
+    write_last_run(&root, "deterministic", false);
     if brief.auto_link_fixes.is_empty() {
         return Ok(None);
     }
@@ -2090,7 +2173,7 @@ pub fn draft_dream_proposal_with_agent(
 
     // Include bounded read-only recent journal excerpts as factual context (never editable targets!)
     let mut journal_xml = String::new();
-    for j in brief.unconsolidated_journals.iter().take(3) {
+    for j in brief.unconsolidated_journals.iter().take(5) {
         let Ok(full_j) = safe_vault_join(vault_path, j) else {
             continue;
         };
@@ -2102,7 +2185,7 @@ pub fn draft_dream_proposal_with_agent(
             continue;
         }
         if let Ok(raw) = fs::read_to_string(&full_j) {
-            let clipped: String = raw.chars().take(1200).collect();
+            let clipped: String = raw.chars().take(2200).collect();
             let safe_body = neutralize_xml_fence(&clipped);
             let safe_attr = xml_escape(j);
             journal_xml.push_str(&format!(
@@ -2394,7 +2477,8 @@ pub fn draft_dream_proposal_with_agent(
     }
 
     let root = dream_state_root();
-    write_last_run(&root, &chosen_id);
+    let ran_ai_review = !excerpts_xml.is_empty() || !journal_xml.is_empty();
+    write_last_run(&root, &chosen_id, ran_ai_review);
     let agent_slug: String = chosen_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -2457,6 +2541,70 @@ fn xml_escape(input: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Scheduled nightly Dream entry point invoked by macOS LaunchAgent (`memorydeck dream --scheduled`).
+/// 1. Pulls any overnight Cloud MCP notes first if Cloud sync is active.
+/// 2. Runs the user's configured Dream AI agent & model when consolidation candidates exist,
+///    staging reviewable proposals (NEVER mutating notes directly).
+/// 3. Falls back cleanly to deterministic broken-link checks without advancing the AI watermark
+///    if the chosen CLI is offline or fails, so unconsolidated journals are retried automatically.
+pub fn run_scheduled_dream(
+    vault_path: &Path,
+    index_dir: &Path,
+    cfg: &AppConfig,
+    manifest: &AgentsManifest,
+) -> Result<String> {
+    if manifest.mcp_server.engine == "remote-http" && crate::cloud_sync::is_cloud_configured() {
+        let _ = crate::cloud_sync::sync_cloud_if_idle(
+            vault_path,
+            index_dir,
+            Some(&manifest.mcp_server.ollama_url),
+            Some(&manifest.mcp_server.embedding_model),
+        );
+    }
+
+    let brief = build_dream_brief(vault_path, index_dir, cfg, manifest);
+    let has_candidates = !brief.duplicate_pairs.is_empty()
+        || !brief.high_drift_notes.is_empty()
+        || !brief.bloated_notes.is_empty()
+        || !brief.unconsolidated_journals.is_empty()
+        || !brief.auto_link_fixes.is_empty();
+
+    if has_candidates && !brief.preferred_dream_agent.is_empty() {
+        match draft_dream_proposal_with_agent(vault_path, index_dir, cfg, manifest, None, None) {
+            Ok(prop) => {
+                if prop.hunks.is_empty() {
+                    return Ok(format!(
+                        "Scheduled Dream checked via {} (0 edits needed): {}",
+                        prop.generator, prop.summary
+                    ));
+                }
+                return Ok(format!(
+                    "Scheduled Dream staged {} via {} ({} hunk(s)): {}",
+                    prop.id,
+                    prop.generator,
+                    prop.hunks.len(),
+                    prop.summary
+                ));
+            }
+            Err(err) => {
+                eprintln!(
+                    "[WARN] Scheduled Dream agent '{}' failed ({err}); falling back to deterministic check",
+                    brief.preferred_dream_agent
+                );
+            }
+        }
+    }
+
+    match stage_deterministic_dream_proposal(vault_path, index_dir, cfg, manifest)? {
+        Some(prop) => Ok(format!(
+            "Scheduled Dream deterministic fallback staged {} ({} hunk(s))",
+            prop.id,
+            prop.hunks.len()
+        )),
+        None => Ok("Scheduled Dream check clean (0 auto-fix hunks staged)".to_string()),
+    }
+}
+
 /// Build the LaunchAgent plist for nightly Dream consolidation at a user-selected local time.
 pub fn build_dream_plist(cli_bin: &Path, log_dir: &Path, hour: u8, minute: u8) -> String {
     let clamped_hour = hour.min(23);
@@ -2464,6 +2612,8 @@ pub fn build_dream_plist(cli_bin: &Path, log_dir: &Path, hour: u8, minute: u8) -
     let cli_xml = xml_escape(&cli_bin.to_string_lossy());
     let out_xml = xml_escape(&log_dir.join("dream.out.log").to_string_lossy());
     let err_xml = xml_escape(&log_dir.join("dream.err.log").to_string_lossy());
+    let path_xml = xml_escape(&augmented_cli_path_env());
+    let home_xml = xml_escape(&home_dir().to_string_lossy());
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2475,8 +2625,15 @@ pub fn build_dream_plist(cli_bin: &Path, log_dir: &Path, hour: u8, minute: u8) -
   <array>
     <string>{cli_xml}</string>
     <string>dream</string>
-    <string>--stage</string>
+    <string>--scheduled</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{path_xml}</string>
+    <key>HOME</key>
+    <string>{home_xml}</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key>
@@ -2494,6 +2651,28 @@ pub fn build_dream_plist(cli_bin: &Path, log_dir: &Path, hour: u8, minute: u8) -
 </plist>
 "#
     )
+}
+
+/// Automatically upgrade an existing pre-v1.0.4 `--stage` LaunchAgent plist to `--scheduled`
+/// (with `EnvironmentVariables`) on app startup when nightly Dream is already enabled.
+pub fn sync_dream_launch_agent_if_outdated(cfg: &AppConfig) {
+    if !cfg.auto_dream_enabled || cfg.machine_role != MachineRole::PrimaryHistorian {
+        return;
+    }
+    let plist_path = dream_launch_agent_plist_path();
+    let needs_upgrade = match fs::read_to_string(&plist_path) {
+        Ok(raw) => !raw.contains("--scheduled") || !raw.contains("EnvironmentVariables"),
+        Err(_) => true,
+    };
+    if needs_upgrade {
+        let mut cfg_copy = cfg.clone();
+        let _ = set_auto_dream(
+            &mut cfg_copy,
+            true,
+            Some(cfg.auto_dream_hour),
+            Some(cfg.auto_dream_minute),
+        );
+    }
 }
 
 /// Enable or disable the nightly consolidation check LaunchAgent at the user's chosen time.
@@ -2702,6 +2881,9 @@ mod tests {
         let custom = build_dream_plist(cli, logs, 22, 15);
         assert!(custom.contains("<key>Hour</key>\n    <integer>22</integer>"));
         assert!(custom.contains("<key>Minute</key>\n    <integer>15</integer>"));
+        assert!(custom.contains("<string>--scheduled</string>"));
+        assert!(custom.contains("<key>EnvironmentVariables</key>"));
+        assert!(custom.contains("<key>PATH</key>"));
 
         let clamped = build_dream_plist(cli, logs, 99, 99);
         assert!(clamped.contains("<key>Hour</key>\n    <integer>23</integer>"));
@@ -2715,6 +2897,40 @@ mod tests {
         );
         assert!(xml_special.contains("/tmp/a&amp;b&lt;c&gt;/memorydeck-cli"));
         assert!(xml_special.contains("/tmp/logs&amp;dir/dream.out.log"));
+    }
+
+    #[test]
+    fn test_deterministic_check_preserves_ai_consolidation_watermark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dream");
+
+        // 1. Pre-v1.0.4 legacy deterministic last_run.json must yield 0 for AI watermark
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            last_run_path(&root),
+            r#"{"timestamp_unix":1798572605,"timestamp_hkt":"2026-12-30T03:30:05+08:00","generator":"deterministic"}"#,
+        )
+        .unwrap();
+        let legacy = read_last_run(&root).unwrap();
+        assert_eq!(legacy.effective_ai_consolidation_unix(), 0);
+        assert_eq!(legacy.effective_ai_consolidation_hkt(), None);
+
+        // 2. Subsequent deterministic check keeps AI watermark at 0
+        write_last_run(&root, "deterministic", false);
+        let after_det = read_last_run(&root).unwrap();
+        assert_eq!(after_det.effective_ai_consolidation_unix(), 0);
+
+        // 3. AI consolidation pass advances AI watermark
+        write_last_run(&root, "agy:model-alpha-high", true);
+        let after_ai = read_last_run(&root).unwrap();
+        assert!(after_ai.effective_ai_consolidation_unix() > 0);
+        let ai_ts = after_ai.effective_ai_consolidation_unix();
+
+        // 4. Subsequent deterministic check or hunk apply preserves the AI watermark
+        write_last_run(&root, "deterministic", false);
+        let after_det2 = read_last_run(&root).unwrap();
+        assert_eq!(after_det2.generator, "deterministic");
+        assert_eq!(after_det2.effective_ai_consolidation_unix(), ai_ts);
     }
 
     #[test]

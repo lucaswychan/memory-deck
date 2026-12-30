@@ -305,8 +305,10 @@ export function ConsolidateDrawer({
               Consolidate memory
             </h2>
             <p className="text-[11.5px] mt-0.5" style={{ color: "var(--ink-3)" }}>
-              {brief?.last_run_at
-                ? `Last check: ${brief.last_run_at.slice(0, 16).replace("T", " ")} HKT`
+              {brief?.last_ai_consolidation_at
+                ? `Last AI consolidation: ${brief.last_ai_consolidation_at.slice(0, 16).replace("T", " ")} HKT`
+                : brief?.last_run_at
+                ? `Last check: ${brief.last_run_at.slice(0, 16).replace("T", " ")} HKT · No AI pass yet`
                 : "Deterministic link repair, drift alerts, and staged review"}
             </p>
           </div>

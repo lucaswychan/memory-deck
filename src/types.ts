@@ -350,6 +350,7 @@ export interface DreamAgentModelsResult {
 export interface DreamBrief {
   generated_at_hkt: string;
   last_run_at?: string | null;
+  last_ai_consolidation_at?: string | null;
   auto_link_fixes: DreamHunk[];
   duplicate_pairs: DuplicatePair[];
   unconsolidated_journals: string[];
