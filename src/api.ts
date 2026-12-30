@@ -151,6 +151,7 @@ export const api = {
       model: model ?? null,
       deep,
     }),
+  cancelDreamRun: () => invoke<boolean>("cancel_dream_run_cmd"),
   setDreamAgent: (agentId: string) =>
     invoke<string>("set_dream_agent_cmd", { agentId }),
   setDreamAgentModel: (agentId: string, model: string) =>

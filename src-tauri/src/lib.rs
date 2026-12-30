@@ -407,6 +407,7 @@ pub fn run() {
             commands::draft_dream_ollama_cmd,
             commands::list_dream_agent_models_cmd,
             commands::draft_dream_with_agent_cmd,
+            commands::cancel_dream_run_cmd,
             commands::set_dream_agent_cmd,
             commands::set_dream_agent_model_cmd,
             commands::toggle_auto_dream_cmd,

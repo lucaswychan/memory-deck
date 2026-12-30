@@ -21,7 +21,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1597,12 +1597,68 @@ impl Drop for SandboxTempDir {
     }
 }
 
+static DREAM_RUN_SEQ: AtomicU64 = AtomicU64::new(0);
+static DREAM_CANCELLED_SEQ: AtomicU64 = AtomicU64::new(0);
+static DREAM_ACTIVE_PID: AtomicU32 = AtomicU32::new(0);
+
+fn begin_dream_run_seq() -> u64 {
+    DREAM_RUN_SEQ.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+fn is_dream_run_cancelled(run_seq: u64) -> bool {
+    DREAM_CANCELLED_SEQ.load(Ordering::Acquire) >= run_seq
+}
+
+/// Immediately cancel any in-flight Dream / Deep Dream pass by marking the active run sequence
+/// cancelled and forcefully terminating its isolated child process group.
+pub fn cancel_active_dream_run() -> bool {
+    let cur = DREAM_RUN_SEQ.load(Ordering::Acquire);
+    if cur == 0 {
+        return false;
+    }
+    DREAM_CANCELLED_SEQ.fetch_max(cur, Ordering::AcqRel);
+    let pid = DREAM_ACTIVE_PID.swap(0, Ordering::AcqRel);
+    if pid != 0 {
+        kill_process_group_force(pid);
+    }
+    true
+}
+
+struct ActivePidGuard(u32);
+
+impl Drop for ActivePidGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            let _ = DREAM_ACTIVE_PID.compare_exchange(
+                self.0,
+                0,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
+    }
+}
+
 fn run_command_with_stdin_timeout(
     cmd: &mut Command,
     stdin_text: &str,
     timeout: Duration,
 ) -> Result<(bool, String, String)> {
+    run_command_with_stdin_timeout_cancellable(cmd, stdin_text, timeout, None)
+}
+
+fn run_command_with_stdin_timeout_cancellable(
+    cmd: &mut Command,
+    stdin_text: &str,
+    timeout: Duration,
+    cancel_run_seq: Option<u64>,
+) -> Result<(bool, String, String)> {
     const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+    if let Some(seq) = cancel_run_seq {
+        if is_dream_run_cancelled(seq) {
+            anyhow::bail!("Dream cancelled by user");
+        }
+    }
     configure_isolated_process_group(cmd);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1610,6 +1666,17 @@ fn run_command_with_stdin_timeout(
     let mut guard = ChildGroupGuard::new(
         cmd.spawn().context("Failed to spawn Dream agent CLI")?,
     );
+    let _active_pid_guard = if let Some(seq) = cancel_run_seq {
+        let pid = guard.pid;
+        DREAM_ACTIVE_PID.store(pid, Ordering::Release);
+        if is_dream_run_cancelled(seq) {
+            guard.reap_process_group();
+            anyhow::bail!("Dream cancelled by user");
+        }
+        ActivePidGuard(pid)
+    } else {
+        ActivePidGuard(0)
+    };
 
     if let Some(mut stdin) = guard.as_mut().stdin.take() {
         let payload = stdin_text.as_bytes().to_vec();
@@ -1643,6 +1710,12 @@ fn run_command_with_stdin_timeout(
 
     let start = Instant::now();
     let status = loop {
+        if let Some(seq) = cancel_run_seq {
+            if is_dream_run_cancelled(seq) {
+                guard.reap_process_group();
+                anyhow::bail!("Dream cancelled by user");
+            }
+        }
         match guard.as_mut().try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {}
@@ -1660,6 +1733,12 @@ fn run_command_with_stdin_timeout(
 
     // Reap any grandchildren that may still hold stdout/stderr FDs open
     guard.reap_process_group();
+
+    if let Some(seq) = cancel_run_seq {
+        if is_dream_run_cancelled(seq) {
+            anyhow::bail!("Dream cancelled by user");
+        }
+    }
 
     let stdout = out_rx
         .recv_timeout(Duration::from_millis(300))
@@ -2344,6 +2423,7 @@ pub fn draft_dream_proposal_with_agent(
 
     let mut final_hunks = brief.auto_link_fixes.clone();
     let mut agent_summary: Option<String> = None;
+    let run_seq = begin_dream_run_seq();
 
     if !excerpts_xml.is_empty() || !journal_xml.is_empty() {
         let task_instructions = if deep_mode {
@@ -2381,6 +2461,9 @@ pub fn draft_dream_proposal_with_agent(
         };
 
         let raw_response = if chosen_agent == "ollama" {
+            if is_dream_run_cancelled(run_seq) {
+                anyhow::bail!("Dream cancelled by user");
+            }
             if !brief.ollama_available {
                 anyhow::bail!("Local Ollama is not running at {}", manifest.mcp_server.ollama_url);
             }
@@ -2408,6 +2491,9 @@ pub fn draft_dream_proposal_with_agent(
                 true,
             )
             .with_context(|| format!("Ollama generate failed for model '{model}'"))?;
+            if is_dream_run_cancelled(run_seq) {
+                anyhow::bail!("Dream cancelled by user");
+            }
             if !resp.is_success() {
                 anyhow::bail!("Ollama returned HTTP {}", resp.status);
             }
@@ -2448,8 +2534,12 @@ pub fn draft_dream_proposal_with_agent(
                             "message": { "content": prompt }
                         })
                     );
-                    let (ok, stdout, stderr) =
-                        run_command_with_stdin_timeout(&mut cmd, &stream_payload, agy_timeout)?;
+                    let (ok, stdout, stderr) = run_command_with_stdin_timeout_cancellable(
+                        &mut cmd,
+                        &stream_payload,
+                        agy_timeout,
+                        Some(run_seq),
+                    )?;
                     if !ok {
                         if let Err(e) = extract_agy_stream_json_response(&stdout) {
                             let detail = stderr.trim().chars().take(240).collect::<String>();
@@ -2479,7 +2569,12 @@ pub fn draft_dream_proposal_with_agent(
                             cmd.args(["--model", m.as_str()]);
                         }
                     }
-                    let (ok, stdout, stderr) = run_command_with_stdin_timeout(&mut cmd, &prompt, timeout)?;
+                    let (ok, stdout, stderr) = run_command_with_stdin_timeout_cancellable(
+                        &mut cmd,
+                        &prompt,
+                        timeout,
+                        Some(run_seq),
+                    )?;
                     if !ok {
                         let detail = stderr.trim().chars().take(240).collect::<String>();
                         anyhow::bail!("Claude Code exited with an error: {detail}");
@@ -2515,7 +2610,12 @@ pub fn draft_dream_proposal_with_agent(
                         &out_file.to_string_lossy(),
                         "-",
                     ]);
-                    let (ok, stdout, stderr) = run_command_with_stdin_timeout(&mut cmd, &prompt, timeout)?;
+                    let (ok, stdout, stderr) = run_command_with_stdin_timeout_cancellable(
+                        &mut cmd,
+                        &prompt,
+                        timeout,
+                        Some(run_seq),
+                    )?;
                     if !ok {
                         let detail = stderr.trim().chars().take(240).collect::<String>();
                         anyhow::bail!("OpenAI Codex exited with an error: {detail}");
@@ -2546,7 +2646,12 @@ pub fn draft_dream_proposal_with_agent(
                     if let Some(ref m) = chosen_model {
                         cmd.args(["-m", m.as_str()]);
                     }
-                    let (ok, stdout, stderr) = run_command_with_stdin_timeout(&mut cmd, &prompt, timeout)?;
+                    let (ok, stdout, stderr) = run_command_with_stdin_timeout_cancellable(
+                        &mut cmd,
+                        &prompt,
+                        timeout,
+                        Some(run_seq),
+                    )?;
                     if !ok {
                         let detail = stderr.trim().chars().take(240).collect::<String>();
                         anyhow::bail!("Hermes Agent exited with an error: {detail}");
@@ -2561,7 +2666,12 @@ pub fn draft_dream_proposal_with_agent(
                     if let Some(ref m) = chosen_model {
                         cmd.args(["-m", m.as_str()]);
                     }
-                    let (ok, stdout, stderr) = run_command_with_stdin_timeout(&mut cmd, &prompt, timeout)?;
+                    let (ok, stdout, stderr) = run_command_with_stdin_timeout_cancellable(
+                        &mut cmd,
+                        &prompt,
+                        timeout,
+                        Some(run_seq),
+                    )?;
                     if !ok {
                         let detail = stderr.trim().chars().take(240).collect::<String>();
                         anyhow::bail!("Gemini CLI exited with an error: {detail}");
@@ -2637,6 +2747,10 @@ pub fn draft_dream_proposal_with_agent(
                 }
             }
         }
+    }
+
+    if is_dream_run_cancelled(run_seq) {
+        anyhow::bail!("Dream cancelled by user");
     }
 
     let root = dream_state_root();
@@ -3200,6 +3314,39 @@ mod tests {
         assert!(!deep.hashes.contains_key("03_skills/demo/SKILL.md"));
         assert!(!deep.hashes.contains_key("06_sources/paper.md"));
         assert!(deep.journal_xml.contains("2026_12_20_old_journal.md"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_dream_run_cancellation_kills_subprocess_promptly() {
+        let seq = begin_dream_run_seq();
+        let cancel_handle = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(160));
+            assert!(cancel_active_dream_run());
+        });
+
+        let start = Instant::now();
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30");
+        let res = run_command_with_stdin_timeout_cancellable(
+            &mut cmd,
+            "",
+            Duration::from_secs(10),
+            Some(seq),
+        );
+        cancel_handle.join().unwrap();
+        let elapsed = start.elapsed();
+
+        let err = res.expect_err("sleep subprocess must abort on cancellation");
+        assert!(
+            err.to_string().to_ascii_lowercase().contains("cancelled"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancellation took too long: {elapsed:?}"
+        );
+        assert_eq!(DREAM_ACTIVE_PID.load(Ordering::Acquire), 0);
     }
 
     #[test]

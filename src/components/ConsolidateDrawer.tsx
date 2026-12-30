@@ -40,6 +40,8 @@ export function ConsolidateDrawer({
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [draftMode, setDraftMode] = useState<"quick" | "deep" | null>(null);
+  const [cancellingDraft, setCancellingDraft] = useState(false);
+  const draftCancelledRef = useRef(false);
   const drafting = draftMode !== null;
   const [selectedAgent, setSelectedAgent] = useState(configDreamAgent ?? "");
   const [modelsByAgent, setModelsByAgent] = useState<Record<string, string>>(
@@ -254,8 +256,21 @@ export function ConsolidateDrawer({
     }
   };
 
+  const handleCancelDraft = async () => {
+    if (!drafting || cancellingDraft) return;
+    draftCancelledRef.current = true;
+    setCancellingDraft(true);
+    try {
+      await api.cancelDreamRun();
+    } catch {
+      // Ignore IPC errors while stopping subprocess
+    }
+  };
+
   const handleDraftWithAgent = async (deep = false) => {
     if (drafting || !selectedAgent) return;
+    draftCancelledRef.current = false;
+    setCancellingDraft(false);
     setDraftMode(deep ? "deep" : "quick");
     const label =
       brief?.available_dream_agents?.find((a) => a.id === selectedAgent)?.label ?? selectedAgent;
@@ -264,6 +279,10 @@ export function ConsolidateDrawer({
     const modeLabel = deep ? "Deep Dream" : runLabel;
     try {
       const prop = await api.draftDreamWithAgent(selectedAgent, chosenModel || null, deep);
+      if (draftCancelledRef.current) {
+        onNotify(deep ? "Cancelled Deep Dream" : "Cancelled Dream review");
+        return;
+      }
       await onRefresh();
       await loadBrief();
       if (prop.hunks.length > 0) {
@@ -274,8 +293,15 @@ export function ConsolidateDrawer({
         onNotify(`${modeLabel}: ${prop.summary || "No edits needed"}`);
       }
     } catch (e) {
-      onNotify(String(e));
+      const msg = String(e);
+      if (draftCancelledRef.current || msg.toLowerCase().includes("cancelled")) {
+        onNotify(deep ? "Cancelled Deep Dream" : "Cancelled Dream review");
+      } else {
+        onNotify(msg);
+      }
     } finally {
+      draftCancelledRef.current = false;
+      setCancellingDraft(false);
       setDraftMode(null);
     }
   };
@@ -455,6 +481,27 @@ export function ConsolidateDrawer({
                       <Moon className="w-3.5 h-3.5" />
                       <span>{draftMode === "deep" ? "Deep Dreaming…" : "Deep Dream"}</span>
                     </button>
+                    {drafting && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelDraft()}
+                        disabled={cancellingDraft}
+                        title={
+                          draftMode === "deep"
+                            ? "Stop Deep Dream immediately"
+                            : "Stop Dream review immediately"
+                        }
+                        className="h-7 px-2.5 rounded-md border font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--err-soft)",
+                          borderColor: "var(--err)",
+                          color: "var(--err)",
+                        }}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>{cancellingDraft ? "Cancelling…" : "Cancel"}</span>
+                      </button>
+                    )}
                   </div>
                 )}
 

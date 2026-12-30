@@ -18,11 +18,11 @@ use crate::devices::{
     unpair_device, DevicesOverview, SyncAllDevicesReport,
 };
 use crate::dream::{
-    apply_dream_hunks, apply_staged_proposal, build_dream_brief, count_pending_proposals,
-    dismiss_proposal_under, draft_dream_proposal_with_agent, draft_dream_proposal_with_ollama,
-    dream_state_root, list_dream_agent_models, normalize_dream_agent_and_model, set_auto_dream,
-    validate_dream_model_id, DreamAgentModelsResult, DreamApplyResult, DreamBrief, DreamHunk,
-    DreamProposal,
+    apply_dream_hunks, apply_staged_proposal, build_dream_brief, cancel_active_dream_run,
+    count_pending_proposals, dismiss_proposal_under, draft_dream_proposal_with_agent,
+    draft_dream_proposal_with_ollama, dream_state_root, list_dream_agent_models,
+    normalize_dream_agent_and_model, set_auto_dream, validate_dream_model_id,
+    DreamAgentModelsResult, DreamApplyResult, DreamBrief, DreamHunk, DreamProposal,
 };
 use crate::manifest::{
     builtin_agent_catalog, default_open_source_manifest, delete_agent, load_manifest,
@@ -1434,6 +1434,11 @@ pub async fn draft_dream_with_agent_cmd(
         .map_err(err_str)
     })
     .await
+}
+
+#[tauri::command]
+pub fn cancel_dream_run_cmd() -> bool {
+    cancel_active_dream_run()
 }
 
 #[tauri::command]
