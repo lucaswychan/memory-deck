@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ClipboardCopy,
+  Moon,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -38,7 +39,8 @@ export function ConsolidateDrawer({
   const [brief, setBrief] = useState<DreamBrief | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [drafting, setDrafting] = useState(false);
+  const [draftMode, setDraftMode] = useState<"quick" | "deep" | null>(null);
+  const drafting = draftMode !== null;
   const [selectedAgent, setSelectedAgent] = useState(configDreamAgent ?? "");
   const [modelsByAgent, setModelsByAgent] = useState<Record<string, string>>(
     configDreamModels ?? {}
@@ -252,28 +254,29 @@ export function ConsolidateDrawer({
     }
   };
 
-  const handleDraftWithAgent = async () => {
+  const handleDraftWithAgent = async (deep = false) => {
     if (drafting || !selectedAgent) return;
-    setDrafting(true);
+    setDraftMode(deep ? "deep" : "quick");
     const label =
       brief?.available_dream_agents?.find((a) => a.id === selectedAgent)?.label ?? selectedAgent;
     const chosenModel = modelsByAgent[selectedAgent] ?? "";
     const runLabel = chosenModel ? `${label} (${chosenModel})` : label;
+    const modeLabel = deep ? "Deep Dream" : runLabel;
     try {
-      const prop = await api.draftDreamWithAgent(selectedAgent, chosenModel || null);
+      const prop = await api.draftDreamWithAgent(selectedAgent, chosenModel || null, deep);
       await onRefresh();
       await loadBrief();
       if (prop.hunks.length > 0) {
         onNotify(
-          `${runLabel} staged ${prop.hunks.length} draft change${prop.hunks.length === 1 ? "" : "s"} for review`
+          `${modeLabel} staged ${prop.hunks.length} draft change${prop.hunks.length === 1 ? "" : "s"} for review`
         );
       } else {
-        onNotify(`${runLabel}: ${prop.summary || "No edits needed"}`);
+        onNotify(`${modeLabel}: ${prop.summary || "No edits needed"}`);
       }
     } catch (e) {
       onNotify(String(e));
     } finally {
-      setDrafting(false);
+      setDraftMode(null);
     }
   };
 
@@ -420,26 +423,45 @@ export function ConsolidateDrawer({
                     >
                       <RefreshCw className={`w-3 h-3 ${isFetchingModels ? "animate-spin" : ""}`} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDraftWithAgent()}
-                      disabled={drafting || !activeAgent || (isOllama && !effectiveModel)}
-                      className="h-7 px-2.5 rounded-md btn-primary font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>{drafting ? "Drafting…" : "Draft review"}</span>
-                    </button>
                   </div>
                 ) : (
                   <span className="text-[11.5px]" style={{ color: "var(--ink-3)" }}>
                     No local CLI or Ollama chat model detected. Copy the prompt into any chat app.
                   </span>
                 )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {agents.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleDraftWithAgent(false)}
+                      disabled={drafting || !activeAgent || (isOllama && !effectiveModel)}
+                      title="Quick check for new journals, duplicates, and high drift notes"
+                      className="h-7 px-2.5 rounded-md btn-primary font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{draftMode === "quick" ? "Drafting…" : "Draft review"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDraftWithAgent(true)}
+                      disabled={drafting || !activeAgent || (isOllama && !effectiveModel)}
+                      title="Review all active memory notes, MEMORY.md, active_context.md, and recent journals to reorganize and consolidate"
+                      className="h-7 px-2.5 rounded-md btn-subtle font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      style={{ color: "var(--accent)" }}
+                    >
+                      <Moon className="w-3.5 h-3.5" />
+                      <span>{draftMode === "deep" ? "Deep Dreaming…" : "Deep Dream"}</span>
+                    </button>
+                  </div>
+                )}
 
                 <button
                   type="button"
                   onClick={handleCopyPrompt}
-                  className="h-7 px-2.5 rounded-md btn-subtle font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  className="h-7 px-2.5 rounded-md btn-ghost font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   <ClipboardCopy className="w-3.5 h-3.5" />
                   <span>Copy prompt</span>
@@ -478,7 +500,7 @@ export function ConsolidateDrawer({
                       Shared memory is clean and compact
                     </div>
                     <div className="mt-0.5 text-[11.5px]" style={{ color: "var(--ink-3)" }}>
-                      No auto fixable broken links, high drift notes, or oversized files detected.
+                      No urgent broken links, drift, or oversized notes detected. Run Deep Dream anytime to reorganize and consolidate older notes.
                     </div>
                   </div>
                 </div>
@@ -501,8 +523,21 @@ export function ConsolidateDrawer({
                           <div className="font-medium" style={{ color: "var(--ink)" }}>
                             {prop.summary}
                           </div>
-                          <div className="text-[11px] font-mono mt-0.5" style={{ color: "var(--ink-3)" }}>
-                            {prop.generator} · {prop.created_at_hkt.slice(0, 16).replace("T", " ")}
+                          <div className="text-[11px] font-mono mt-0.5 flex items-center gap-1.5 flex-wrap" style={{ color: "var(--ink-3)" }}>
+                            {prop.id.startsWith("deep-dream-") && (
+                              <span
+                                className="px-1.5 py-0.5 rounded font-sans text-[10px] font-semibold"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                Deep Dream
+                              </span>
+                            )}
+                            <span>
+                              {prop.generator} · {prop.created_at_hkt.slice(0, 16).replace("T", " ")}
+                            </span>
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">

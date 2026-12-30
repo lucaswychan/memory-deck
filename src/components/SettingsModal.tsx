@@ -502,7 +502,7 @@ export function SettingsModal({
           <div className="px-2.5 pt-1.5 pb-2.5">
             <h2 className="text-[14px] font-semibold tracking-tight">Settings</h2>
             <p className="text-[11px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
-              MemoryDeck {snapshot.app_version ?? "1.0.4"}
+              MemoryDeck {snapshot.app_version ?? "1.0.5"}
             </p>
           </div>
           <LiquidGlassTrack
@@ -796,7 +796,7 @@ export function SettingsModal({
                       <div className="text-[11.5px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
                         {updateInfo?.update_available
                           ? `MemoryDeck ${updateInfo.latest_version} is ready to install (you're on ${snapshot.app_version ?? updateInfo.current_version})`
-                          : `Version ${snapshot.app_version ?? "1.0.4"} · Up to date`}
+                          : `Version ${snapshot.app_version ?? "1.0.5"} · Up to date`}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">

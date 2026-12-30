@@ -145,10 +145,11 @@ export const api = {
       agentId,
       forceRefresh,
     }),
-  draftDreamWithAgent: (agentId?: string | null, model?: string | null) =>
+  draftDreamWithAgent: (agentId?: string | null, model?: string | null, deep = false) =>
     invoke<DreamProposal>("draft_dream_with_agent_cmd", {
       agentId: agentId ?? null,
       model: model ?? null,
+      deep,
     }),
   setDreamAgent: (agentId: string) =>
     invoke<string>("set_dream_agent_cmd", { agentId }),

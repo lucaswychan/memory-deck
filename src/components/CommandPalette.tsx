@@ -166,8 +166,8 @@ export function CommandPalette({
       {
         id: "consolidate-memory",
         group: "command",
-        label: "Consolidate memory (Dream)",
-        subtitle: "Repair broken links, verify high drift notes, and review staged diffs",
+        label: "Consolidate memory (Dream / Deep Dream)",
+        subtitle: "Draft quick updates or run Deep Dream across all older notes",
         icon: <Sparkles className="w-3.5 h-3.5" />,
         run: () => {
           onClose();
@@ -230,7 +230,7 @@ export function CommandPalette({
         id: "check-updates",
         group: "command",
         label: "Check for MemoryDeck updates",
-        subtitle: snapshot.app_version ?? "1.0.4",
+        subtitle: snapshot.app_version ?? "1.0.5",
         icon: <ArrowDownCircle className="w-3.5 h-3.5" />,
         run: () => {
           onClose();

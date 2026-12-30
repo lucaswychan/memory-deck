@@ -32,7 +32,7 @@ fn print_help() {
            memorydeck reindex                   Rebuild local search index\n\
            memorydeck health-check              Probe local live memory server handshake\n\
            memorydeck snapshot [--message msg]  Create a Git snapshot on Primary Mac\n\
-           memorydeck dream [--scheduled | --stage | --models <agent> | --agent <id> [--model <m>]]  Run scheduled/manual consolidation or list models\n\
+           memorydeck dream [--scheduled | --deep | --stage | --models <agent> | --agent <id> [--model <m>]]  Run Dream/Deep Dream consolidation or list models\n\
            memorydeck export-bootstrap          Export Companion Mac setup script\n\
            memorydeck cloud-connect --url <URL> [--token <TOK> | --token-stdin]  Connect Cloud MCP, migrate agents & sync notes\n\
            memorydeck cloud-sync                Run two-way sync between local Markdown & Cloud MCP\n\
@@ -322,6 +322,7 @@ fn main() -> Result<()> {
         "dream" => {
             let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
             let mut scheduled = false;
+            let mut deep = false;
             let mut stage = false;
             let mut models_arg: Option<String> = None;
             let mut agent_arg: Option<String> = None;
@@ -332,6 +333,10 @@ fn main() -> Result<()> {
                 match args[i].as_str() {
                     "--scheduled" => {
                         scheduled = true;
+                        i += 1;
+                    }
+                    "--deep" => {
+                        deep = true;
                         i += 1;
                     }
                     "--stage" => {
@@ -372,7 +377,7 @@ fn main() -> Result<()> {
             } else if scheduled {
                 let summary = run_scheduled_dream(&vault, &index_dir, &cfg, &manifest)?;
                 println!("{summary}");
-            } else if agent_arg.is_some() || model_arg.is_some() {
+            } else if deep || agent_arg.is_some() || model_arg.is_some() {
                 let prop = draft_dream_proposal_with_agent(
                     &vault,
                     &index_dir,
@@ -380,6 +385,7 @@ fn main() -> Result<()> {
                     &manifest,
                     agent_arg.as_deref(),
                     model_arg.as_deref(),
+                    deep,
                 )?;
                 if prop.hunks.is_empty() {
                     println!("No edits needed via {}: {}", prop.generator, prop.summary);

@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "memorydeck"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "anyhow",
  "chrono",

@@ -1397,6 +1397,7 @@ pub async fn list_dream_agent_models_cmd(
 pub async fn draft_dream_with_agent_cmd(
     agent_id: Option<String>,
     model: Option<String>,
+    deep: Option<bool>,
 ) -> Result<DreamProposal, String> {
     run_blocking(move || {
         let cfg = if let Some(ref aid) = agent_id {
@@ -1428,6 +1429,7 @@ pub async fn draft_dream_with_agent_cmd(
             &manifest,
             agent_id.as_deref(),
             model.as_deref(),
+            deep.unwrap_or(false),
         )
         .map_err(err_str)
     })
