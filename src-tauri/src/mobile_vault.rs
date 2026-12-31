@@ -29,7 +29,7 @@ use crate::vault::{
 const READ_ROOT_FILES: &[&str] = &["MEMORY.md", "USER.md", "AGENTS.md", "04_progress/active_context.md"];
 const WRITE_ROOT_FILES: &[&str] = &["MEMORY.md", "USER.md", "04_progress/active_context.md"];
 const READ_PREFIXES: &[&str] = &["01_context/", "02_memory/", "03_skills/", "05_journals/", "06_sources/"];
-const WRITE_PREFIXES: &[&str] = &["02_memory/", "06_sources/"];
+const WRITE_PREFIXES: &[&str] = &["02_memory/", "05_journals/", "06_sources/"];
 
 pub fn now_unix() -> u64 {
     SystemTime::now()
@@ -527,8 +527,8 @@ pub fn build_mobile_snapshot(
         });
     }
 
-    // Also include 01_context/ notes and any conflict copies inside 02_memory/ or 06_sources/
-    for prefix in ["01_context", "02_memory", "06_sources"] {
+    // Also include 01_context/, 05_journals/, and any conflict copies inside 02_memory/ or 06_sources/
+    for prefix in ["01_context", "02_memory", "05_journals", "06_sources"] {
         let dir = vault.join(prefix);
         if !dir.is_dir() {
             continue;
@@ -557,19 +557,43 @@ pub fn build_mobile_snapshot(
                 continue;
             }
             if let Ok(raw) = fs::read_to_string(path) {
-                let (_, body) = parse_frontmatter(&raw);
+                let (fm_opt, body) = parse_frontmatter(&raw);
                 let mtime = file_mtime_unix(path);
                 let is_conflict = rel.contains(".sync-conflict-");
+                let extracted_title = fm_opt
+                    .as_ref()
+                    .and_then(|fm| fm.get("title").and_then(|v| v.as_str()))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        body.lines()
+                            .find_map(|l| l.trim().strip_prefix("# ").map(|h| h.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or_else(|| {
+                        path.file_stem()
+                            .map(|s| s.to_string_lossy().replace('_', " "))
+                            .unwrap_or_else(|| rel.clone())
+                    });
+                let mut tags = Vec::new();
+                if is_conflict {
+                    tags.push("conflict".to_string());
+                } else if prefix == "05_journals" {
+                    // Surface agent/source segment (e.g. `05_journals/cloud/muse/...` -> `muse`) as a clean tag
+                    let segs: Vec<&str> = rel.split('/').collect();
+                    if segs.len() >= 4 && !segs[2].is_empty() {
+                        tags.push(segs[2].to_string());
+                    }
+                }
                 notes.push(MobileNoteSummary {
                     dirty: dirty_paths.contains(&rel),
                     is_conflict,
                     rel_path: rel.clone(),
-                    title: path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| rel.clone()),
+                    title: extracted_title,
                     folder: if prefix == "06_sources" {
                         "source"
+                    } else if prefix == "05_journals" {
+                        "journal"
                     } else if prefix == "01_context" {
                         "context"
                     } else {
@@ -578,6 +602,8 @@ pub fn build_mobile_snapshot(
                     .to_string(),
                     note_type: if prefix == "06_sources" {
                         "source"
+                    } else if prefix == "05_journals" {
+                        "journal"
                     } else if prefix == "01_context" {
                         "context"
                     } else {
@@ -588,7 +614,7 @@ pub fn build_mobile_snapshot(
                     superseded_by: String::new(),
                     confidence: String::new(),
                     evidence: String::new(),
-                    tags: if is_conflict { vec!["conflict".to_string()] } else { vec![] },
+                    tags,
                     updated_at: chrono::DateTime::<chrono::Utc>::from_timestamp(mtime as i64, 0)
                         .map(|dt| dt.with_timezone(&Local).to_rfc3339())
                         .unwrap_or_default(),
@@ -675,7 +701,11 @@ pub fn search_mobile_vault(
     })
 }
 
-pub fn read_mobile_note(vault: &Path, rel_path: &str) -> Result<MobileNotePayload> {
+pub fn read_mobile_note_with_backlinks(
+    vault: &Path,
+    rel_path: &str,
+    backlinks: BacklinksReport,
+) -> Result<MobileNotePayload> {
     let target = validate_mobile_vault_path(vault, rel_path, false)?;
     let content = fs::read_to_string(&target)
         .with_context(|| format!("Note not found: {rel_path}"))?;
@@ -686,8 +716,13 @@ pub fn read_mobile_note(vault: &Path, rel_path: &str) -> Result<MobileNotePayloa
         mtime_unix: file_mtime_unix(&target),
         content,
         writable,
-        backlinks: find_backlinks(vault, rel_path),
+        backlinks,
     })
+}
+
+pub fn read_mobile_note(vault: &Path, rel_path: &str) -> Result<MobileNotePayload> {
+    let bl = find_backlinks(vault, rel_path);
+    read_mobile_note_with_backlinks(vault, rel_path, bl)
 }
 
 fn slugify_title(raw: &str) -> String {
@@ -938,9 +973,10 @@ pub fn delete_mobile_note_with_backup_root(
     let clean_rel = rel_path.trim().trim_start_matches("./").to_string();
     let allowed = (clean_rel.starts_with("02_memory/")
         && !clean_rel.starts_with("02_memory/templates/"))
+        || clean_rel.starts_with("05_journals/")
         || clean_rel.starts_with("06_sources/");
     if !allowed {
-        anyhow::bail!("Only memory notes (02_memory/) and reference sources (06_sources/) can be deleted");
+        anyhow::bail!("Only memory notes, journals, and reference sources can be deleted");
     }
     let backup_id = delete_vault_note_with_backup_root(vault, &clean_rel, backup_root)?;
     if let Ok(conn) = open_sync_meta_db(index_dir) {
@@ -994,7 +1030,7 @@ pub fn build_mobile_bundle(vault: &Path, since_unix: u64) -> MobileBundle {
         consider(root.to_string(), &vault.join(root));
     }
 
-    for prefix in ["01_context", "02_memory", "03_skills", "06_sources"] {
+    for prefix in ["01_context", "02_memory", "03_skills", "05_journals", "06_sources"] {
         let dir = vault.join(prefix);
         if !dir.is_dir() {
             continue;
@@ -1383,10 +1419,16 @@ mod tests {
         let ios_vault = dir.path().join("ios_vault");
         let ios_idx = dir.path().join("ios_idx");
         fs::create_dir_all(mac_vault.join("06_sources")).unwrap();
+        fs::create_dir_all(mac_vault.join("05_journals/cloud/muse")).unwrap();
         fs::create_dir_all(mac_vault.join("03_skills/memorydeck-source-ingest")).unwrap();
         fs::write(
             mac_vault.join("06_sources/attention.md"),
             "---\ntitle: \"Attention Is All You Need\"\ntype: \"source\"\ntags: [paper]\n---\n\n# Attention\nTransformer self-attention mechanism.\n",
+        )
+        .unwrap();
+        fs::write(
+            mac_vault.join("05_journals/cloud/muse/2026_12_31_daily-sync.md"),
+            "# Daily Sync Journal\nChecked mobile workflow and verified quick capture.\n",
         )
         .unwrap();
         fs::write(
@@ -1396,12 +1438,12 @@ mod tests {
         .unwrap();
 
         let bundle = build_mobile_bundle(&mac_vault, 0);
-        assert_eq!(bundle.files.len(), 2);
+        assert_eq!(bundle.files.len(), 3);
         let rep = ios_apply_remote_bundle(&ios_vault, &ios_idx, &bundle).unwrap();
-        assert_eq!(rep.files_written, 2);
-        assert!(rep.total_indexed >= 2);
+        assert_eq!(rep.files_written, 3);
+        assert!(rep.total_indexed >= 3);
 
-        // Regression test: Native iOS offline vault has no registry/agents.manifest.yaml yet must still list & read synced skills
+        // Regression test: Native iOS offline vault has no registry/agents.manifest.yaml yet must still list & read synced skills & journals
         let snap = build_mobile_snapshot(&ios_vault, &ios_idx, None, None, None, &HashSet::new());
         let synced_skill = snap
             .notes
@@ -1409,6 +1451,13 @@ mod tests {
             .find(|n| n.folder == "skill" && n.rel_path == "03_skills/memorydeck-source-ingest/SKILL.md")
             .expect("expected 03_skills playbook in offline iOS snapshot without manifest");
         assert_eq!(synced_skill.title, "memorydeck-source-ingest");
+        let synced_journal = snap
+            .notes
+            .iter()
+            .find(|n| n.folder == "journal" && n.rel_path == "05_journals/cloud/muse/2026_12_31_daily-sync.md")
+            .expect("expected 05_journals entry in mobile snapshot");
+        assert_eq!(synced_journal.title, "Daily Sync Journal");
+        assert!(synced_journal.tags.contains(&"muse".to_string()));
         let skill_payload = read_mobile_note(&ios_vault, "03_skills/memorydeck-source-ingest/SKILL.md").unwrap();
         assert!(skill_payload.content.contains("Use memorydeck_write."));
 
@@ -1416,12 +1465,23 @@ mod tests {
         assert_eq!(search.hits.len(), 1);
         assert_eq!(search.hits[0].rel_path, "06_sources/attention.md");
 
-        // Deleting from mobile creates backup, removes file, and clears FTS5 hits immediately
+        // Deleting from mobile creates backup, removes file, and clears FTS5 hits immediately (sources & journals)
         let backups = dir.path().join("backups");
         assert!(delete_mobile_note_with_backup_root(&ios_vault, &ios_idx, None, None, "MEMORY.md", &backups).is_err());
         let del = delete_mobile_note_with_backup_root(&ios_vault, &ios_idx, None, None, "06_sources/attention.md", &backups).unwrap();
         assert!(del.ok);
         assert!(!ios_vault.join("06_sources/attention.md").exists());
+        let del_journal = delete_mobile_note_with_backup_root(
+            &ios_vault,
+            &ios_idx,
+            None,
+            None,
+            "05_journals/cloud/muse/2026_12_31_daily-sync.md",
+            &backups,
+        )
+        .unwrap();
+        assert!(del_journal.ok);
+        assert!(!ios_vault.join("05_journals/cloud/muse/2026_12_31_daily-sync.md").exists());
         let search2 = search_mobile_vault(&ios_vault, &ios_idx, None, None, "transformer", 5, None, None).unwrap();
         assert!(search2.hits.is_empty());
     }

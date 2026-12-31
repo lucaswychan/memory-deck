@@ -1,6 +1,6 @@
 [package]
 name = "memorydeck"
-version = "1.0.8"
+version = "1.0.9"
 description = "MemoryDeck — One local memory bank and knowledge base for all AI agents"
 authors = ["Lucas Chan"]
 edition = "2021"

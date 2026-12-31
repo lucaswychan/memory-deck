@@ -1,7 +1,7 @@
 export interface MobileNoteSummary {
   rel_path: string;
   title: string;
-  folder: "root" | "memory" | "source" | "skill" | "context" | string;
+  folder: "root" | "memory" | "journal" | "source" | "skill" | "context" | string;
   note_type: string;
   status: string;
   superseded_by: string;

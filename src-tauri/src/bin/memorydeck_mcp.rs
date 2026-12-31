@@ -8,12 +8,12 @@ use chrono::Local;
 use memorydeck_lib::{
     config::{default_index_dir, detect_hostname, home_dir},
     mcp::{
-        append_to_vault_note_with_meta, index_vault_hybrid_if_changed, mcp_tool_definitions,
+        append_to_vault_note_with_meta, mcp_tool_definitions,
         write_structured_memory_note_with_meta, HotMcpEngine, MCP_INSTRUCTIONS,
     },
     mobile_vault::{
-        build_mobile_bundle, build_mobile_snapshot, delete_mobile_note, read_mobile_note,
-        save_mobile_note, search_mobile_vault, MobileSaveRequest,
+        build_mobile_bundle, build_mobile_snapshot, delete_mobile_note,
+        read_mobile_note_with_backlinks, save_mobile_note, MobileSaveRequest, MobileSearchResponse,
     },
     oauth::{base64_decode, ct_eq_secret, parse_form_urlencoded, OAuthStore},
     tunnel::{load_allowed_hosts, tunnel_config_path},
@@ -1903,12 +1903,7 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                 if method == "GET" && norm_path == "/api/mobile/snapshot" {
                     let params = parse_form_urlencoded(query_str);
                     if params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false) {
-                        let _ = index_vault_hybrid_if_changed(
-                            &opts_ref.vault,
-                            &opts_ref.index_dir,
-                            Some(&opts_ref.ollama_url),
-                            Some(&opts_ref.embed_model),
-                        );
+                        engine_ref.refresh_now();
                     }
                     let empty_dirty = HashSet::new();
                     let snap = build_mobile_snapshot(
@@ -1924,14 +1919,15 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                     return;
                 }
 
-                // 4. GET /api/mobile/search?q=...&k=15&folder=...&status=...
+                // 4. GET /api/mobile/search?q=...&k=15&folder=...&status=... (served via HotMcpEngine!)
                 if method == "GET" && norm_path == "/api/mobile/search" {
                     let params = parse_form_urlencoded(query_str);
                     let q = params.get("q").map(|s| s.as_str()).unwrap_or("").trim();
                     let k = params
                         .get("k")
                         .and_then(|v| v.parse::<usize>().ok())
-                        .unwrap_or(15);
+                        .unwrap_or(15)
+                        .clamp(1, 30);
                     let folder = params.get("folder").map(|s| s.as_str()).filter(|s| !s.is_empty());
                     let status = params.get("status").map(|s| s.as_str()).filter(|s| !s.is_empty());
                     if q.is_empty() {
@@ -1943,17 +1939,15 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                         );
                         return;
                     }
-                    match search_mobile_vault(
-                        &opts_ref.vault,
-                        &opts_ref.index_dir,
-                        Some(&opts_ref.ollama_url),
-                        Some(&opts_ref.embed_model),
-                        q,
-                        k,
-                        folder,
-                        status,
-                    ) {
-                        Ok(res) => {
+                    let t0 = Instant::now();
+                    match engine_ref.search_hot(q, k, folder, status) {
+                        Ok((mode, hits)) => {
+                            let res = MobileSearchResponse {
+                                mode,
+                                query: q.to_string(),
+                                latency_ms: t0.elapsed().as_millis() as u64,
+                                hits,
+                            };
                             let body = serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string());
                             write_mobile_resp("200 OK", "application/json", "", &body);
                         }
@@ -1965,11 +1959,12 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                     return;
                 }
 
-                // 5. GET /api/mobile/note?path=...
+                // 5. GET /api/mobile/note?path=... (O(1) cached backlinks from HotMcpEngine!)
                 if method == "GET" && norm_path == "/api/mobile/note" {
                     let params = parse_form_urlencoded(query_str);
                     let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
-                    match read_mobile_note(&opts_ref.vault, rel) {
+                    let bl = engine_ref.backlinks_hot(rel);
+                    match read_mobile_note_with_backlinks(&opts_ref.vault, rel, bl) {
                         Ok(payload) => {
                             let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
                             write_mobile_resp("200 OK", "application/json", "", &body);
@@ -1991,7 +1986,10 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                 // 6. POST /api/mobile/note (create or conflict-safe put, strictly capped at 512 KB including chunked)
                 if method == "POST" && norm_path == "/api/mobile/note" {
                     let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_NOTE_BODY, req_deadline) {
-                        Ok(b) => b,
+                        Ok(b) => {
+                            body_consumed.set(true);
+                            b
+                        }
                         Err(BodyError::TooLarge) => {
                             write_mobile_resp(
                                 "413 Payload Too Large",
@@ -2047,10 +2045,13 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                     return;
                 }
 
-                // 7. POST /api/mobile/delete (backup-first delete for 02_memory/ and 06_sources/)
+                // 7. POST /api/mobile/delete (backup-first delete for 02_memory/, 05_journals/, and 06_sources/)
                 if method == "POST" && norm_path == "/api/mobile/delete" {
                     let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
-                        Ok(b) => b,
+                        Ok(b) => {
+                            body_consumed.set(true);
+                            b
+                        }
                         Err(BodyError::TooLarge) => {
                             write_mobile_resp(
                                 "413 Payload Too Large",

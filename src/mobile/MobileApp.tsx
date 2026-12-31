@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  ArrowUpDown,
   BookOpen,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -12,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import { resolveWikilinkPath } from "../components/MarkdownView";
@@ -29,6 +32,7 @@ import type {
 import { NoteReaderSheet } from "./NoteReaderSheet";
 import { CaptureSheet } from "./CaptureSheet";
 import { MagneticGlassButton } from "./MagneticGlassButton";
+import { SwipeableNoteRow } from "./SwipeableNoteRow";
 import { useEdgeSwipeBack } from "./useEdgeSwipeBack";
 
 type MobileTab = "recall" | "memory" | "sources" | "skills" | "sync";
@@ -44,10 +48,30 @@ const CORE_PILLS: Array<{ path: string; label: string; dot: string }> = [
 
 function noteTypeDotColor(noteType: string, folder: string): string {
   if (folder === "source" || noteType === "source") return "var(--accent-sources)";
+  if (folder === "journal" || noteType === "journal") return "var(--accent-hover)";
   if (noteType === "decision") return "var(--accent)";
   if (noteType === "fact") return "var(--ok)";
   if (noteType === "lesson") return "var(--warn)";
   return "var(--ink-3)";
+}
+
+function canEditSummary(n: MobileNoteSummary): boolean {
+  return (
+    n.rel_path === "MEMORY.md" ||
+    n.rel_path === "USER.md" ||
+    n.rel_path === "04_progress/active_context.md" ||
+    n.rel_path.startsWith("02_memory/") ||
+    n.rel_path.startsWith("05_journals/") ||
+    n.rel_path.startsWith("06_sources/")
+  );
+}
+
+function canDeleteSummary(n: MobileNoteSummary): boolean {
+  return (
+    (n.rel_path.startsWith("02_memory/") && !n.rel_path.startsWith("02_memory/templates/")) ||
+    n.rel_path.startsWith("05_journals/") ||
+    n.rel_path.startsWith("06_sources/")
+  );
 }
 
 function cleanSnippet(raw: string): string {
@@ -168,10 +192,21 @@ export function MobileApp() {
   const [searching, setSearching] = useState(false);
   const [searchRes, setSearchRes] = useState<MobileSearchResponse | null>(null);
 
-  // Memory & Sources filters
-  const [memFilter, setMemFilter] = useState<"all" | "decision" | "fact" | "lesson" | "root">("all");
+  // Memory & Sources filters, inline search, sorting, swipe & multi-select
+  const [memFilter, setMemFilter] = useState<
+    "all" | "decision" | "fact" | "lesson" | "journal" | "root"
+  >("all");
   const [activeOnly, setActiveOnly] = useState(false);
+  const [memSearch, setMemSearch] = useState("");
+  const [memSort, setMemSort] = useState<"recent" | "title">("recent");
   const [srcTag, setSrcTag] = useState<string>("all");
+  const [srcSearch, setSrcSearch] = useState("");
+  const [srcSort, setSrcSort] = useState<"recent" | "title">("recent");
+  const [openSwipeRowId, setOpenSwipeRowId] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
+  const [batchConfirmDelete, setBatchConfirmDelete] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
 
   // Slide-over Reader Backstack
   const [readerStack, setReaderStack] = useState<string[]>([]);
@@ -308,9 +343,13 @@ export function MobileApp() {
     };
   }, [isNative, transport]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reset scroll hairline on tab change
+  // Reset scroll hairline, open swipe tray & multi-select on tab change
   useEffect(() => {
     setScrolled(false);
+    setOpenSwipeRowId(null);
+    setSelectMode(false);
+    setSelectedPaths(new Set());
+    setBatchConfirmDelete(false);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [tab]);
 
@@ -487,9 +526,15 @@ export function MobileApp() {
     unlocked &&
     readerStack.length === 0 &&
     !captureOpen &&
-    ((tab === "recall" && query.trim().length > 0) || tabHistory.length > 0);
+    (selectMode || (tab === "recall" && query.trim().length > 0) || tabHistory.length > 0);
 
   const handleRootEdgeBack = useCallback(() => {
+    if (selectMode) {
+      setSelectMode(false);
+      setSelectedPaths(new Set());
+      setBatchConfirmDelete(false);
+      return;
+    }
     if (tab === "recall" && query.trim().length > 0) {
       setQuery("");
       setSearchRes(null);
@@ -502,7 +547,7 @@ export function MobileApp() {
       setTab(target);
       return prev.slice(0, -1);
     });
-  }, [tab, query]);
+  }, [selectMode, tab, query]);
 
   const rootSwipe = useEdgeSwipeBack(rootShellRef, {
     enabled: canSwipeBackRoot,
@@ -626,6 +671,107 @@ export function MobileApp() {
     [transport, loadSnapshot, notify, readerStack.length, openNoteAtPath, query]
   );
 
+  const handleQuickEditPath = useCallback(
+    async (relPath: string) => {
+      setOpenSwipeRowId(null);
+      try {
+        const payload = await transport.readNote(relPath);
+        if (!payload.writable) {
+          notify("This note is read-only on mobile");
+          return;
+        }
+        setEditingNote(payload);
+        setCaptureOpen(true);
+      } catch (err) {
+        if (err instanceof MobileAuthError && err.status === 401) {
+          if (!isNative) {
+            setUnlocked(false);
+          } else {
+            setSyncAuthExpired(true);
+            notify("Mac session expired. Relink in Sync tab.");
+          }
+        } else {
+          notify(err instanceof Error ? err.message : `Could not open ${relPath}`);
+        }
+      }
+    },
+    [transport, notify, isNative]
+  );
+
+  const toggleSelectPath = useCallback((relPath: string) => {
+    setBatchConfirmDelete(false);
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(relPath)) next.delete(relPath);
+      else next.add(relPath);
+      return next;
+    });
+  }, []);
+
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedPaths(new Set());
+    setBatchConfirmDelete(false);
+  }, []);
+
+  const handleBatchDelete = useCallback(async () => {
+    const targets = [...selectedPaths];
+    if (targets.length === 0 || batchDeleting) return;
+    if (!batchConfirmDelete) {
+      setBatchConfirmDelete(true);
+      return;
+    }
+    setBatchDeleting(true);
+    let deleted = 0;
+    let failed = 0;
+    try {
+      for (const relPath of targets) {
+        try {
+          await transport.deleteNote(relPath);
+          deleted += 1;
+        } catch (err) {
+          if (err instanceof MobileAuthError && err.status === 401) {
+            if (!isNative) {
+              setUnlocked(false);
+            } else {
+              setSyncAuthExpired(true);
+              notify("Mac session expired. Relink in Sync tab.");
+            }
+            break;
+          }
+          failed += 1;
+        }
+      }
+      setReaderStack((prev) => prev.filter((p) => !selectedPaths.has(p)));
+      exitSelectMode();
+      await loadSnapshot({ forceRefresh: false });
+      if (query.trim().length >= 2) {
+        void transport.search(query.trim(), 15).then(setSearchRes).catch(() => {});
+      }
+      if (deleted > 0) {
+        notify(
+          failed > 0
+            ? `Deleted ${deleted} note${deleted === 1 ? "" : "s"} (${failed} skipped)`
+            : `Deleted ${deleted} note${deleted === 1 ? "" : "s"} (backups saved)`
+        );
+      } else if (failed > 0) {
+        notify("Could not delete selected notes");
+      }
+    } finally {
+      setBatchDeleting(false);
+    }
+  }, [
+    selectedPaths,
+    batchDeleting,
+    batchConfirmDelete,
+    transport,
+    isNative,
+    notify,
+    exitSelectMode,
+    loadSnapshot,
+    query,
+  ]);
+
   const handleDeleteNote = useCallback(
     async (relPath: string) => {
       try {
@@ -739,14 +885,28 @@ export function MobileApp() {
   );
 
   const memoryNotes = useMemo(() => {
-    return notes.filter((n) => {
-      if (n.folder !== "memory" && n.folder !== "root") return false;
+    const q = memSearch.trim().toLowerCase();
+    const list = notes.filter((n) => {
+      if (n.folder !== "memory" && n.folder !== "journal" && n.folder !== "root") return false;
       if (activeOnly && n.status === "superseded") return false;
-      if (memFilter === "all") return true;
-      if (memFilter === "root") return n.folder === "root";
-      return n.note_type === memFilter;
+      if (memFilter === "root") {
+        if (n.folder !== "root") return false;
+      } else if (memFilter === "journal") {
+        if (n.folder !== "journal" && n.note_type !== "journal") return false;
+      } else if (memFilter !== "all") {
+        if (n.note_type !== memFilter) return false;
+      }
+      if (q) {
+        const hay = `${n.title} ${n.snippet} ${n.tags.join(" ")} ${n.rel_path}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
-  }, [notes, memFilter, activeOnly]);
+    if (memSort === "title") {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return list;
+  }, [notes, memFilter, activeOnly, memSearch, memSort]);
 
   const sourceNotes = useMemo(() => notes.filter((n) => n.folder === "source"), [notes]);
   const skillNotes = useMemo(() => notes.filter((n) => n.folder === "skill"), [notes]);
@@ -768,9 +928,20 @@ export function MobileApp() {
   }, [sourceNotes]);
 
   const filteredSources = useMemo(() => {
-    if (srcTag === "all") return sourceNotes;
-    return sourceNotes.filter((s) => s.tags.some((t) => t.toLowerCase() === srcTag));
-  }, [sourceNotes, srcTag]);
+    const q = srcSearch.trim().toLowerCase();
+    const list = sourceNotes.filter((s) => {
+      if (srcTag !== "all" && !s.tags.some((t) => t.toLowerCase() === srcTag)) return false;
+      if (q) {
+        const hay = `${s.title} ${s.snippet} ${s.tags.join(" ")} ${s.rel_path}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (srcSort === "title") {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return list;
+  }, [sourceNotes, srcTag, srcSearch, srcSort]);
 
   const isStandalonePwa =
     typeof window !== "undefined" &&
@@ -902,12 +1073,23 @@ export function MobileApp() {
     ? "var(--accent)"
     : "var(--ink-3)";
 
-  const rootBackLabel =
-    tab === "recall" && query.trim().length > 0
-      ? "Recall"
-      : tabHistory.length > 0
-      ? tabTitles[tabHistory[tabHistory.length - 1]]
-      : "";
+  const rootBackLabel = selectMode
+    ? "Done"
+    : tab === "recall" && query.trim().length > 0
+    ? "Recall"
+    : tabHistory.length > 0
+    ? tabTitles[tabHistory[tabHistory.length - 1]]
+    : "";
+
+  const visibleDeletablePaths = (
+    tab === "memory" ? memoryNotes : tab === "sources" ? filteredSources : []
+  )
+    .filter(canDeleteSummary)
+    .map((n) => n.rel_path);
+
+  const allVisibleSelected =
+    visibleDeletablePaths.length > 0 &&
+    visibleDeletablePaths.every((p) => selectedPaths.has(p));
 
   const isRootSwiping = rootSwipe.dragging || rootSwipe.exiting || rootSwipe.dragX > 0;
   const isReaderOpen = readerStack.length > 0;
@@ -995,7 +1177,10 @@ export function MobileApp() {
         {/* Main Scrollable Content Area with Pull-to-Refresh */}
         <main
           ref={scrollRef}
-          onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
+          onScroll={(e) => {
+            setScrolled(e.currentTarget.scrollTop > 4);
+            if (openSwipeRowId !== null) setOpenSwipeRowId(null);
+          }}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
@@ -1205,45 +1390,64 @@ export function MobileApp() {
                       {recentNotes.map((item) => {
                         const preview = cleanSnippet(item.snippet);
                         return (
-                          <button
+                          <SwipeableNoteRow
                             key={item.rel_path}
-                            type="button"
-                            onClick={() => void openNoteAtPath(item.rel_path)}
-                            className="mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
+                            rowId={`recent:${item.rel_path}`}
+                            isOpen={openSwipeRowId === `recent:${item.rel_path}`}
+                            onOpenChange={setOpenSwipeRowId}
+                            canEdit={canEditSummary(item)}
+                            canDelete={canDeleteSummary(item)}
+                            onTap={() => void openNoteAtPath(item.rel_path)}
+                            onQuickEdit={() => void handleQuickEditPath(item.rel_path)}
+                            onQuickDelete={() => handleDeleteNote(item.rel_path)}
                           >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
-                                {item.title}
-                              </div>
-                              {preview && (
-                                <div
-                                  className="text-[13px] leading-[1.4] line-clamp-1"
-                                  style={{ color: "var(--ink-2)" }}
-                                >
-                                  {preview}
+                            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
+                                  {item.title}
                                 </div>
-                              )}
-                              <div
-                                className="flex items-center gap-1.5 text-[12px] tabular pt-0.5"
-                                style={{ color: "var(--ink-3)" }}
-                              >
-                                <span
-                                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                                  style={{ backgroundColor: noteTypeDotColor(item.note_type, item.folder) }}
-                                />
-                                <span className="capitalize">{item.note_type}</span>
-                                <span>·</span>
-                                <span>{formatRelativeHkt(item.mtime_unix, clockSec)}</span>
-                                {item.dirty && (
-                                  <>
-                                    <span>·</span>
-                                    <span style={{ color: "var(--warn)" }}>Pending sync</span>
-                                  </>
+                                {preview && (
+                                  <div
+                                    className="text-[13px] leading-[1.4] line-clamp-1"
+                                    style={{ color: "var(--ink-2)" }}
+                                  >
+                                    {preview}
+                                  </div>
                                 )}
+                                <div
+                                  className="flex items-center justify-between gap-2 text-[12px] tabular pt-0.5"
+                                  style={{ color: "var(--ink-3)" }}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                                      <span
+                                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                                        style={{
+                                          backgroundColor: noteTypeDotColor(item.note_type, item.folder),
+                                        }}
+                                      />
+                                      <span className="capitalize">{item.note_type}</span>
+                                    </span>
+                                    {item.dirty && (
+                                      <span
+                                        className="text-[11px] font-medium truncate"
+                                        style={{ color: "var(--warn)" }}
+                                      >
+                                        Pending sync
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="shrink-0">
+                                    {formatRelativeHkt(item.mtime_unix, clockSec)}
+                                  </span>
+                                </div>
                               </div>
+                              <ChevronRight
+                                className="w-4 h-4 shrink-0 opacity-45"
+                                style={{ color: "var(--ink-3)" }}
+                              />
                             </div>
-                            <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
-                          </button>
+                          </SwipeableNoteRow>
                         );
                       })}
                     </div>
@@ -1258,7 +1462,7 @@ export function MobileApp() {
         {/* TAB 2: MEMORY                                                */}
         {/* ============================================================ */}
         {tab === "memory" && (
-          <div key="tab-memory" className={`space-y-3.5 pt-1 ${tabAnimClass}`}>
+          <div key="tab-memory" className={`space-y-3 pt-1 ${tabAnimClass}`}>
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
               {(
                 [
@@ -1266,6 +1470,7 @@ export function MobileApp() {
                   { id: "decision", label: "Decisions" },
                   { id: "fact", label: "Facts" },
                   { id: "lesson", label: "Lessons" },
+                  { id: "journal", label: "Journals" },
                   { id: "root", label: "Pinned" },
                 ] as const
               ).map((chip) => {
@@ -1301,6 +1506,73 @@ export function MobileApp() {
               </button>
             </div>
 
+            {/* Inline Filter, Sort & Select Controls */}
+            <div className="flex items-center gap-2">
+              <div
+                className="flex-1 h-10 rounded-[11px] px-3 flex items-center gap-2"
+                style={{ backgroundColor: "var(--sidebar)" }}
+              >
+                <Search className="w-[15px] h-[15px] shrink-0" style={{ color: "var(--ink-3)" }} />
+                <input
+                  type="search"
+                  value={memSearch}
+                  onChange={(e) => setMemSearch(e.target.value)}
+                  placeholder="Filter memory…"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  className="flex-1 min-w-0 bg-transparent outline-none"
+                  style={{ color: "var(--ink)" }}
+                />
+                {memSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setMemSearch("")}
+                    aria-label="Clear filter"
+                    className="w-7 h-7 -mr-1 inline-flex items-center justify-center cursor-pointer"
+                    style={{ color: "var(--ink-3)" }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setMemSort((s) => (s === "recent" ? "title" : "recent"))}
+                aria-label="Toggle sort order"
+                className="mobile-press shrink-0 h-10 px-3 rounded-[11px] border inline-flex items-center gap-1.5 text-[12.5px] font-medium cursor-pointer"
+                style={{
+                  backgroundColor: "var(--surface)",
+                  borderColor: "var(--hairline)",
+                  color: "var(--ink-2)",
+                }}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={2} />
+                <span>{memSort === "recent" ? "Recent" : "A–Z"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenSwipeRowId(null);
+                  if (selectMode) {
+                    exitSelectMode();
+                  } else {
+                    setSelectMode(true);
+                  }
+                }}
+                className="mobile-press shrink-0 h-10 px-3 rounded-[11px] border inline-flex items-center gap-1.5 text-[12.5px] font-medium cursor-pointer"
+                style={{
+                  backgroundColor: selectMode ? "var(--accent-soft)" : "var(--surface)",
+                  borderColor: selectMode ? "var(--accent)" : "var(--hairline)",
+                  color: selectMode ? "var(--accent)" : "var(--ink-2)",
+                }}
+              >
+                <CheckSquare className="w-3.5 h-3.5" strokeWidth={2} />
+                <span>{selectMode ? "Done" : "Select"}</span>
+              </button>
+            </div>
+
             <div
               className="rounded-[16px] border overflow-hidden divide-y"
               style={{
@@ -1310,56 +1582,80 @@ export function MobileApp() {
             >
               {memoryNotes.length === 0 ? (
                 <div className="px-4 py-9 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
-                  No notes in this filter.
+                  No notes matching this filter.
                 </div>
               ) : (
                 memoryNotes.map((n) => {
                   const preview = cleanSnippet(n.snippet);
                   const coreMatch = CORE_PILLS.find((c) => c.path === n.rel_path);
+                  const deletable = canDeleteSummary(n);
                   return (
-                    <button
+                    <SwipeableNoteRow
                       key={n.rel_path}
-                      type="button"
-                      onClick={() => void openNoteAtPath(n.rel_path)}
-                      className={`mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer ${
-                        n.status === "superseded" ? "opacity-55" : ""
-                      }`}
+                      rowId={`memory:${n.rel_path}`}
+                      isOpen={openSwipeRowId === `memory:${n.rel_path}`}
+                      onOpenChange={setOpenSwipeRowId}
+                      canEdit={canEditSummary(n)}
+                      canDelete={deletable}
+                      selectMode={selectMode}
+                      selectable={deletable}
+                      selected={selectedPaths.has(n.rel_path)}
+                      onToggleSelect={() => toggleSelectPath(n.rel_path)}
+                      onTap={() => void openNoteAtPath(n.rel_path)}
+                      onQuickEdit={() => void handleQuickEditPath(n.rel_path)}
+                      onQuickDelete={() => handleDeleteNote(n.rel_path)}
                     >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
-                          {coreMatch ? coreMatch.label : n.title}
-                        </div>
-                        {preview && (
-                          <div
-                            className="text-[13px] leading-[1.4] line-clamp-1"
-                            style={{ color: "var(--ink-2)" }}
-                          >
-                            {preview}
+                      <div
+                        className={`px-4 py-3.5 flex items-center justify-between gap-3 ${
+                          n.status === "superseded" ? "opacity-55" : ""
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
+                            {coreMatch ? coreMatch.label : n.title}
                           </div>
-                        )}
-                        <div
-                          className="flex items-center gap-1.5 text-[12px] tabular pt-0.5"
-                          style={{ color: "var(--ink-3)" }}
-                        >
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: noteTypeDotColor(n.note_type, n.folder) }}
-                          />
-                          <span className="capitalize">
-                            {n.note_type === "root" ? "Pinned" : n.note_type}
-                          </span>
-                          {n.status === "superseded" && (
-                            <>
-                              <span>·</span>
-                              <span style={{ color: "var(--warn)" }}>Superseded</span>
-                            </>
+                          {preview && (
+                            <div
+                              className="text-[13px] leading-[1.4] line-clamp-1"
+                              style={{ color: "var(--ink-2)" }}
+                            >
+                              {preview}
+                            </div>
                           )}
-                          <span>·</span>
-                          <span>{formatRelativeHkt(n.mtime_unix, clockSec)}</span>
+                          <div
+                            className="flex items-center justify-between gap-2 text-[12px] tabular pt-0.5"
+                            style={{ color: "var(--ink-3)" }}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="inline-flex items-center gap-1.5 shrink-0">
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: noteTypeDotColor(n.note_type, n.folder) }}
+                                />
+                                <span className="capitalize">
+                                  {n.note_type === "root" ? "Pinned" : n.note_type}
+                                </span>
+                              </span>
+                              {n.status === "superseded" && (
+                                <span className="text-[11px] font-medium" style={{ color: "var(--warn)" }}>
+                                  Superseded
+                                </span>
+                              )}
+                              {n.folder === "journal" && n.tags[0] && (
+                                <span className="font-mono text-[11px] truncate">#{n.tags[0]}</span>
+                              )}
+                            </div>
+                            <span className="shrink-0">{formatRelativeHkt(n.mtime_unix, clockSec)}</span>
+                          </div>
                         </div>
+                        {!selectMode && (
+                          <ChevronRight
+                            className="w-4 h-4 shrink-0 opacity-45"
+                            style={{ color: "var(--ink-3)" }}
+                          />
+                        )}
                       </div>
-                      <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
-                    </button>
+                    </SwipeableNoteRow>
                   );
                 })
               )}
@@ -1371,7 +1667,7 @@ export function MobileApp() {
         {/* TAB 3: SOURCES                                               */}
         {/* ============================================================ */}
         {tab === "sources" && (
-          <div key="tab-sources" className={`space-y-3.5 pt-1 ${tabAnimClass}`}>
+          <div key="tab-sources" className={`space-y-3 pt-1 ${tabAnimClass}`}>
             {sourceTags.length > 0 && (
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 <button
@@ -1404,6 +1700,73 @@ export function MobileApp() {
               </div>
             )}
 
+            {/* Inline Filter, Sort & Select Controls */}
+            <div className="flex items-center gap-2">
+              <div
+                className="flex-1 h-10 rounded-[11px] px-3 flex items-center gap-2"
+                style={{ backgroundColor: "var(--sidebar)" }}
+              >
+                <Search className="w-[15px] h-[15px] shrink-0" style={{ color: "var(--ink-3)" }} />
+                <input
+                  type="search"
+                  value={srcSearch}
+                  onChange={(e) => setSrcSearch(e.target.value)}
+                  placeholder="Filter sources…"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  className="flex-1 min-w-0 bg-transparent outline-none"
+                  style={{ color: "var(--ink)" }}
+                />
+                {srcSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSrcSearch("")}
+                    aria-label="Clear filter"
+                    className="w-7 h-7 -mr-1 inline-flex items-center justify-center cursor-pointer"
+                    style={{ color: "var(--ink-3)" }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSrcSort((s) => (s === "recent" ? "title" : "recent"))}
+                aria-label="Toggle sort order"
+                className="mobile-press shrink-0 h-10 px-3 rounded-[11px] border inline-flex items-center gap-1.5 text-[12.5px] font-medium cursor-pointer"
+                style={{
+                  backgroundColor: "var(--surface)",
+                  borderColor: "var(--hairline)",
+                  color: "var(--ink-2)",
+                }}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={2} />
+                <span>{srcSort === "recent" ? "Recent" : "A–Z"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenSwipeRowId(null);
+                  if (selectMode) {
+                    exitSelectMode();
+                  } else {
+                    setSelectMode(true);
+                  }
+                }}
+                className="mobile-press shrink-0 h-10 px-3 rounded-[11px] border inline-flex items-center gap-1.5 text-[12.5px] font-medium cursor-pointer"
+                style={{
+                  backgroundColor: selectMode ? "var(--accent-soft)" : "var(--surface)",
+                  borderColor: selectMode ? "var(--accent)" : "var(--hairline)",
+                  color: selectMode ? "var(--accent)" : "var(--ink-2)",
+                }}
+              >
+                <CheckSquare className="w-3.5 h-3.5" strokeWidth={2} />
+                <span>{selectMode ? "Done" : "Select"}</span>
+              </button>
+            </div>
+
             <div
               className="rounded-[16px] border overflow-hidden divide-y"
               style={{
@@ -1413,39 +1776,76 @@ export function MobileApp() {
             >
               {filteredSources.length === 0 ? (
                 <div className="px-4 py-9 text-center text-[13.5px]" style={{ color: "var(--ink-3)" }}>
-                  No organized sources yet. Tap + above to file a paper, article, or book note.
+                  {srcSearch.trim() || srcTag !== "all"
+                    ? "No sources matching this filter."
+                    : "No organized sources yet. Tap + above to file a paper, article, or book note."}
                 </div>
               ) : (
                 filteredSources.map((s) => {
                   const preview = cleanSnippet(s.snippet);
+                  const deletable = canDeleteSummary(s);
                   return (
-                    <button
+                    <SwipeableNoteRow
                       key={s.rel_path}
-                      type="button"
-                      onClick={() => void openNoteAtPath(s.rel_path)}
-                      className="mobile-row w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer"
+                      rowId={`sources:${s.rel_path}`}
+                      isOpen={openSwipeRowId === `sources:${s.rel_path}`}
+                      onOpenChange={setOpenSwipeRowId}
+                      canEdit={canEditSummary(s)}
+                      canDelete={deletable}
+                      selectMode={selectMode}
+                      selectable={deletable}
+                      selected={selectedPaths.has(s.rel_path)}
+                      onToggleSelect={() => toggleSelectPath(s.rel_path)}
+                      onTap={() => void openNoteAtPath(s.rel_path)}
+                      onQuickEdit={() => void handleQuickEditPath(s.rel_path)}
+                      onQuickDelete={() => handleDeleteNote(s.rel_path)}
                     >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
-                          {s.title}
-                        </div>
-                        {preview && (
-                          <div className="text-[13px] leading-[1.4] line-clamp-2" style={{ color: "var(--ink-2)" }}>
-                            {preview}
+                      <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-[15px] font-medium leading-[1.35] line-clamp-2">
+                            {s.title}
                           </div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] pt-0.5" style={{ color: "var(--ink-3)" }}>
-                          {s.tags.slice(0, 3).map((t) => (
-                            <span key={t} className="font-mono">
-                              #{t}
+                          {preview && (
+                            <div
+                              className="text-[13px] leading-[1.4] line-clamp-2"
+                              style={{ color: "var(--ink-2)" }}
+                            >
+                              {preview}
+                            </div>
+                          )}
+                          <div
+                            className="flex items-center justify-between gap-2 text-[11.5px] pt-0.5"
+                            style={{ color: "var(--ink-3)" }}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0 truncate">
+                              {s.tags.slice(0, 2).map((t) => (
+                                <span key={t} className="font-mono truncate">
+                                  #{t}
+                                </span>
+                              ))}
+                              {s.tags.length === 0 && (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full"
+                                    style={{ backgroundColor: "var(--accent-sources)" }}
+                                  />
+                                  <span>Source</span>
+                                </span>
+                              )}
+                            </div>
+                            <span className="tabular shrink-0">
+                              {formatRelativeHkt(s.mtime_unix, clockSec)}
                             </span>
-                          ))}
-                          {s.tags.length > 0 && <span>·</span>}
-                          <span className="tabular">{formatRelativeHkt(s.mtime_unix, clockSec)}</span>
+                          </div>
                         </div>
+                        {!selectMode && (
+                          <ChevronRight
+                            className="w-4 h-4 shrink-0 opacity-45"
+                            style={{ color: "var(--ink-3)" }}
+                          />
+                        )}
                       </div>
-                      <ChevronRight className="w-4 h-4 shrink-0 opacity-45" style={{ color: "var(--ink-3)" }} />
-                    </button>
+                    </SwipeableNoteRow>
                   );
                 })
               )}
@@ -1606,7 +2006,7 @@ export function MobileApp() {
                     type="url"
                     value={serverUrlInput}
                     onChange={(e) => setServerUrlInput(e.target.value)}
-                    placeholder="https://your-tunnel.trycloudflare.com"
+                    placeholder="https://mcp.yourdomain.com"
                     autoCapitalize="none"
                     autoCorrect="off"
                     className="w-full h-11 px-3 rounded-[11px] border font-mono"
@@ -1859,8 +2259,67 @@ export function MobileApp() {
         />
       )}
 
-      {/* iOS 26 Draggable Floating Liquid Glass Capsule Tab Dock */}
-      {!captureOpen && (
+      {/* Floating Liquid Glass Batch Action Bar (Select Mode) OR iOS 26 Capsule Tab Dock */}
+      {!captureOpen && selectMode && (
+        <div
+          className="ios-dock-scrim fixed inset-x-0 bottom-0 z-30 pointer-events-none px-4 pt-5"
+          style={{ paddingBottom: "max(env(safe-area-inset-bottom, 0px), 10px)" }}
+        >
+          <div className="ios-liquid-dock pointer-events-auto mx-auto max-w-[404px] rounded-[28px] px-3 py-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                disabled={batchDeleting || visibleDeletablePaths.length === 0}
+                onClick={() => {
+                  setBatchConfirmDelete(false);
+                  if (allVisibleSelected) {
+                    setSelectedPaths(new Set());
+                  } else {
+                    setSelectedPaths(new Set(visibleDeletablePaths));
+                  }
+                }}
+                className="mobile-press h-9 px-3 rounded-full text-[12.5px] font-medium cursor-pointer disabled:opacity-40"
+                style={{ backgroundColor: "var(--surface-subtle)", color: "var(--accent)" }}
+              >
+                {allVisibleSelected ? "Clear" : "All"}
+              </button>
+              <span className="text-[13px] font-medium tabular truncate" style={{ color: "var(--ink-2)" }}>
+                {selectedPaths.size > 0 ? `${selectedPaths.size} selected` : "Select notes"}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={batchDeleting}
+                onClick={exitSelectMode}
+                className="mobile-press h-9 px-3 rounded-full text-[12.5px] font-medium cursor-pointer"
+                style={{ color: "var(--ink-2)" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={batchDeleting || selectedPaths.size === 0}
+                onClick={() => void handleBatchDelete()}
+                className="mobile-press h-9 px-3.5 rounded-full text-[12.5px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-35"
+                style={{ backgroundColor: "var(--err-solid)" }}
+              >
+                <Trash2 className="w-3.5 h-3.5" strokeWidth={2.2} />
+                <span>
+                  {batchDeleting
+                    ? "Deleting…"
+                    : batchConfirmDelete
+                    ? `Confirm (${selectedPaths.size})`
+                    : `Delete${selectedPaths.size > 0 ? ` (${selectedPaths.size})` : ""}`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!captureOpen && !selectMode && (
         <div
           className="ios-dock-scrim fixed inset-x-0 bottom-0 z-30 pointer-events-none px-4 pt-5"
           style={{ paddingBottom: "max(env(safe-area-inset-bottom, 0px), 10px)" }}
@@ -1971,6 +2430,7 @@ export function MobileApp() {
             setEditingNote(n);
             setCaptureOpen(true);
           }}
+          onQuickSave={handleSaveNote}
           onDelete={handleDeleteNote}
           onCopyCitation={handleCopyCitation}
         />
@@ -1981,6 +2441,7 @@ export function MobileApp() {
         <CaptureSheet
           defaultKind={tab === "sources" ? "source" : "fact"}
           editingNote={editingNote}
+          availableNotes={notes}
           onClose={() => {
             setCaptureOpen(false);
             setEditingNote(null);
