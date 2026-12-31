@@ -692,7 +692,39 @@ pub fn create_claim(
             notes.trim()
         }
     );
-    fs::write(&file_path, content)?;
+    // Atomic lock acquisition: create_new prevents TOCTOU races across concurrent HTTP workers.
+    // Only allow re-claiming if an existing claim file is explicitly marked `status: released`.
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file_path)
+    {
+        Ok(mut f) => {
+            use std::io::Write;
+            f.write_all(content.as_bytes())?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing_raw = fs::read_to_string(&file_path).unwrap_or_default();
+            let (fm_opt, _) = parse_frontmatter(&existing_raw);
+            let existing_status = fm_opt
+                .as_ref()
+                .and_then(|fm| fm.get("status").and_then(|v| v.as_str()))
+                .unwrap_or("in_progress");
+            if existing_status != "released" {
+                let by = fm_opt
+                    .as_ref()
+                    .and_then(|fm| fm.get("claimed_by_agent").and_then(|v| v.as_str()))
+                    .unwrap_or("agent");
+                let on = fm_opt
+                    .as_ref()
+                    .and_then(|fm| fm.get("claimed_on_machine").and_then(|v| v.as_str()))
+                    .unwrap_or("host");
+                anyhow::bail!("locked by {by}@{on}");
+            }
+            fs::write(&file_path, content)?;
+        }
+        Err(e) => return Err(e.into()),
+    }
     Ok(TaskClaim {
         task_id: clean_id.clone(),
         status: "in_progress".to_string(),
@@ -792,21 +824,20 @@ pub fn read_vault_file(vault_path: &Path, rel_path: &str) -> Result<String> {
 }
 
 /// Token-bounded reader supporting Markdown heading extraction (`section`) or line ranges (`"1-45"`).
-/// Preserves non-default lifecycle/epistemic metadata (`superseded`, `hypothesis`, `confirmed` + `evidence`)
-/// as a compact banner on sliced reads so agents never blindly trust a superseded or unverified excerpt.
-pub fn read_vault_section_or_lines(
-    vault_path: &Path,
+/// Slice already-loaded Markdown by section heading or line range while preserving
+/// non-default lifecycle/epistemic metadata (`superseded`, `hypothesis`, `confirmed` + `evidence`).
+pub fn slice_vault_markdown(
+    raw: &str,
     rel_path: &str,
     section: Option<&str>,
     lines_range: Option<&str>,
     max_chars: usize,
-) -> Result<String> {
-    let raw = read_vault_file(vault_path, rel_path)?;
+) -> String {
     let is_sliced = section.map(|s| !s.trim().is_empty()).unwrap_or(false)
         || lines_range.map(|s| !s.trim().is_empty()).unwrap_or(false);
 
     let meta_banner = if is_sliced {
-        let (fm_opt, _) = parse_frontmatter(&raw);
+        let (fm_opt, _) = parse_frontmatter(raw);
         if let Some(fm) = fm_opt {
             let status = fm
                 .get("status")
@@ -865,12 +896,38 @@ pub fn read_vault_section_or_lines(
         let all_lines: Vec<&str> = raw.lines().collect();
         let mut start_idx = None;
         let mut heading_level = 0usize;
+        let mut in_fence = false;
+        let mut fence_marker: Option<char> = None;
+
+        fn parse_atx_heading(trimmed: &str) -> Option<(usize, &str)> {
+            let lvl = trimmed.bytes().take_while(|b| *b == b'#').count();
+            if (1..=6).contains(&lvl) {
+                let rest = &trimmed[lvl..];
+                if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
+                    return Some((lvl, rest.trim()));
+                }
+            }
+            None
+        }
+
         for (i, line) in all_lines.iter().enumerate() {
             let trimmed = line.trim_start();
-            if trimmed.starts_with('#') {
-                let lvl = trimmed.bytes().take_while(|b| *b == b'#').count();
-                let title = trimmed[lvl..].trim().to_lowercase();
-                if title.contains(&sec_lower) {
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                let ch = trimmed.chars().next().unwrap_or('`');
+                if !in_fence {
+                    in_fence = true;
+                    fence_marker = Some(ch);
+                } else if fence_marker == Some(ch) {
+                    in_fence = false;
+                    fence_marker = None;
+                }
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            if let Some((lvl, title)) = parse_atx_heading(trimmed) {
+                if title.to_lowercase().contains(&sec_lower) {
                     start_idx = Some(i);
                     heading_level = lvl;
                     break;
@@ -879,10 +936,25 @@ pub fn read_vault_section_or_lines(
         }
         if let Some(s) = start_idx {
             let mut end = all_lines.len();
+            let mut sec_in_fence = false;
+            let mut sec_fence_ch: Option<char> = None;
             for i in (s + 1)..all_lines.len() {
                 let trimmed = all_lines[i].trim_start();
-                if trimmed.starts_with('#') {
-                    let lvl = trimmed.bytes().take_while(|b| *b == b'#').count();
+                if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                    let ch = trimmed.chars().next().unwrap_or('`');
+                    if !sec_in_fence {
+                        sec_in_fence = true;
+                        sec_fence_ch = Some(ch);
+                    } else if sec_fence_ch == Some(ch) {
+                        sec_in_fence = false;
+                        sec_fence_ch = None;
+                    }
+                    continue;
+                }
+                if sec_in_fence {
+                    continue;
+                }
+                if let Some((lvl, _)) = parse_atx_heading(trimmed) {
                     if lvl <= heading_level {
                         end = i;
                         break;
@@ -914,7 +986,7 @@ pub fn read_vault_section_or_lines(
             all_lines[s..e].join("\n")
         }
     } else {
-        raw
+        raw.to_string()
     };
 
     if let Some(banner) = meta_banner {
@@ -930,7 +1002,20 @@ pub fn read_vault_section_or_lines(
             "{truncated}\n...[truncated at {max_chars}/{total} chars; pass section or lines to inspect more]"
         );
     }
-    Ok(slice)
+    slice
+}
+
+/// Preserves non-default lifecycle/epistemic metadata (`superseded`, `hypothesis`, `confirmed` + `evidence`)
+/// as a compact banner on sliced reads so agents never blindly trust a superseded or unverified excerpt.
+pub fn read_vault_section_or_lines(
+    vault_path: &Path,
+    rel_path: &str,
+    section: Option<&str>,
+    lines_range: Option<&str>,
+    max_chars: usize,
+) -> Result<String> {
+    let raw = read_vault_file(vault_path, rel_path)?;
+    Ok(slice_vault_markdown(&raw, rel_path, section, lines_range, max_chars))
 }
 
 pub fn write_vault_file(vault_path: &Path, rel_path: &str, content: &str) -> Result<()> {
@@ -1572,6 +1657,30 @@ mod tests {
         assert_eq!(
             fs::read_to_string(vault.join(helper_rel)).unwrap(),
             "Helper reference"
+        );
+    }
+
+    #[test]
+    fn test_slice_markdown_ignores_fenced_comments_and_atomic_claim_lock() {
+        let md = "## Architecture\n\n```bash\n# This is a bash comment, NOT an H1 heading\necho ok\n```\n\n```rust\n#[derive(Debug)]\nstruct Foo;\n```\n\nStill inside Architecture.\n\n## Next Section\nOutside.\n";
+        let sliced = slice_vault_markdown(md, "note.md", Some("Architecture"), None, 2400);
+        assert!(sliced.contains("Still inside Architecture."));
+        assert!(sliced.contains("#[derive(Debug)]"));
+        assert!(!sliced.contains("Outside."));
+
+        // Atomic case-insensitive claim lock: second lock with different case MUST fail until released
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+        assert!(create_claim(&vault, "auth-fix", "codex", "mac", "main", "first").is_ok());
+        assert!(
+            create_claim(&vault, "Auth-Fix", "claude", "mac", "main", "steal").is_err(),
+            "Case-mismatched claim must NOT overwrite active lock"
+        );
+        assert!(release_claim(&vault, "auth-fix", false).is_ok());
+        assert!(
+            create_claim(&vault, "Auth-Fix", "claude", "mac", "main", "reclaim").is_ok(),
+            "Released claim should be cleanly re-claimable"
         );
     }
 }

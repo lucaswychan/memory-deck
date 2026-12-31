@@ -9,9 +9,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
 use crate::config::{detect_hostname, expand_path, resolve_binary_abs, state_dir};
@@ -337,10 +338,30 @@ fn normalize_l2(v: &[f32]) -> Vec<f32> {
 }
 
 fn dot_product(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
+    let n = a.len();
+    if n != b.len() || n == 0 {
         return 0.0;
     }
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+    // 4-way unrolled accumulator so LLVM emits ARM NEON / AVX FMA instructions cleanly
+    let mut s0 = 0.0_f32;
+    let mut s1 = 0.0_f32;
+    let mut s2 = 0.0_f32;
+    let mut s3 = 0.0_f32;
+    let chunks = n / 4;
+    let mut i = 0usize;
+    for _ in 0..chunks {
+        s0 += a[i] * b[i];
+        s1 += a[i + 1] * b[i + 1];
+        s2 += a[i + 2] * b[i + 2];
+        s3 += a[i + 3] * b[i + 3];
+        i += 4;
+    }
+    let mut rem = (s0 + s1) + (s2 + s3);
+    while i < n {
+        rem += a[i] * b[i];
+        i += 1;
+    }
+    rem
 }
 
 /// Locate our built-in `memorydeck-mcp` binary for native zero-dependency Rust Hybrid MCP.
@@ -509,7 +530,12 @@ fn open_sqlite_conn(db_path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(db_path)?;
     crate::config::set_private_file_mode(db_path);
     let _ = conn.busy_timeout(Duration::from_millis(2500));
-    let _ = conn.execute_batch("PRAGMA synchronous = NORMAL;");
+    let _ = conn.execute_batch(
+        "PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16384;
+         PRAGMA mmap_size = 67108864;",
+    );
     Ok(conn)
 }
 
@@ -689,21 +715,25 @@ pub fn detect_ollama_status(
     }
 }
 
-fn ollama_embed_text(ollama_url: &str, model: &str, text: &str) -> Result<Vec<f32>> {
+fn ollama_embed_text_with_timeout(
+    ollama_url: &str,
+    model: &str,
+    text: &str,
+    timeout: Duration,
+) -> Result<Vec<f32>> {
     let base = ollama_url.trim_end_matches('/');
     let truncated: String = text.chars().take(6000).collect();
-    let timeout = Duration::from_secs(12);
 
-    // Modern Ollama /api/embed endpoint
-    let payload1 = json!({ "model": model, "input": truncated });
-    if let Ok(resp) = crate::local_http::post_json(
+    // Modern Ollama /api/embed endpoint (keep_alive keeps model resident in Metal RAM)
+    let payload1 = json!({ "model": model, "input": truncated, "keep_alive": "30m" });
+    match crate::local_http::post_json(
         &format!("{base}/api/embed"),
         &[],
         Some(&payload1),
         timeout,
         true,
     ) {
-        if resp.is_success() {
+        Ok(resp) if resp.is_success() => {
             if let Ok(v) = resp.json::<JsonValue>() {
                 if let Some(arr) = v
                     .get("embeddings")
@@ -720,32 +750,39 @@ fn ollama_embed_text(ollama_url: &str, model: &str, text: &str) -> Result<Vec<f3
                     }
                 }
             }
+            anyhow::bail!("Ollama /api/embed returned invalid payload for '{model}'")
         }
-    }
-
-    // Legacy /api/embeddings fallback
-    let payload2 = json!({ "model": model, "prompt": truncated });
-    let resp2 = crate::local_http::post_json(
-        &format!("{base}/api/embeddings"),
-        &[],
-        Some(&payload2),
-        timeout,
-        true,
-    )?;
-    if resp2.is_success() {
-        let v: JsonValue = resp2.json()?;
-        if let Some(arr) = v.get("embedding").and_then(|e| e.as_array()) {
-            let vec: Vec<f32> = arr
-                .iter()
-                .filter_map(|x| x.as_f64().map(|f| f as f32))
-                .collect();
-            if !vec.is_empty() {
-                return Ok(normalize_l2(&vec));
+        Ok(resp) if resp.status == 404 => {
+            // Only fall back to legacy /api/embeddings on older Ollama builds where /api/embed is 404
+            let payload2 = json!({ "model": model, "prompt": truncated, "keep_alive": "30m" });
+            let resp2 = crate::local_http::post_json(
+                &format!("{base}/api/embeddings"),
+                &[],
+                Some(&payload2),
+                timeout,
+                true,
+            )?;
+            if resp2.is_success() {
+                let v: JsonValue = resp2.json()?;
+                if let Some(arr) = v.get("embedding").and_then(|e| e.as_array()) {
+                    let vec: Vec<f32> = arr
+                        .iter()
+                        .filter_map(|x| x.as_f64().map(|f| f as f32))
+                        .collect();
+                    if !vec.is_empty() {
+                        return Ok(normalize_l2(&vec));
+                    }
+                }
             }
+            anyhow::bail!("Ollama /api/embeddings failed for model '{model}'")
         }
+        Ok(resp) => anyhow::bail!("Ollama /api/embed returned HTTP {}", resp.status),
+        Err(e) => Err(e),
     }
+}
 
-    anyhow::bail!("Ollama did not return a valid embedding vector for model '{model}'")
+fn ollama_embed_text(ollama_url: &str, model: &str, text: &str) -> Result<Vec<f32>> {
+    ollama_embed_text_with_timeout(ollama_url, model, text, Duration::from_secs(12))
 }
 
 /// Pull an Ollama embedding model cleanly (1-click upgrade in MemoryDeck UI).
@@ -770,7 +807,7 @@ pub fn pull_ollama_model(model: &str) -> Result<String> {
     Ok(format!("Pulled local embedding model '{clean}' successfully"))
 }
 
-const SQLITE_SCHEMA_VERSION: i64 = 3;
+const SQLITE_SCHEMA_VERSION: i64 = 4;
 
 fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
     let cur_ver: i64 = conn
@@ -840,6 +877,7 @@ fn ensure_sqlite_schema(conn: &Connection) -> Result<()> {
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN status TEXT NOT NULL DEFAULT 'active'", []);
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN confidence TEXT NOT NULL DEFAULT ''", []);
+    let _ = conn.execute("ALTER TABLE notes_meta ADD COLUMN mtime_ns TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE query_embed_cache ADD COLUMN used_at INTEGER NOT NULL DEFAULT 0", []);
     conn.execute_batch(&format!("PRAGMA user_version = {SQLITE_SCHEMA_VERSION};"))?;
     Ok(())
@@ -1164,17 +1202,18 @@ pub fn index_vault_hybrid(
             |r| r.get(0),
         )
         .ok();
-    let force_full_fts = schema_ver.as_deref() != Some("3");
+    let force_full_fts = schema_ver.as_deref() != Some("4");
 
-    // Existing metadata keyed by rel_path: (mtime, file_size, content_hash, title)
-    let mut existing_meta: HashMap<String, (i64, i64, String, String)> = HashMap::new();
+    // Existing metadata keyed by rel_path: (mtime_ns, file_size, content_hash, title)
+    let mut existing_meta: HashMap<String, (String, i64, String, String)> = HashMap::new();
     if !force_full_fts {
-        let mut stmt =
-            conn.prepare("SELECT rel_path, mtime, file_size, content_hash, title FROM notes_meta")?;
+        let mut stmt = conn.prepare(
+            "SELECT rel_path, COALESCE(mtime_ns, ''), file_size, content_hash, title FROM notes_meta",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
+                r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
@@ -1203,18 +1242,22 @@ pub fn index_vault_hybrid(
     }
 
     let mut live_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Upserts: (rel_path, title, mtime, file_size, hash, note_type, status, confidence, fts_body)
-    let mut changed_notes: Vec<(String, String, i64, i64, String, String, String, String, String)> =
+    // Upserts: (rel_path, title, mtime_secs, mtime_ns, file_size, hash, note_type, status, confidence, fts_body)
+    let mut changed_notes: Vec<(String, String, i64, String, i64, String, String, String, String, String)> =
         Vec::new();
     // All markdown paths that may still need embeddings (only read if embedding missing/stale)
     let mut all_md_candidates: Vec<(String, PathBuf, String, String)> = Vec::new();
 
     for entry in WalkDir::new(vault_path).into_iter().filter_entry(|e| {
+        if e.depth() == 0 {
+            return true;
+        }
         let name = e.file_name().to_string_lossy();
-        !matches!(
-            name.as_ref(),
-            ".git" | ".obsidian" | ".trash" | ".index" | "node_modules"
-        )
+        !name.starts_with('.')
+            && !matches!(
+                name.as_ref(),
+                "node_modules" | "registry" | "scripts"
+            )
     }) {
         let entry = match entry {
             Ok(e) => e,
@@ -1225,11 +1268,12 @@ pub fn index_vault_hybrid(
         }
         let path = entry.path();
         let fname = entry.file_name().to_string_lossy();
-        if fname.contains(".sync-conflict-") {
+        if fname.starts_with('.') || fname.contains(".sync-conflict-") {
             continue;
         }
+        // Restrict index strictly to readable non-hidden Markdown notes (matching memorydeck_read scope)
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext != "md" && ext != "yaml" && ext != "yml" {
+        if ext != "md" {
             continue;
         }
         let rel_path = match path.strip_prefix(vault_path) {
@@ -1242,25 +1286,28 @@ pub fn index_vault_hybrid(
             Ok(m) => m,
             Err(_) => continue,
         };
-        let mtime = meta_fs
+        let dur_since_epoch = meta_fs
             .modified()
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let mtime = dur_since_epoch.as_secs() as i64;
+        let mtime_ns = dur_since_epoch.as_nanos().to_string();
         let file_size = meta_fs.len() as i64;
 
-        // O(1) skip unchanged files without reading disk!
-        if let Some((old_mtime, old_size, old_hash, old_title)) = existing_meta.get(&rel_path) {
-            if *old_mtime == mtime && *old_size == file_size && !old_hash.is_empty() {
-                if ext == "md" {
-                    all_md_candidates.push((
-                        rel_path,
-                        path.to_path_buf(),
-                        old_title.clone(),
-                        old_hash.clone(),
-                    ));
-                }
+        // O(1) skip unchanged files without reading disk (nanosecond precision prevents same-second staleness)
+        if let Some((old_mtime_ns, old_size, old_hash, old_title)) = existing_meta.get(&rel_path) {
+            if !old_mtime_ns.is_empty()
+                && *old_mtime_ns == mtime_ns
+                && *old_size == file_size
+                && !old_hash.is_empty()
+            {
+                all_md_candidates.push((
+                    rel_path,
+                    path.to_path_buf(),
+                    old_title.clone(),
+                    old_hash.clone(),
+                ));
                 continue;
             }
         }
@@ -1317,7 +1364,8 @@ pub fn index_vault_hybrid(
             ));
         }
         changed_notes.push((
-            rel_path, title, mtime, file_size, hash, note_type, status, confidence, fts_body,
+            rel_path, title, mtime, mtime_ns, file_size, hash, note_type, status, confidence,
+            fts_body,
         ));
     }
 
@@ -1337,16 +1385,20 @@ pub fn index_vault_hybrid(
     if !changed_notes.is_empty() {
         let mut del_fts = tx.prepare("DELETE FROM notes_fts WHERE rel_path = ?1")?;
         let mut insert_meta = tx.prepare(
-            "INSERT OR REPLACE INTO notes_meta (rel_path, title, mtime, file_size, content_hash, note_type, status, confidence)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT OR REPLACE INTO notes_meta (rel_path, title, mtime, mtime_ns, file_size, content_hash, note_type, status, confidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         let mut insert_fts =
             tx.prepare("INSERT INTO notes_fts (rel_path, title, body) VALUES (?1, ?2, ?3)")?;
-        for (rel, title, mtime, file_size, hash, ntype, status, confidence, body) in &changed_notes {
+        for (rel, title, mtime, mtime_ns, file_size, hash, ntype, status, confidence, body) in
+            &changed_notes
+        {
             if !force_full_fts {
                 del_fts.execute(params![rel])?;
             }
-            insert_meta.execute(params![rel, title, mtime, file_size, hash, ntype, status, confidence])?;
+            insert_meta.execute(params![
+                rel, title, mtime, mtime_ns, file_size, hash, ntype, status, confidence
+            ])?;
             insert_fts.execute(params![rel, title, body])?;
         }
     }
@@ -1358,7 +1410,7 @@ pub fn index_vault_hybrid(
     }
     if force_full_fts {
         let _ = tx.execute(
-            "INSERT OR REPLACE INTO index_state (key, value) VALUES ('schema_v', '3')",
+            "INSERT OR REPLACE INTO index_state (key, value) VALUES ('schema_v', '4')",
             [],
         );
     }
@@ -1374,7 +1426,7 @@ pub fn index_vault_hybrid(
             // Lookup pre-read changed bodies to avoid double-reading
             let changed_body_map: HashMap<&str, &str> = changed_notes
                 .iter()
-                .map(|c| (c.0.as_str(), c.8.as_str()))
+                .map(|c| (c.0.as_str(), c.9.as_str()))
                 .collect();
             for (rel, full_path, title, hash) in &all_md_candidates {
                 let already_fresh = existing_vecs
@@ -2585,25 +2637,24 @@ pub fn build_knowledge_graph(vault_path: &Path) -> KnowledgeGraph {
     build_knowledge_graph_with_health(vault_path).0
 }
 
-pub fn find_backlinks(vault_path: &Path, target_rel: &str) -> BacklinksReport {
-    let graph = build_knowledge_graph(vault_path);
+pub fn backlinks_from_graph(graph: &KnowledgeGraph, target_rel: &str) -> BacklinksReport {
     let mut outgoing = Vec::new();
     let mut incoming = Vec::new();
     let mut superseded_by = None;
     let mut supersedes = Vec::new();
 
-    for e in graph.edges {
+    for e in &graph.edges {
         if e.source == target_rel {
             if e.kind == "supersedes" {
-                superseded_by = Some(e.target);
+                superseded_by = Some(e.target.clone());
             } else {
-                outgoing.push(e.target);
+                outgoing.push(e.target.clone());
             }
         } else if e.target == target_rel {
             if e.kind == "supersedes" {
-                supersedes.push(e.source);
+                supersedes.push(e.source.clone());
             } else {
-                incoming.push(e.source);
+                incoming.push(e.source.clone());
             }
         }
     }
@@ -2615,6 +2666,11 @@ pub fn find_backlinks(vault_path: &Path, target_rel: &str) -> BacklinksReport {
         superseded_by,
         supersedes,
     }
+}
+
+pub fn find_backlinks(vault_path: &Path, target_rel: &str) -> BacklinksReport {
+    let graph = build_knowledge_graph(vault_path);
+    backlinks_from_graph(&graph, target_rel)
 }
 
 /// Real stdio MCP JSON-RPC session: initialize -> tools/list (and optional tools/call).
@@ -2976,6 +3032,991 @@ fn clean_snippet_preview(raw: &str) -> String {
         .chars()
         .take(185)
         .collect()
+}
+
+// =============================================================================
+// HIGH-THROUGHPUT IN-MEMORY HOT MCP ENGINE (Sub-millisecond search/read/status)
+// =============================================================================
+
+#[derive(Debug, Clone)]
+struct HotNoteVecEntry {
+    rel_path: String,
+    title: String,
+    status: String,
+    mtime: i64,
+    confidence: String,
+    snippet: String,
+    offset: usize,
+}
+
+#[derive(Debug, Clone)]
+struct HotListEntry {
+    rel_path: String,
+    note_type: String,
+    status: String,
+    confidence: String,
+    title: String,
+    superseded_by: String,
+    updated_at_ms: i64,
+    body_hash: String,
+}
+
+#[derive(Debug, Clone)]
+struct HotVaultSnapshot {
+    vault_fp: String,
+    loaded_at: Instant,
+    active_model: Option<String>,
+    dim: usize,
+    flat_vectors: Vec<f32>,
+    vec_meta: Vec<HotNoteVecEntry>,
+    status_text: String,
+    list_entries: Vec<HotListEntry>,
+    graph: KnowledgeGraph,
+    /// `(mtime_ns, len) -> (snippet, body_hash)` reused across rebuilds so unchanged files skip disk reads
+    file_digest_cache: HashMap<String, (u128, u64, String, String)>,
+}
+
+struct SqliteSnapshotRows {
+    total_notes: usize,
+    total_vectors: usize,
+    raw_vecs: Vec<(String, Vec<u8>, String, String, i64, String)>,
+}
+
+enum AsyncDbJob {
+    Telemetry {
+        tool: String,
+        mode: String,
+        target: String,
+        hits: usize,
+        latency_ms: u64,
+        chars_returned: usize,
+        read_path: Option<String>,
+        hit_paths: Vec<String>,
+    },
+    PersistQueryEmbed {
+        query_key: String,
+        model: String,
+        vec: Vec<f32>,
+    },
+}
+
+struct CachedReadFile {
+    mtime_ns: u128,
+    len: u64,
+    content: Arc<String>,
+}
+
+/// Persistent long-lived MCP query engine eliminating per-request disk WalkDir, SQLite reopens,
+/// BLOB vector deserialization, semantic preview disk reads, and synchronous telemetry commits.
+pub struct HotMcpEngine {
+    vault_path: PathBuf,
+    index_dir: PathBuf,
+    ollama_url: String,
+    embed_model: String,
+    read_conn: Mutex<Option<Connection>>,
+    snapshot: RwLock<Arc<HotVaultSnapshot>>,
+    query_vec_cache: RwLock<HashMap<String, Vec<f32>>>,
+    file_read_cache: RwLock<HashMap<String, CachedReadFile>>,
+    async_tx: mpsc::SyncSender<AsyncDbJob>,
+    watcher_active: AtomicBool,
+}
+
+impl HotMcpEngine {
+    pub fn new(
+        vault_path: PathBuf,
+        index_dir: PathBuf,
+        ollama_url: String,
+        embed_model: String,
+    ) -> Arc<Self> {
+        let _ = fs::create_dir_all(&index_dir);
+        let db_path = index_dir.join("memorydeck_fts5.db");
+        let _ = index_vault_hybrid_if_changed(
+            &vault_path,
+            &index_dir,
+            Some(&ollama_url),
+            Some(&embed_model),
+        );
+
+        let open_or_recover_db = |path: &Path| -> Option<Connection> {
+            match open_sqlite_conn(path).and_then(|c| ensure_sqlite_schema(&c).map(|_| c).map_err(|_| rusqlite::Error::InvalidQuery)) {
+                Ok(c) => Some(c),
+                Err(_) => {
+                    // Auto-recover corrupt/truncated local FTS5 cache DB cleanly without losing Markdown files
+                    let _ = fs::remove_file(path);
+                    let _ = fs::remove_file(path.with_extension("db-wal"));
+                    let _ = fs::remove_file(path.with_extension("db-shm"));
+                    open_sqlite_conn(path).ok().and_then(|c| {
+                        ensure_sqlite_schema(&c).ok()?;
+                        Some(c)
+                    })
+                }
+            }
+        };
+
+        let conn_opt = open_or_recover_db(&db_path);
+        let ol_initial = detect_ollama_status(&index_dir, &ollama_url, &embed_model);
+        let initial_rows = Self::fetch_sqlite_rows(conn_opt.as_ref(), ol_initial.active_model.as_deref());
+
+        let mut initial_q_cache: HashMap<String, Vec<f32>> = HashMap::new();
+        if let Some(ref conn) = conn_opt {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT query_key, vector FROM query_embed_cache ORDER BY used_at DESC LIMIT 256",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+                }) {
+                    for (k, blob) in rows.flatten() {
+                        let v = blob_to_vec(&blob);
+                        if !v.is_empty() {
+                            initial_q_cache.insert(k, v);
+                        }
+                    }
+                }
+            }
+        }
+
+        let initial_snap = Self::build_snapshot_from_rows(
+            &vault_path,
+            ol_initial.active_model,
+            initial_rows,
+            None,
+        );
+
+        let (async_tx, async_rx) = mpsc::sync_channel::<AsyncDbJob>(512);
+        let writer_db_path = db_path.clone();
+        let _ = thread::Builder::new()
+            .name("memorydeck-mcp-telemetry".to_string())
+            .spawn(move || {
+                let mut conn_slot: Option<Connection> = open_sqlite_conn(&writer_db_path)
+                    .ok()
+                    .map(|c| {
+                        let _ = ensure_sqlite_schema(&c);
+                        c
+                    });
+                while let Ok(job) = async_rx.recv() {
+                    if conn_slot.is_none() {
+                        conn_slot = open_sqlite_conn(&writer_db_path).ok().map(|c| {
+                            let _ = ensure_sqlite_schema(&c);
+                            c
+                        });
+                    }
+                    let Some(ref mut conn) = conn_slot else {
+                        continue;
+                    };
+                    let ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    match job {
+                        AsyncDbJob::Telemetry {
+                            tool,
+                            mode,
+                            target,
+                            hits,
+                            latency_ms,
+                            chars_returned,
+                            read_path,
+                            hit_paths,
+                        } => {
+                            let safe_target: String = target.chars().take(120).collect();
+                            if let Ok(tx) = conn.transaction() {
+                                let _ = tx.execute(
+                                    "INSERT INTO mcp_events (ts, tool, mode, target, hits, latency_ms, chars_returned)
+                                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                    params![
+                                        ts,
+                                        tool,
+                                        mode,
+                                        safe_target,
+                                        hits as i64,
+                                        latency_ms as i64,
+                                        chars_returned as i64
+                                    ],
+                                );
+                                let _ = tx.execute(
+                                    "DELETE FROM mcp_events WHERE id NOT IN (SELECT id FROM mcp_events ORDER BY id DESC LIMIT 200)",
+                                    [],
+                                );
+                                if let Some(rp) = read_path
+                                    .as_deref()
+                                    .map(|s| s.trim().trim_start_matches("./"))
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let _ = tx.execute(
+                                        "INSERT INTO note_access_stats (rel_path, read_count, find_hit_count, first_seen_at, last_read_at, last_hit_at)
+                                         VALUES (?1, 1, 0, ?2, ?2, 0)
+                                         ON CONFLICT(rel_path) DO UPDATE SET
+                                           read_count = read_count + 1,
+                                           first_seen_at = CASE WHEN first_seen_at = 0 THEN ?2 ELSE first_seen_at END,
+                                           last_read_at = ?2",
+                                        params![rp, ts],
+                                    );
+                                }
+                                if !hit_paths.is_empty() {
+                                    if let Ok(mut stmt) = tx.prepare(
+                                        "INSERT INTO note_access_stats (rel_path, read_count, find_hit_count, first_seen_at, last_read_at, last_hit_at)
+                                         VALUES (?1, 0, 1, ?2, 0, ?2)
+                                         ON CONFLICT(rel_path) DO UPDATE SET
+                                           find_hit_count = find_hit_count + 1,
+                                           first_seen_at = CASE WHEN first_seen_at = 0 THEN ?2 ELSE first_seen_at END,
+                                           last_hit_at = ?2",
+                                    ) {
+                                        for hp in &hit_paths {
+                                            let clean = hp.trim().trim_start_matches("./");
+                                            if !clean.is_empty() {
+                                                let _ = stmt.execute(params![clean, ts]);
+                                            }
+                                        }
+                                    }
+                                }
+                                let _ = tx.commit();
+                            }
+                        }
+                        AsyncDbJob::PersistQueryEmbed {
+                            query_key,
+                            model,
+                            vec,
+                        } => {
+                            let _ = conn.execute(
+                                "INSERT OR REPLACE INTO query_embed_cache (query_key, model, vector, used_at) VALUES (?1, ?2, ?3, ?4)",
+                                params![query_key, model, vec_to_blob(&vec), ts],
+                            );
+                            let _ = conn.execute(
+                                "DELETE FROM query_embed_cache WHERE query_key NOT IN (SELECT query_key FROM query_embed_cache ORDER BY used_at DESC LIMIT 256)",
+                                [],
+                            );
+                        }
+                    }
+                }
+            });
+
+        Arc::new(Self {
+            vault_path,
+            index_dir,
+            ollama_url,
+            embed_model,
+            read_conn: Mutex::new(conn_opt),
+            snapshot: RwLock::new(Arc::new(initial_snap)),
+            query_vec_cache: RwLock::new(initial_q_cache),
+            file_read_cache: RwLock::new(HashMap::new()),
+            async_tx,
+            watcher_active: AtomicBool::new(false),
+        })
+    }
+
+    /// Start background 1-second vault fingerprint watcher + one-shot Ollama Metal warmup.
+    pub fn start_background_watcher(self: &Arc<Self>) {
+        if self.watcher_active.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Warm local Ollama embedding model once asynchronously so first semantic query avoids cold-load stall
+        let warm_url = self.ollama_url.clone();
+        let warm_pref = self.embed_model.clone();
+        let warm_idx = self.index_dir.clone();
+        let _ = thread::Builder::new()
+            .name("memorydeck-ollama-warm".to_string())
+            .spawn(move || {
+                let st = detect_ollama_status(&warm_idx, &warm_url, &warm_pref);
+                if let Some(model) = st.active_model {
+                    let _ = ollama_embed_text(&warm_url, &model, "memorydeck warmup");
+                }
+            });
+
+        let eng = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name("memorydeck-hot-watcher".to_string())
+            .spawn(move || loop {
+                thread::sleep(Duration::from_secs(1));
+                let cur_fp = compute_vault_fingerprint(&eng.vault_path);
+                let prev_fp = eng
+                    .snapshot
+                    .read()
+                    .ok()
+                    .map(|s| s.vault_fp.clone())
+                    .unwrap_or_default();
+                if cur_fp != prev_fp {
+                    eng.refresh_now();
+                }
+            });
+    }
+
+    /// Fetch counts and raw embedding rows under `read_conn` lock so the mutex is released
+    /// BEFORE any disk I/O, Ollama HTTP probes, or knowledge graph computation.
+    fn fetch_sqlite_rows(
+        conn_opt: Option<&Connection>,
+        active_model: Option<&str>,
+    ) -> SqliteSnapshotRows {
+        let mut total_notes = 0usize;
+        let mut total_vectors = 0usize;
+        let mut raw_vecs = Vec::new();
+        if let Some(conn) = conn_opt {
+            total_notes = conn
+                .query_row("SELECT COUNT(*) FROM notes_meta", [], |r| r.get::<_, i64>(0))
+                .unwrap_or(0) as usize;
+            total_vectors = conn
+                .query_row("SELECT COUNT(*) FROM notes_embeddings", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0) as usize;
+            if let Some(model) = active_model {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT e.rel_path, e.vector, COALESCE(m.title, e.rel_path), COALESCE(m.status, 'active'), COALESCE(m.mtime, 0), COALESCE(m.confidence, '')
+                     FROM notes_embeddings e
+                     LEFT JOIN notes_meta m ON m.rel_path = e.rel_path
+                     WHERE e.model = ?1",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![model], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Vec<u8>>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, i64>(4).unwrap_or(0),
+                            r.get::<_, String>(5)?,
+                        ))
+                    }) {
+                        raw_vecs.extend(rows.flatten());
+                    }
+                }
+            }
+        }
+        SqliteSnapshotRows {
+            total_notes,
+            total_vectors,
+            raw_vecs,
+        }
+    }
+
+    fn build_snapshot_from_rows(
+        vault_path: &Path,
+        active_model: Option<String>,
+        rows: SqliteSnapshotRows,
+        prev_digests: Option<&HashMap<String, (u128, u64, String, String)>>,
+    ) -> HotVaultSnapshot {
+        let vault_fp = compute_vault_fingerprint(vault_path);
+        let mut file_digest_cache: HashMap<String, (u128, u64, String, String)> = HashMap::new();
+
+        let mut get_or_extract = |rel: &str, title: &str| -> (String, String, i64) {
+            let full = vault_path.join(rel);
+            let meta = fs::metadata(&full).ok();
+            let dur = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .unwrap_or_default();
+            let mtime_ns = dur.as_nanos();
+            let updated_at_ms = dur.as_millis() as i64;
+            let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+
+            if let Some((pm, pl, snip, hash)) = file_digest_cache.get(rel) {
+                if *pm == mtime_ns && *pl == len {
+                    return (snip.clone(), hash.clone(), updated_at_ms);
+                }
+            }
+            if let Some(prev) = prev_digests {
+                if let Some((pm, pl, snip, hash)) = prev.get(rel) {
+                    if *pm == mtime_ns && *pl == len {
+                        file_digest_cache
+                            .insert(rel.to_string(), (mtime_ns, len, snip.clone(), hash.clone()));
+                        return (snip.clone(), hash.clone(), updated_at_ms);
+                    }
+                }
+            }
+            let raw = fs::read_to_string(&full).unwrap_or_default();
+            let (_, body_raw) = parse_frontmatter(&raw);
+            let preview: String = body_raw
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty() && !l.starts_with("---"))
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let snippet = clean_snippet_preview(&preview);
+            let norm_body = crate::cloud_sync::normalize_note_body_for_sync(&body_raw, title);
+            let body_hash = crate::mobile_vault::canonical_content_hash(&norm_body);
+            file_digest_cache.insert(
+                rel.to_string(),
+                (mtime_ns, len, snippet.clone(), body_hash.clone()),
+            );
+            (snippet, body_hash, updated_at_ms)
+        };
+
+        let mut dim = 0usize;
+        let mut flat_vectors: Vec<f32> = Vec::new();
+        let mut vec_meta: Vec<HotNoteVecEntry> = Vec::with_capacity(rows.raw_vecs.len());
+        for (rel, blob, title, status, mtime, confidence) in rows.raw_vecs {
+            let v = blob_to_vec(&blob);
+            if v.is_empty() {
+                continue;
+            }
+            if dim == 0 {
+                dim = v.len();
+            }
+            if v.len() != dim {
+                continue;
+            }
+            let (snippet, _, _) = get_or_extract(&rel, &title);
+            let offset = flat_vectors.len();
+            flat_vectors.extend_from_slice(&v);
+            vec_meta.push(HotNoteVecEntry {
+                rel_path: rel,
+                title,
+                status,
+                mtime,
+                confidence,
+                snippet,
+                offset,
+            });
+        }
+
+        // Precompute status string & cache KnowledgeGraph for O(1) backlinks
+        let b = crate::manifest::load_manifest(vault_path)
+            .ok()
+            .map(|m| crate::vault::compute_budget_metrics(vault_path, &m));
+        let (graph, broken, orphans) = build_knowledge_graph_with_health(vault_path);
+        let budget_str = b
+            .map(|bm| {
+                format!(
+                    "AGENTS:{}L/~{}t MEM:{}/{} USR:{}/{}",
+                    bm.agents_md_lines,
+                    bm.agents_md_tokens_est,
+                    bm.hermes_memory_chars,
+                    bm.hermes_memory_limit,
+                    bm.hermes_user_chars,
+                    bm.hermes_user_limit
+                )
+            })
+            .unwrap_or_default();
+        let status_text = format!(
+            "notes:{} vec:{}/{} model:{} broken:{} orphans:{} | {}",
+            rows.total_notes,
+            rows.total_vectors,
+            rows.total_notes,
+            active_model.as_deref().unwrap_or("fts5-only"),
+            broken.len(),
+            orphans.len(),
+            budget_str
+        );
+
+        let mut combined = crate::vault::scan_memory_notes(vault_path).unwrap_or_default();
+        combined.extend(crate::vault::scan_sources(vault_path).unwrap_or_default());
+        combined.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+        let list_entries: Vec<HotListEntry> = combined
+            .into_iter()
+            .map(|n| {
+                let (_, body_hash, updated_at_ms) = get_or_extract(&n.rel_path, &n.title);
+                HotListEntry {
+                    rel_path: n.rel_path,
+                    note_type: n.note_type,
+                    status: n.status,
+                    confidence: n.confidence,
+                    title: n.title,
+                    superseded_by: n.superseded_by,
+                    updated_at_ms,
+                    body_hash,
+                }
+            })
+            .collect();
+
+        HotVaultSnapshot {
+            vault_fp,
+            loaded_at: Instant::now(),
+            active_model,
+            dim,
+            flat_vectors,
+            vec_meta,
+            status_text,
+            list_entries,
+            graph,
+            file_digest_cache,
+        }
+    }
+
+    /// Synchronously reindex changed files and swap in a fresh immutable in-memory snapshot.
+    /// Holds `read_conn` ONLY for fast SQLite row extraction — releases mutex before any disk/HTTP work.
+    pub fn refresh_now(&self) {
+        let _ = index_vault_hybrid_if_changed(
+            &self.vault_path,
+            &self.index_dir,
+            Some(&self.ollama_url),
+            Some(&self.embed_model),
+        );
+        let ol = detect_ollama_status(&self.index_dir, &self.ollama_url, &self.embed_model);
+        let db_path = self.index_dir.join("memorydeck_fts5.db");
+        let rows = if let Ok(mut guard) = self.read_conn.lock() {
+            if guard.is_none() {
+                *guard = open_sqlite_conn(&db_path).ok().map(|c| {
+                    let _ = ensure_sqlite_schema(&c);
+                    c
+                });
+            }
+            Self::fetch_sqlite_rows(guard.as_ref(), ol.active_model.as_deref())
+        } else {
+            SqliteSnapshotRows {
+                total_notes: ol.indexed_notes,
+                total_vectors: ol.indexed_vectors,
+                raw_vecs: Vec::new(),
+            }
+        };
+        let prev_snap = self.snapshot.read().ok().map(|s| Arc::clone(&s));
+        let new_snap = Self::build_snapshot_from_rows(
+            &self.vault_path,
+            ol.active_model,
+            rows,
+            prev_snap.as_ref().map(|s| &s.file_digest_cache),
+        );
+        if let Ok(mut s) = self.snapshot.write() {
+            *s = Arc::new(new_snap);
+        }
+    }
+
+    pub fn backlinks_hot(&self, target_rel: &str) -> BacklinksReport {
+        self.maybe_refresh_if_no_watcher();
+        let clean = target_rel.trim().trim_start_matches("./");
+        if let Ok(snap) = self.snapshot.read() {
+            return backlinks_from_graph(&snap.graph, clean);
+        }
+        find_backlinks(&self.vault_path, clean)
+    }
+
+    fn maybe_refresh_if_no_watcher(&self) {
+        if self.watcher_active.load(Ordering::Acquire) {
+            return;
+        }
+        let stale = self
+            .snapshot
+            .read()
+            .ok()
+            .map(|s| s.loaded_at.elapsed() >= Duration::from_secs(2))
+            .unwrap_or(true);
+        if stale {
+            let cur_fp = compute_vault_fingerprint(&self.vault_path);
+            let prev_fp = self
+                .snapshot
+                .read()
+                .ok()
+                .map(|s| s.vault_fp.clone())
+                .unwrap_or_default();
+            if cur_fp != prev_fp {
+                self.refresh_now();
+            }
+        }
+    }
+
+    pub fn status_hot(&self) -> String {
+        self.maybe_refresh_if_no_watcher();
+        self.snapshot
+            .read()
+            .map(|s| s.status_text.clone())
+            .unwrap_or_else(|_| "notes:0".to_string())
+    }
+
+    pub fn list_hot(&self, folder_filter: Option<&str>, status_filter: Option<&str>) -> String {
+        self.maybe_refresh_if_no_watcher();
+        let Ok(snap) = self.snapshot.read() else {
+            return "0 notes".to_string();
+        };
+        let lines: Vec<String> = snap
+            .list_entries
+            .iter()
+            .filter(|n| status_filter.map(|s| n.status == s).unwrap_or(true))
+            .filter(|n| folder_filter.map(|f| n.rel_path.starts_with(f)).unwrap_or(true))
+            .map(|n| {
+                let sup = if n.superseded_by.is_empty() {
+                    String::new()
+                } else {
+                    format!(" -> {}", n.superseded_by)
+                };
+                let conf_tag = match n.confidence.as_str() {
+                    "confirmed" => "|✓",
+                    "hypothesis" => "|?",
+                    _ => "",
+                };
+                format!(
+                    "{} [{}|{}{}] {}{}",
+                    n.rel_path, n.note_type, n.status, conf_tag, n.title, sup
+                )
+            })
+            .collect();
+        if lines.is_empty() {
+            "0 notes".to_string()
+        } else {
+            lines.join("\n")
+        }
+    }
+
+    pub fn manifest_hot(&self, folder_filter: Option<&str>, status_filter: Option<&str>) -> String {
+        self.maybe_refresh_if_no_watcher();
+        let Ok(snap) = self.snapshot.read() else {
+            return "[]".to_string();
+        };
+        let items: Vec<JsonValue> = snap
+            .list_entries
+            .iter()
+            .filter(|n| status_filter.map(|s| n.status == s).unwrap_or(true))
+            .filter(|n| folder_filter.map(|f| n.rel_path.starts_with(f)).unwrap_or(true))
+            .map(|n| {
+                json!({
+                    "relPath": n.rel_path,
+                    "kind": n.note_type,
+                    "status": n.status,
+                    "title": n.title,
+                    "updatedAtMs": n.updated_at_ms,
+                    "bodyHash": n.body_hash,
+                })
+            })
+            .collect();
+        serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Sub-millisecond cached Markdown read with strict symlink-escape validation and live mtime freshness check.
+    pub fn read_hot(
+        &self,
+        raw_rel_path: &str,
+        section: Option<&str>,
+        lines_range: Option<&str>,
+        max_chars: usize,
+    ) -> Result<String> {
+        let rel_path = raw_rel_path.trim().trim_start_matches("./");
+        let full = crate::vault::safe_vault_join(&self.vault_path, rel_path)?;
+        let meta = fs::metadata(&full)
+            .with_context(|| format!("Failed to read {}", full.display()))?;
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let len = meta.len();
+
+        let content_arc: Arc<String> = if len > 256 * 1024 {
+            Arc::new(
+                fs::read_to_string(&full)
+                    .with_context(|| format!("Failed to read {}", full.display()))?,
+            )
+        } else if let Ok(cache) = self.file_read_cache.read() {
+            if let Some(hit) = cache.get(rel_path) {
+                if hit.mtime_ns == mtime_ns && hit.len == len {
+                    Arc::clone(&hit.content)
+                } else {
+                    drop(cache);
+                    self.load_and_cache_file(rel_path, &full, mtime_ns, len)?
+                }
+            } else {
+                drop(cache);
+                self.load_and_cache_file(rel_path, &full, mtime_ns, len)?
+            }
+        } else {
+            Arc::new(
+                fs::read_to_string(&full)
+                    .with_context(|| format!("Failed to read {}", full.display()))?,
+            )
+        };
+
+        Ok(crate::vault::slice_vault_markdown(
+            &content_arc,
+            rel_path,
+            section,
+            lines_range,
+            max_chars,
+        ))
+    }
+
+    fn load_and_cache_file(
+        &self,
+        rel_path: &str,
+        full: &Path,
+        mtime_ns: u128,
+        len: u64,
+    ) -> Result<Arc<String>> {
+        let raw = fs::read_to_string(full)
+            .with_context(|| format!("Failed to read {}", full.display()))?;
+        let arc = Arc::new(raw);
+        if let Ok(mut cache) = self.file_read_cache.write() {
+            if cache.len() >= 256 && !cache.contains_key(rel_path) {
+                if let Some(first_k) = cache.keys().next().cloned() {
+                    cache.remove(&first_k);
+                }
+            }
+            cache.insert(
+                rel_path.to_string(),
+                CachedReadFile {
+                    mtime_ns,
+                    len,
+                    content: Arc::clone(&arc),
+                },
+            );
+        }
+        Ok(arc)
+    }
+
+    /// Sub-millisecond Hybrid RRF search over persistent WAL FTS5 + contiguous in-RAM flat f32 matrix.
+    pub fn search_hot(
+        &self,
+        query: &str,
+        limit: usize,
+        folder_filter: Option<&str>,
+        status_filter: Option<&str>,
+    ) -> Result<(String, Vec<VaultSearchHit>)> {
+        self.maybe_refresh_if_no_watcher();
+        let snap = self
+            .snapshot
+            .read()
+            .map(|s| Arc::clone(&s))
+            .map_err(|_| anyhow::anyhow!("HotMcpEngine snapshot lock poisoned"))?;
+
+        // 1. Keyword FTS5 BM25 on persistent warm SQLite connection (zero open/schema overhead)
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(|w| {
+                w.chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+                    .collect::<String>()
+            })
+            .filter(|w| !w.is_empty())
+            .map(|w| format!("\"{w}\"*"))
+            .collect();
+
+        let mut fts_ranks: HashMap<String, (usize, String, String, String, i64, String)> =
+            HashMap::new();
+        if !terms.is_empty() {
+            let query_variants: Vec<String> = if terms.len() > 1 {
+                vec![terms.join(" AND "), terms.join(" OR ")]
+            } else {
+                vec![terms[0].clone()]
+            };
+
+            let db_path = self.index_dir.join("memorydeck_fts5.db");
+            if let Ok(mut guard) = self.read_conn.lock() {
+                if guard.is_none() {
+                    *guard = open_sqlite_conn(&db_path).ok().map(|c| {
+                        let _ = ensure_sqlite_schema(&c);
+                        c
+                    });
+                }
+                if let Some(ref conn) = *guard {
+                    if let Ok(mut stmt) = conn.prepare_cached(
+                        "SELECT f.rel_path, f.title, snippet(notes_fts, 2, '[', ']', '…', 28) AS snip, m.status, COALESCE(m.mtime, 0), COALESCE(m.confidence, '')
+                         FROM notes_fts f
+                         LEFT JOIN notes_meta m ON m.rel_path = f.rel_path
+                         WHERE notes_fts MATCH ?1
+                         ORDER BY bm25(notes_fts, 1.0, 5.0, 1.0)
+                         LIMIT 35",
+                    ) {
+                        let mut rank = 1usize;
+                        for fts_query in query_variants {
+                            if let Ok(rows) = stmt.query_map(params![fts_query], |row| {
+                                Ok((
+                                    row.get::<_, String>(0)?,
+                                    row.get::<_, String>(1)?,
+                                    row.get::<_, String>(2)?,
+                                    row.get::<_, Option<String>>(3)?
+                                        .unwrap_or_else(|| "active".to_string()),
+                                    row.get::<_, i64>(4).unwrap_or(0),
+                                    row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                                ))
+                            }) {
+                                for (rel, title, snip, st, mtime, conf) in rows.flatten() {
+                                    if fts_ranks.contains_key(&rel) {
+                                        continue;
+                                    }
+                                    if let Some(ff) = folder_filter {
+                                        if !rel.starts_with(ff) {
+                                            continue;
+                                        }
+                                    }
+                                    if let Some(sf) = status_filter {
+                                        if st != sf {
+                                            continue;
+                                        }
+                                    }
+                                    fts_ranks.insert(rel, (rank, title, snip, st, mtime, conf));
+                                    rank += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Contiguous in-memory vector dot product (zero SQLite BLOB reads, zero Vec allocations, zero disk preview reads)
+        let mut vec_ranks: HashMap<String, (usize, f32, usize)> = HashMap::new();
+        let mut search_mode = "FTS5 BM25 (keyword)".to_string();
+
+        if snap.dim > 0 && !snap.vec_meta.is_empty() {
+            if let Some(ref model) = snap.active_model {
+                let q_key = format!("{}|{}", model, fnv1a_hex(query.trim()));
+                let cached_q = self
+                    .query_vec_cache
+                    .read()
+                    .ok()
+                    .and_then(|c| c.get(&q_key).cloned());
+                let q_vec_opt = if cached_q.is_some() {
+                    cached_q
+                } else if let Ok(v) = ollama_embed_text_with_timeout(
+                    &self.ollama_url,
+                    model,
+                    query,
+                    Duration::from_millis(2500),
+                ) {
+                    if let Ok(mut c) = self.query_vec_cache.write() {
+                        if c.len() >= 512 && !c.contains_key(&q_key) {
+                            if let Some(first_k) = c.keys().next().cloned() {
+                                c.remove(&first_k);
+                            }
+                        }
+                        c.insert(q_key.clone(), v.clone());
+                    }
+                    let _ = self.async_tx.try_send(AsyncDbJob::PersistQueryEmbed {
+                        query_key: q_key,
+                        model: model.clone(),
+                        vec: v.clone(),
+                    });
+                    Some(v)
+                } else {
+                    None
+                };
+
+                if let Some(ref q_vec) = q_vec_opt {
+                    if q_vec.len() == snap.dim {
+                        let mut scored: Vec<(usize, f32)> = Vec::with_capacity(snap.vec_meta.len());
+                        for (idx, meta) in snap.vec_meta.iter().enumerate() {
+                            if let Some(ff) = folder_filter {
+                                if !meta.rel_path.starts_with(ff) {
+                                    continue;
+                                }
+                            }
+                            if let Some(sf) = status_filter {
+                                if meta.status != sf {
+                                    continue;
+                                }
+                            }
+                            let slice = &snap.flat_vectors[meta.offset..meta.offset + snap.dim];
+                            let sim = dot_product(q_vec, slice);
+                            if sim >= 0.30 {
+                                scored.push((idx, sim));
+                            }
+                        }
+                        scored.sort_by(|a, b| {
+                            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        for (rank_idx, (meta_idx, sim)) in scored.into_iter().take(25).enumerate() {
+                            let rel = snap.vec_meta[meta_idx].rel_path.clone();
+                            vec_ranks.insert(rel, (rank_idx + 1, sim, meta_idx));
+                        }
+                        if !vec_ranks.is_empty() {
+                            search_mode = format!("Hybrid RRF (FTS5 + Ollama {model})");
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Reciprocal Rank Fusion (k = 60) with zero disk I/O
+        let mut all_paths: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for k in fts_ranks.keys() {
+            all_paths.insert(k.as_str());
+        }
+        for k in vec_ranks.keys() {
+            all_paths.insert(k.as_str());
+        }
+
+        let k_rrf = 60.0_f64;
+        let mut fused: Vec<VaultSearchHit> = Vec::with_capacity(all_paths.len());
+        for rel in all_paths {
+            let fts = fts_ranks.get(rel);
+            let vec = vec_ranks.get(rel);
+            let vec_meta_ref = vec.map(|&(_, _, idx)| &snap.vec_meta[idx]);
+
+            let mut rrf = 0.0_f64;
+            if let Some((r, _, _, _, _, _)) = fts {
+                rrf += 1.0 / (k_rrf + *r as f64);
+            }
+            if let Some((r, _, _)) = vec {
+                rrf += 1.0 / (k_rrf + *r as f64);
+            }
+            let note_status = fts
+                .map(|x| x.3.as_str())
+                .or_else(|| vec_meta_ref.map(|m| m.status.as_str()))
+                .unwrap_or("active");
+            let note_mtime = fts
+                .map(|x| x.4)
+                .or_else(|| vec_meta_ref.map(|m| m.mtime))
+                .unwrap_or(0);
+            let note_conf = fts
+                .map(|x| x.5.as_str())
+                .or_else(|| vec_meta_ref.map(|m| m.confidence.as_str()))
+                .unwrap_or("");
+
+            if status_filter.is_none() && note_status == "superseded" {
+                rrf *= 0.45;
+            } else if note_conf == "confirmed" {
+                rrf *= 1.03;
+            } else if note_conf == "hypothesis" {
+                rrf *= 0.92;
+            }
+            rrf += (note_mtime.max(0) as f64 / 2_000_000_000.0) * 0.00001;
+
+            let match_mode = match (fts.is_some(), vec.is_some()) {
+                (true, true) => "hybrid",
+                (true, false) => "fts5",
+                _ => "semantic",
+            };
+            let (title, snippet) = if let Some((_, t, s, _, _, _)) = fts {
+                (t.clone(), clean_snippet_preview(s))
+            } else if let Some(m) = vec_meta_ref {
+                (m.title.clone(), m.snippet.clone())
+            } else {
+                (rel.to_string(), String::new())
+            };
+
+            fused.push(VaultSearchHit {
+                rel_path: rel.to_string(),
+                title,
+                snippet,
+                score: (rrf * 1_000_000.0).round() / 1_000_000.0,
+                match_mode: match_mode.to_string(),
+                semantic_sim: vec.map(|(_, s, _)| (*s * 1000.0).round() / 1000.0),
+                confidence: note_conf.to_string(),
+            });
+        }
+
+        fused.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+        fused.truncate(limit);
+
+        Ok((search_mode, fused))
+    }
+
+    /// Non-blocking async telemetry dispatch (<1 microsecond on request thread).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_telemetry_async(
+        &self,
+        tool: &str,
+        mode: &str,
+        target: &str,
+        hits: usize,
+        latency_ms: u64,
+        chars_returned: usize,
+        read_path: Option<String>,
+        hit_paths: Vec<String>,
+    ) {
+        let _ = self.async_tx.try_send(AsyncDbJob::Telemetry {
+            tool: tool.to_string(),
+            mode: mode.to_string(),
+            target: target.to_string(),
+            hits,
+            latency_ms,
+            chars_returned,
+            read_path,
+            hit_paths,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -3461,5 +4502,84 @@ mod tests {
         let agents_md = fs::read_to_string(vault.join("AGENTS.md")).unwrap();
         let toks = crate::vault::estimate_tokens(&agents_md);
         assert!(toks <= 300, "Bootstrapped AGENTS.md exceeded 300 tokens: {toks}");
+    }
+
+    #[test]
+    fn test_hot_mcp_engine_cache_freshness_manifest_and_unrolled_dot() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let index = dir.path().join("index");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+
+        write_structured_memory_note_with_meta(
+            &vault,
+            "fact",
+            "quantum-latency",
+            "Quantum Latency Optimization",
+            "Contiguous flat vectors eliminate per-note allocations during hybrid search.",
+            "codex",
+            &["perf".to_string()],
+            None,
+            Some("confirmed"),
+            Some("benchmarked"),
+        )
+        .unwrap();
+
+        let engine = HotMcpEngine::new(
+            vault.clone(),
+            index.clone(),
+            "http://127.0.0.1:1".to_string(),
+            "nomic-embed-text".to_string(),
+        );
+
+        let st = engine.status_hot();
+        assert!(st.contains("notes:"), "status should include notes count: {st}");
+
+        let list = engine.list_hot(Some("02_memory/"), Some("active"));
+        assert!(list.contains("quantum-latency.md"), "list should contain note: {list}");
+
+        let manifest_raw = engine.manifest_hot(Some("02_memory/"), Some("active"));
+        let manifest_val: JsonValue = serde_json::from_str(&manifest_raw).unwrap();
+        let arr = manifest_val.as_array().unwrap();
+        assert!(arr.iter().any(|x| {
+            x["relPath"] == "02_memory/facts/quantum-latency.md"
+                && x["bodyHash"].as_str().map(|s| s.len() == 64).unwrap_or(false)
+        }));
+
+        let (_, hits) = engine
+            .search_hot("contiguous flat vectors", 5, None, None)
+            .unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].rel_path, "02_memory/facts/quantum-latency.md");
+
+        let read1 = engine
+            .read_hot("02_memory/facts/quantum-latency.md", None, Some("1-30"), 2400)
+            .unwrap();
+        assert!(read1.contains("Contiguous flat vectors"));
+
+        // External disk edit must immediately bust the mtime+size read cache without waiting for watcher
+        std::thread::sleep(Duration::from_millis(15));
+        append_to_vault_note(
+            &vault,
+            "02_memory/facts/quantum-latency.md",
+            "Updated externally with keep-alive pooling.",
+        )
+        .unwrap();
+        let read2 = engine
+            .read_hot("02_memory/facts/quantum-latency.md", None, None, 2400)
+            .unwrap();
+        assert!(read2.contains("Updated externally with keep-alive pooling."));
+
+        // Verify 4-way unrolled dot_product matches scalar across all remainder classes (0..9 + 768)
+        for len in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 768] {
+            let a: Vec<f32> = (0..len).map(|i| ((i as f32) * 0.13).sin()).collect();
+            let b: Vec<f32> = (0..len).map(|i| ((i as f32) * 0.29).cos()).collect();
+            let expected: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+            let got = dot_product(&a, &b);
+            assert!(
+                (got - expected).abs() < 1e-4,
+                "dot_product mismatch for len={len}: got {got} expected {expected}"
+            );
+        }
     }
 }

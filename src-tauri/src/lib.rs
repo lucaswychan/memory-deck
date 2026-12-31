@@ -16,6 +16,7 @@ pub mod mobile_commands;
 pub mod mobile_vault;
 pub mod oauth;
 pub mod sync_git;
+pub mod tunnel;
 pub mod updater;
 pub mod vault;
 #[cfg(all(feature = "desktop", not(any(target_os = "ios", target_os = "android"))))]
@@ -426,6 +427,10 @@ pub fn run() {
             commands::connect_cloud_mcp_cmd,
             commands::disconnect_cloud_mcp_cmd,
             commands::sync_cloud_bidirectional_cmd,
+            commands::get_direct_tunnel_status_cmd,
+            commands::setup_cloudflare_named_tunnel_cmd,
+            commands::setup_tailscale_funnel_cmd,
+            commands::disconnect_direct_tunnel_cmd,
             commands::check_for_updates_cmd,
             commands::install_app_update_cmd,
             commands::quit_app_cmd,

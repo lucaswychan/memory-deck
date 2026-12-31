@@ -732,7 +732,7 @@ fn upsert_sync_state(conn: &Connection, rel_path: &str, local_hash: &str, cloud_
     );
 }
 
-fn normalize_note_body_for_sync(raw_body: &str, title: &str) -> String {
+pub fn normalize_note_body_for_sync(raw_body: &str, title: &str) -> String {
     let mut trimmed = raw_body.trim();
     let title_trimmed = title.trim();
     // Loop so normalization is strictly idempotent even if a remote client embeds duplicate `# Title`

@@ -10,6 +10,7 @@ import type {
   CloudSyncReport,
   DashboardSnapshot,
   DevicesOverview,
+  DirectTunnelStatus,
   DreamAgentModelsResult,
   DreamApplyResult,
   DreamBrief,
@@ -192,6 +193,11 @@ export const api = {
     }),
   disconnectCloudMcp: () => invoke<SyncReport>("disconnect_cloud_mcp_cmd"),
   syncCloudBidirectional: () => invoke<CloudSyncReport>("sync_cloud_bidirectional_cmd"),
+  getDirectTunnelStatus: () => invoke<DirectTunnelStatus>("get_direct_tunnel_status_cmd"),
+  setupCloudflareNamedTunnel: (hostname: string, token: string) =>
+    invoke<DirectTunnelStatus>("setup_cloudflare_named_tunnel_cmd", { hostname, token }),
+  setupTailscaleFunnel: () => invoke<DirectTunnelStatus>("setup_tailscale_funnel_cmd"),
+  disconnectDirectTunnel: () => invoke<DirectTunnelStatus>("disconnect_direct_tunnel_cmd"),
   checkForUpdates: (force = false) =>
     invoke<UpdateInfo>("check_for_updates_cmd", { force }),
   installAppUpdate: () => invoke<UpdateInstallResult>("install_app_update_cmd"),

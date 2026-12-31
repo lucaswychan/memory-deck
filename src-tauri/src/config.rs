@@ -199,23 +199,28 @@ pub fn detect_hostname() -> String {
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
-        if let Ok(out) = Command::new("scutil").args(["--get", "LocalHostName"]).output() {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return s;
+        static HOSTNAME_CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        HOSTNAME_CACHE
+            .get_or_init(|| {
+                if let Ok(out) = Command::new("scutil").args(["--get", "LocalHostName"]).output() {
+                    if out.status.success() {
+                        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !s.is_empty() {
+                            return s;
+                        }
+                    }
                 }
-            }
-        }
-        if let Ok(out) = Command::new("hostname").arg("-s").output() {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return s;
+                if let Ok(out) = Command::new("hostname").arg("-s").output() {
+                    if out.status.success() {
+                        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !s.is_empty() {
+                            return s;
+                        }
+                    }
                 }
-            }
-        }
-        "mac-node".to_string()
+                "mac-node".to_string()
+            })
+            .clone()
     }
 }
 

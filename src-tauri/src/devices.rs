@@ -101,6 +101,10 @@ pub struct RemoteTunnelInfo {
     pub cloud_mcp_url: Option<String>,
     #[serde(default)]
     pub mobile_app_url: Option<String>,
+    #[serde(default)]
+    pub tunnel_kind: String,
+    #[serde(default)]
+    pub allowed_host: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +119,8 @@ pub struct DevicesOverview {
     pub devices: Vec<LinkedDevice>,
     pub cloud_clients: Vec<CloudClientConnection>,
     pub remote_tunnel: RemoteTunnelInfo,
+    #[serde(default)]
+    pub direct_tunnel: Option<crate::tunnel::DirectTunnelStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -676,7 +682,7 @@ fn read_tail_string(path: &Path, max_bytes: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).to_string())
 }
 
-pub fn probe_remote_tunnel() -> RemoteTunnelInfo {
+pub fn probe_remote_tunnel_with_direct() -> (RemoteTunnelInfo, crate::tunnel::DirectTunnelStatus) {
     let mut http_mcp_running = false;
     let mut oauth_enabled = false;
     if let Ok(resp) = local_http::get_json(
@@ -693,7 +699,29 @@ pub fn probe_remote_tunnel() -> RemoteTunnelInfo {
         }
     }
 
-    // Match ONLY a cloudflared tunnel targeting MemoryDeck's 7842 HTTP MCP server (avoid unrelated tunnels)
+    // 1. Prefer configured permanent Direct Mac Tunnel (Cloudflare Named Tunnel or Tailscale Funnel)
+    let direct = crate::tunnel::probe_direct_tunnel_status();
+    if direct.provider != "none" && direct.hostname.is_some() {
+        let info = RemoteTunnelInfo {
+            http_mcp_running,
+            port: 7842,
+            tunnel_running: direct.running,
+            public_url: direct.mcp_url.clone(),
+            oauth_enabled,
+            cloud_mcp_active: false,
+            cloud_mcp_url: None,
+            mobile_app_url: direct.mobile_app_url.clone(),
+            tunnel_kind: direct.provider.clone(),
+            allowed_host: if direct.host_locked {
+                direct.hostname.clone()
+            } else {
+                None
+            },
+        };
+        return (info, direct);
+    }
+
+    // 2. Fallback: Match ONLY a cloudflared quick tunnel targeting MemoryDeck's 7842 HTTP MCP server
     let tunnel_running = Command::new("/usr/bin/pgrep")
         .args(["-f", "cloudflared.*7842"])
         .output()
@@ -714,7 +742,7 @@ pub fn probe_remote_tunnel() -> RemoteTunnelInfo {
     let public_url = tunnel_base.as_ref().map(|b| format!("{b}/mcp"));
     let mobile_app_url = tunnel_base.as_ref().map(|b| format!("{b}/app"));
 
-    RemoteTunnelInfo {
+    let info = RemoteTunnelInfo {
         http_mcp_running,
         port: 7842,
         tunnel_running,
@@ -723,7 +751,18 @@ pub fn probe_remote_tunnel() -> RemoteTunnelInfo {
         cloud_mcp_active: false,
         cloud_mcp_url: None,
         mobile_app_url,
-    }
+        tunnel_kind: if tunnel_running {
+            "cloudflare_quick".to_string()
+        } else {
+            "none".to_string()
+        },
+        allowed_host: None,
+    };
+    (info, direct)
+}
+
+pub fn probe_remote_tunnel() -> RemoteTunnelInfo {
+    probe_remote_tunnel_with_direct().0
 }
 
 /// Overlay active Cloud Run MCP URL from manifest / local credentials onto `RemoteTunnelInfo`
@@ -767,23 +806,30 @@ pub fn get_devices_overview(
     let syncthing_url = cfg.syncthing_url.clone();
     let oauth_path = home_dir().join(".memorydeck/oauth_tokens.json");
 
-    let (st, raw_git_remote, remote_tunnel, cloud_clients) = std::thread::scope(|s| {
+    let (st, raw_git_remote, (remote_tunnel, direct_tunnel), cloud_clients) = std::thread::scope(|s| {
         let h_st = s.spawn(|| query_syncthing_status_for_vault(&syncthing_url, Some(&vault)));
         let h_git = s.spawn(|| read_vault_git_remote(&vault));
-        let h_tun = s.spawn(probe_remote_tunnel);
+        let h_tun = s.spawn(probe_remote_tunnel_with_direct);
         let h_oauth = s.spawn(|| read_cloud_clients_from_path(&oauth_path));
         (
             h_st.join().unwrap_or_else(|_| query_syncthing_status_for_vault(&syncthing_url, Some(&vault))),
             h_git.join().unwrap_or(None),
-            h_tun.join().unwrap_or(RemoteTunnelInfo {
-                http_mcp_running: false,
-                port: 7842,
-                tunnel_running: false,
-                public_url: None,
-                oauth_enabled: false,
-                cloud_mcp_active: false,
-                cloud_mcp_url: None,
-                mobile_app_url: None,
+            h_tun.join().unwrap_or_else(|_| {
+                (
+                    RemoteTunnelInfo {
+                        http_mcp_running: false,
+                        port: 7842,
+                        tunnel_running: false,
+                        public_url: None,
+                        oauth_enabled: false,
+                        cloud_mcp_active: false,
+                        cloud_mcp_url: None,
+                        mobile_app_url: None,
+                        tunnel_kind: "none".to_string(),
+                        allowed_host: None,
+                    },
+                    crate::tunnel::probe_direct_tunnel_status(),
+                )
             }),
             h_oauth.join().unwrap_or_default(),
         )
@@ -995,6 +1041,7 @@ pub fn get_devices_overview(
         devices,
         cloud_clients,
         remote_tunnel,
+        direct_tunnel: Some(direct_tunnel),
     }
 }
 
@@ -1742,6 +1789,8 @@ mod tests {
             cloud_mcp_active: false,
             cloud_mcp_url: None,
             mobile_app_url: Some("https://old-tunnel.trycloudflare.com/app".to_string()),
+            tunnel_kind: "cloudflare_quick".to_string(),
+            allowed_host: None,
         };
         let resolved = apply_active_cloud_mcp_to_tunnel(legacy_tunnel, &cloud_manifest);
         assert!(resolved.cloud_mcp_active);

@@ -7,41 +7,98 @@
 use chrono::Local;
 use memorydeck_lib::{
     config::{default_index_dir, detect_hostname, home_dir},
-    manifest::load_manifest,
     mcp::{
-        append_to_vault_note_with_meta, build_knowledge_graph_with_health, detect_ollama_status,
-        find_backlinks, index_vault_hybrid_if_changed, mcp_tool_definitions,
-        record_mcp_event_with_paths, search_vault_hybrid, write_structured_memory_note_with_meta,
-        MCP_INSTRUCTIONS,
+        append_to_vault_note_with_meta, index_vault_hybrid_if_changed, mcp_tool_definitions,
+        write_structured_memory_note_with_meta, HotMcpEngine, MCP_INSTRUCTIONS,
     },
     mobile_vault::{
         build_mobile_bundle, build_mobile_snapshot, delete_mobile_note, read_mobile_note,
         save_mobile_note, search_mobile_vault, MobileSaveRequest,
     },
     oauth::{base64_decode, ct_eq_secret, parse_form_urlencoded, OAuthStore},
-    vault::{
-        compute_budget_metrics, create_claim, read_vault_section_or_lines, release_claim,
-        scan_claims, scan_memory_notes, scan_sources, write_vault_file,
-    },
+    tunnel::{load_allowed_hosts, tunnel_config_path},
+    vault::{create_claim, release_claim, scan_claims, write_vault_file},
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MOBILE_PWA_HTML: &str = include_str!("../../assets/mobile.html");
 const MOBILE_ICON_PNG: &[u8] = include_bytes!("../../icons/128x128@2x.png");
 const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
-const MAX_CONCURRENT_HTTP_WORKERS: usize = 64;
+const MAX_CONCURRENT_HTTP_WORKERS: usize = 128;
+const MAX_KEEP_ALIVE_REQS: usize = 128;
+const KEEP_ALIVE_IDLE_SECS: u64 = 45;
+const REQUEST_WALL_CLOCK_SECS: u64 = 15;
 const MAX_MOBILE_AUTH_BODY: usize = 64 * 1024;
 const MAX_MOBILE_NOTE_BODY: usize = 512 * 1024;
 const MAX_MCP_BODY: usize = 4 * 1024 * 1024;
+
+/// Dynamic Host-header allowlist combining explicit `--allowed-host` flags with hot-reloaded
+/// `~/.memorydeck/tunnel.json` so Direct Mac Tunnel switches lock Host headers immediately.
+struct AllowedHostGuard {
+    static_hosts: Vec<String>,
+    cached: Mutex<(Option<SystemTime>, Vec<String>)>,
+}
+
+impl AllowedHostGuard {
+    fn new(static_hosts: Vec<String>) -> Self {
+        let initial_dynamic = load_allowed_hosts();
+        let initial_mtime = std::fs::metadata(tunnel_config_path())
+            .and_then(|m| m.modified())
+            .ok();
+        Self {
+            static_hosts: static_hosts
+                .into_iter()
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect(),
+            cached: Mutex::new((initial_mtime, initial_dynamic)),
+        }
+    }
+
+    /// Returns `Ok(Some(canonical_host))` when host-locked and matched, `Ok(None)` when unlocked,
+    /// or `Err(())` when host-locked and mismatched.
+    fn match_remote_host(&self, raw_host_header: &str) -> Result<Option<String>, ()> {
+        let Some(host_part) = parse_valid_host_authority(raw_host_header.trim()) else {
+            return Err(());
+        };
+        let norm_host = host_part.trim_end_matches('.').to_ascii_lowercase();
+        if norm_host.is_empty() {
+            return Err(());
+        }
+        let mut combined: Vec<String> = self.static_hosts.clone();
+        if let Ok(mut guard) = self.cached.lock() {
+            let cur_mtime = std::fs::metadata(tunnel_config_path())
+                .and_then(|m| m.modified())
+                .ok();
+            if cur_mtime != guard.0 {
+                guard.0 = cur_mtime;
+                guard.1 = load_allowed_hosts();
+            }
+            for h in &guard.1 {
+                if !combined.contains(h) {
+                    combined.push(h.clone());
+                }
+            }
+        }
+        if combined.is_empty() {
+            return Ok(None);
+        }
+        if let Some(matched) = combined.into_iter().find(|allowed| allowed == &norm_host) {
+            Ok(Some(matched))
+        } else {
+            Err(())
+        }
+    }
+}
 
 struct IpAttemptWindow {
     window_start: u64,
@@ -56,8 +113,7 @@ struct AuthRateLimiter {
 
 struct RateLimiterInner {
     per_ip: HashMap<String, IpAttemptWindow>,
-    global_window_start: u64,
-    global_failures: u32,
+    dcr_per_ip: HashMap<String, (u64, u32)>,
 }
 
 impl AuthRateLimiter {
@@ -65,8 +121,7 @@ impl AuthRateLimiter {
         Self {
             inner: Mutex::new(RateLimiterInner {
                 per_ip: HashMap::new(),
-                global_window_start: 0,
-                global_failures: 0,
+                dcr_per_ip: HashMap::new(),
             }),
         }
     }
@@ -78,19 +133,33 @@ impl AuthRateLimiter {
             .unwrap_or(0)
     }
 
-    /// Returns `Some(retry_after_secs)` if blocked, or `None` if allowed.
-    fn check(&self, ip: &str) -> Option<u64> {
+    /// Separate lightweight per-IP rate bucket for RFC 7591 DCR so scanners never lock out owner login.
+    fn check_and_count_dcr(&self, ip: &str) -> Option<u64> {
         let now = Self::now_secs();
         let Ok(mut st) = self.inner.lock() else {
             return None;
         };
-        if now.saturating_sub(st.global_window_start) >= 60 {
-            st.global_window_start = now;
-            st.global_failures = 0;
+        if st.dcr_per_ip.len() >= 1024 && !st.dcr_per_ip.contains_key(ip) {
+            st.dcr_per_ip.retain(|_, (ts, _)| now.saturating_sub(*ts) < 60);
         }
-        if st.global_failures >= 25 {
-            return Some(60u64.saturating_sub(now.saturating_sub(st.global_window_start)).max(5));
+        let entry = st.dcr_per_ip.entry(ip.to_string()).or_insert((now, 0));
+        if now.saturating_sub(entry.0) >= 60 {
+            entry.0 = now;
+            entry.1 = 0;
         }
+        if entry.1 >= 15 {
+            return Some(60u64.saturating_sub(now.saturating_sub(entry.0)).max(5));
+        }
+        entry.1 += 1;
+        None
+    }
+
+    /// Per-IP progressive lockout (never a global kill switch that an external scanner can use to DoS the Mac owner).
+    fn check(&self, ip: &str) -> Option<u64> {
+        let now = Self::now_secs();
+        let Ok(st) = self.inner.lock() else {
+            return None;
+        };
         if let Some(entry) = st.per_ip.get(ip) {
             if entry.locked_until > now {
                 return Some(entry.locked_until - now);
@@ -104,11 +173,6 @@ impl AuthRateLimiter {
         let Ok(mut st) = self.inner.lock() else {
             return None;
         };
-        if now.saturating_sub(st.global_window_start) >= 60 {
-            st.global_window_start = now;
-            st.global_failures = 0;
-        }
-        st.global_failures += 1;
 
         if st.per_ip.len() >= 1024 && !st.per_ip.contains_key(ip) {
             if let Some(oldest_k) = st
@@ -185,28 +249,64 @@ fn is_allowed_mobile_cors_origin(origin: &str, is_local_peer: bool) -> bool {
     false
 }
 
-fn is_valid_host_authority(host: &str) -> bool {
-    if host.is_empty() || host.len() > 255 {
-        return false;
+/// Strictly parse RFC 9110 Host header (`hostname[:port]` or `[ipv6][:port]`) and return the host portion.
+fn parse_valid_host_authority(authority: &str) -> Option<&str> {
+    let trimmed = authority.trim();
+    if trimmed.is_empty() || trimmed.len() > 255 {
+        return None;
     }
-    host.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
-    })
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let (ip6, after) = rest.split_once(']')?;
+        if ip6.is_empty()
+            || !ip6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return None;
+        }
+        if !after.is_empty() {
+            let port_str = after.strip_prefix(':')?;
+            let p: u16 = port_str.parse().ok()?;
+            if p == 0 {
+                return None;
+            }
+        }
+        return Some(ip6);
+    }
+    let (host, port_opt) = match trimmed.split_once(':') {
+        Some((h, p)) => {
+            if p.contains(':') {
+                return None;
+            }
+            (h, Some(p))
+        }
+        None => (trimmed, None),
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    if let Some(port_str) = port_opt {
+        let p: u16 = port_str.parse().ok()?;
+        if p == 0 {
+            return None;
+        }
+    }
+    Some(host)
 }
 
-fn host_without_port(authority: &str) -> &str {
-    if let Some(rest) = authority.strip_prefix('[') {
-        if let Some((ip6, _)) = rest.split_once(']') {
-            return ip6;
-        }
-        return authority;
-    }
-    authority.split(':').next().unwrap_or(authority)
+fn is_valid_host_authority(host: &str) -> bool {
+    parse_valid_host_authority(host).is_some()
 }
 
 fn is_exact_loopback_host(authority: &str) -> bool {
-    let h = host_without_port(authority.trim()).to_ascii_lowercase();
-    matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1")
+    let Some(h) = parse_valid_host_authority(authority) else {
+        return false;
+    };
+    matches!(h.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1")
 }
 
 fn redacted_log_path(norm_path: &str) -> &str {
@@ -260,10 +360,17 @@ struct CliOpts {
     port: u16,
     auth_token: Option<String>,
     remote_url: Option<String>,
+    allowed_hosts: Vec<String>,
 }
 
 fn parse_args() -> CliOpts {
     let args: Vec<String> = env::args().skip(1).collect();
+    let mut allowed_hosts: Vec<String> = env::var("MEMORYDECK_ALLOWED_HOSTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
     let mut opts = CliOpts {
         vault: env::var("MEMORYDECK_DIR")
             .map(PathBuf::from)
@@ -279,6 +386,7 @@ fn parse_args() -> CliOpts {
         port: 7842,
         auth_token: env::var("MEMORYDECK_HTTP_TOKEN").ok(),
         remote_url: env::var("MEMORYDECK_REMOTE_URL").ok(),
+        allowed_hosts: Vec::new(),
     };
 
     let mut i = 0;
@@ -317,9 +425,17 @@ fn parse_args() -> CliOpts {
                 opts.remote_url = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--allowed-host" if i + 1 < args.len() => {
+                let h = args[i + 1].trim().to_ascii_lowercase();
+                if !h.is_empty() && !allowed_hosts.contains(&h) {
+                    allowed_hosts.push(h);
+                }
+                i += 2;
+            }
             _ => i += 1,
         }
     }
+    opts.allowed_hosts = allowed_hosts;
     if opts.http_mode && opts.auth_token.as_deref().map(str::trim).unwrap_or("").is_empty() {
         let token_path = memorydeck_lib::config::state_dir().join("http_mcp_token");
         if let Ok(raw) = std::fs::read_to_string(&token_path) {
@@ -480,13 +596,15 @@ fn validate_mcp_readable_markdown_path(rel_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Value> {
+fn handle_jsonrpc(
+    req: &Value,
+    opts: &CliOpts,
+    engine: &HotMcpEngine,
+    allow_write: bool,
+) -> Option<Value> {
     let id_val = req.get("id")?.clone();
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let vault_path = &opts.vault;
-    let index_dir = &opts.index_dir;
-    let ollama_url = &opts.ollama_url;
-    let embed_model = &opts.embed_model;
 
     let response = match method {
         "initialize" => {
@@ -536,51 +654,25 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                         .unwrap_or("search");
                     match mode {
                         "list" => {
+                            tel_mode = "list".to_string();
                             let st_f = args.get("status").and_then(|v| v.as_str());
                             let folder_f = args.get("folder").and_then(|v| v.as_str());
-                            let mut combined = scan_memory_notes(vault_path).unwrap_or_default();
-                            combined.extend(scan_sources(vault_path).unwrap_or_default());
-                            combined.sort_by(|a, b| {
-                                b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id))
-                            });
-                            let lines: Vec<String> = combined
-                                .into_iter()
-                                .filter(|n| st_f.map(|s| n.status == s).unwrap_or(true))
-                                .filter(|n| {
-                                    folder_f
-                                        .map(|f| n.rel_path.starts_with(f))
-                                        .unwrap_or(true)
-                                })
-                                .map(|n| {
-                                    let sup = if n.superseded_by.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" -> {}", n.superseded_by)
-                                    };
-                                    let conf_tag = match n.confidence.as_str() {
-                                        "confirmed" => "|✓",
-                                        "hypothesis" => "|?",
-                                        _ => "",
-                                    };
-                                    format!(
-                                        "{} [{}|{}{}] {}{}",
-                                        n.rel_path, n.note_type, n.status, conf_tag, n.title, sup
-                                    )
-                                })
-                                .collect();
-                            if lines.is_empty() {
-                                Ok("0 notes".to_string())
-                            } else {
-                                Ok(lines.join("\n"))
-                            }
+                            Ok(engine.list_hot(folder_f, st_f))
+                        }
+                        "manifest" => {
+                            tel_mode = "manifest".to_string();
+                            let st_f = args.get("status").and_then(|v| v.as_str());
+                            let folder_f = args.get("folder").and_then(|v| v.as_str());
+                            Ok(engine.manifest_hot(folder_f, st_f))
                         }
                         "backlinks" => {
+                            tel_mode = "backlinks".to_string();
                             let rel = args
                                 .get("q")
                                 .or_else(|| args.get("rel_path"))
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
-                            let bl = find_backlinks(vault_path, rel);
+                            let bl = engine.backlinks_hot(rel);
                             let mut lines = vec![format!("path: {}", bl.rel_path)];
                             if !bl.incoming.is_empty() {
                                 lines.push(format!("in: {}", bl.incoming.join(", ")));
@@ -598,44 +690,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                         }
                         "status" => {
                             tel_mode = "status".to_string();
-                            let stats = index_vault_hybrid_if_changed(
-                                vault_path,
-                                index_dir,
-                                Some(ollama_url),
-                                Some(embed_model),
-                            );
-                            let ol = detect_ollama_status(index_dir, ollama_url, embed_model);
-                            let b = load_manifest(vault_path)
-                                .ok()
-                                .map(|m| compute_budget_metrics(vault_path, &m));
-                            let (_, broken, orphans) = build_knowledge_graph_with_health(vault_path);
-                            stats
-                                .map(|s| {
-                                    let budget_str = b
-                                        .map(|bm| {
-                                            format!(
-                                                "AGENTS:{}L/~{}t MEM:{}/{} USR:{}/{}",
-                                                bm.agents_md_lines,
-                                                bm.agents_md_tokens_est,
-                                                bm.hermes_memory_chars,
-                                                bm.hermes_memory_limit,
-                                                bm.hermes_user_chars,
-                                                bm.hermes_user_limit
-                                            )
-                                        })
-                                        .unwrap_or_default();
-                                    format!(
-                                        "notes:{} vec:{}/{} model:{} broken:{} orphans:{} | {}",
-                                        s.total_notes,
-                                        s.total_vectors,
-                                        ol.indexed_notes,
-                                        ol.active_model.as_deref().unwrap_or("fts5-only"),
-                                        broken.len(),
-                                        orphans.len(),
-                                        budget_str
-                                    )
-                                })
-                                .map_err(|e| e.to_string())
+                            Ok(engine.status_hot())
                         }
                         _ => {
                             let q = args
@@ -651,33 +706,20 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                                 .unwrap_or(5) as usize;
                             let folder = args.get("folder").and_then(|v| v.as_str());
                             let status = args.get("status").and_then(|v| v.as_str());
-                            let _ = index_vault_hybrid_if_changed(
-                                vault_path,
-                                index_dir,
-                                Some(ollama_url),
-                                Some(embed_model),
-                            );
-                            search_vault_hybrid(
-                                vault_path,
-                                index_dir,
-                                Some(ollama_url),
-                                Some(embed_model),
-                                q,
-                                k,
-                                folder,
-                                status,
-                            )
-                            .map(|(m, hits)| {
-                                tel_mode = if m.contains("Hybrid") {
-                                    "hybrid".to_string()
-                                } else {
-                                    "fts5".to_string()
-                                };
-                                tel_hits = hits.len();
-                                tel_hit_paths = hits.iter().map(|h| h.rel_path.clone()).collect();
-                                format_compact_hits(&m, &hits)
-                            })
-                            .map_err(|e| e.to_string())
+                            engine
+                                .search_hot(q, k, folder, status)
+                                .map(|(m, hits)| {
+                                    tel_mode = if m.contains("Hybrid") {
+                                        "hybrid".to_string()
+                                    } else {
+                                        "fts5".to_string()
+                                    };
+                                    tel_hits = hits.len();
+                                    tel_hit_paths =
+                                        hits.iter().map(|h| h.rel_path.clone()).collect();
+                                    format_compact_hits(&m, &hits)
+                                })
+                                .map_err(|e| e.to_string())
                         }
                     }
                 }
@@ -696,7 +738,8 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                         .and_then(|v| v.as_u64())
                         .unwrap_or(2400) as usize;
                     let res = validate_mcp_readable_markdown_path(rel).and_then(|_| {
-                        read_vault_section_or_lines(vault_path, rel, section, lines, max_chars)
+                        engine
+                            .read_hot(rel, section, lines, max_chars)
                             .map_err(|e| e.to_string())
                     });
                     if res.is_ok() && !rel.trim().is_empty() {
@@ -732,12 +775,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                             evidence,
                         )
                             .map(|rel| {
-                                let _ = index_vault_hybrid_if_changed(
-                                    vault_path,
-                                    index_dir,
-                                    Some(ollama_url),
-                                    Some(embed_model),
-                                );
+                                engine.refresh_now();
                                 format!("ok appended {rel}")
                             })
                             .map_err(|e| e.to_string())
@@ -792,7 +830,10 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                             let date = Local::now().format("%Y_%m_%d").to_string();
                             let rel = format!("05_journals/{host}/{clean_agent}/{date}_{clean_slug}.md");
                             write_vault_file(vault_path, &rel, body)
-                                .map(|_| format!("ok {rel}"))
+                                .map(|_| {
+                                    engine.refresh_now();
+                                    format!("ok {rel}")
+                                })
                                 .map_err(|e| e.to_string())
                         } else {
                             let title = args
@@ -815,12 +856,7 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                                 confidence, evidence,
                             )
                             .map(|rel| {
-                                let _ = index_vault_hybrid_if_changed(
-                                    vault_path,
-                                    index_dir,
-                                    Some(ollama_url),
-                                    Some(embed_model),
-                                );
+                                engine.refresh_now();
                                 match supersedes {
                                     Some(s) if !s.is_empty() => format!("ok {rel} (superseded {s})"),
                                     _ => format!("ok {rel}"),
@@ -884,21 +920,10 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                                 .or_else(|| args.get("notes"))
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
-                            let existing = scan_claims(vault_path).unwrap_or_default();
-                            if let Some(conflict) = existing
-                                .iter()
-                                .find(|c| c.task_id == tid && c.status == "in_progress")
-                            {
-                                Err(format!(
-                                    "locked by {}@{}",
-                                    conflict.claimed_by_agent, conflict.claimed_on_machine
-                                ))
-                            } else {
-                                let host = detect_hostname();
-                                create_claim(vault_path, tid, agent, &host, branch, note)
-                                    .map(|c| format!("locked {}", c.rel_path))
-                                    .map_err(|e| e.to_string())
-                            }
+                            let host = detect_hostname();
+                            create_claim(vault_path, tid, agent, &host, branch, note)
+                                .map(|c| format!("locked {}", c.rel_path))
+                                .map_err(|e| e.to_string())
                         }
                         "release" => release_claim(vault_path, tid, false)
                             .map(|_| format!("released {tid}"))
@@ -918,16 +943,15 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
                 Ok(t) => t.chars().count(),
                 Err(e) => e.chars().count(),
             };
-            record_mcp_event_with_paths(
-                index_dir,
+            engine.record_telemetry_async(
                 name,
                 if tel_mode.is_empty() { "call" } else { &tel_mode },
                 &tel_target,
                 tel_hits,
                 elapsed_ms,
                 chars_ret,
-                tel_read_path.as_deref(),
-                &tel_hit_paths,
+                tel_read_path,
+                tel_hit_paths,
             );
 
             match text_result {
@@ -956,15 +980,27 @@ fn handle_jsonrpc(req: &Value, opts: &CliOpts, allow_write: bool) -> Option<Valu
     Some(response)
 }
 
-fn read_http_body<R: BufRead>(
-    reader: &mut R,
+fn update_stream_deadline(stream: &TcpStream, deadline: Instant) -> Result<(), BodyError> {
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(BodyError::Invalid);
+    }
+    let _ = stream.set_read_timeout(Some(deadline.saturating_duration_since(now)));
+    Ok(())
+}
+
+fn read_http_body(
+    stream: &TcpStream,
+    reader: &mut BufReader<&TcpStream>,
     content_length: usize,
     is_chunked: bool,
     max_bytes: usize,
+    deadline: Instant,
 ) -> Result<Vec<u8>, BodyError> {
     if is_chunked {
         let mut out = Vec::new();
         loop {
+            update_stream_deadline(stream, deadline)?;
             let size_line = read_line_limited(reader, 256).map_err(|_| BodyError::Invalid)?;
             if size_line.is_empty() {
                 return Err(BodyError::Invalid);
@@ -974,8 +1010,12 @@ fn read_http_body<R: BufRead>(
             if chunk_size == 0 {
                 let mut trailers = 0usize;
                 loop {
-                    let trailer = read_line_limited(reader, 1024).unwrap_or_default();
-                    if trailer.is_empty() || trailer == "\r\n" || trailer == "\n" {
+                    update_stream_deadline(stream, deadline)?;
+                    let trailer = read_line_limited(reader, 1024).map_err(|_| BodyError::Invalid)?;
+                    if trailer.is_empty() {
+                        return Err(BodyError::Invalid);
+                    }
+                    if trailer == "\r\n" || trailer == "\n" {
                         break;
                     }
                     trailers += 1;
@@ -988,16 +1028,23 @@ fn read_http_body<R: BufRead>(
             if out.len().saturating_add(chunk_size) > max_bytes {
                 return Err(BodyError::TooLarge);
             }
+            update_stream_deadline(stream, deadline)?;
             let mut chunk = vec![0u8; chunk_size];
             reader.read_exact(&mut chunk).map_err(|_| BodyError::Invalid)?;
             out.extend_from_slice(&chunk);
-            let _ = read_line_limited(reader, 128);
+            // Enforce exact 2-byte CRLF chunk terminator (RFC 9112 §7.1) to prevent keep-alive desync
+            let mut crlf = [0u8; 2];
+            reader.read_exact(&mut crlf).map_err(|_| BodyError::Invalid)?;
+            if crlf != *b"\r\n" {
+                return Err(BodyError::Invalid);
+            }
         }
         Ok(out)
     } else {
         if content_length > max_bytes {
             return Err(BodyError::TooLarge);
         }
+        update_stream_deadline(stream, deadline)?;
         let mut body_buf = vec![0u8; content_length];
         reader.read_exact(&mut body_buf).map_err(|_| BodyError::Invalid)?;
         Ok(body_buf)
@@ -1011,9 +1058,9 @@ impl Drop for ActiveWorkerGuard {
     }
 }
 
-/// Lightweight Streamable HTTP MCP transport (`POST /mcp`) with built-in OAuth 2.1 + PKCE + DCR
-/// for Gemini Web/Mobile Custom Apps behind Cloudflare Tunnel or Tailscale Funnel.
-fn run_streamable_http(mut opts: CliOpts) {
+/// Lightweight Streamable HTTP MCP transport (`POST /mcp`) with built-in OAuth 2.1 + PKCE + DCR,
+/// HTTP/1.1 Keep-Alive connection reuse, Host allowlist locking, and in-memory HotMcpEngine.
+fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
     // Fail closed: never serve --http without a Bearer passcode (auto-generate 0600 token file if absent)
     if opts.auth_token.as_deref().map(str::trim).unwrap_or("").is_empty() {
         let token_path = memorydeck_lib::config::state_dir().join("http_mcp_token");
@@ -1036,20 +1083,22 @@ fn run_streamable_http(mut opts: CliOpts) {
         .parent()
         .unwrap_or(&opts.index_dir)
         .join("oauth_tokens.json");
-    let oauth_store = std::sync::Arc::new(OAuthStore::load(
+    let oauth_store = Arc::new(OAuthStore::load(
         &oauth_path,
         opts.auth_token.clone().unwrap_or_default(),
     ));
-    let rate_limiter = std::sync::Arc::new(AuthRateLimiter::new());
-    let active_workers = std::sync::Arc::new(AtomicUsize::new(0));
-    let shared_opts = std::sync::Arc::new(opts);
-    let shared_oauth_path = std::sync::Arc::new(oauth_path);
+    let rate_limiter = Arc::new(AuthRateLimiter::new());
+    let host_guard = Arc::new(AllowedHostGuard::new(opts.allowed_hosts.clone()));
+    let active_workers = Arc::new(AtomicUsize::new(0));
+    let shared_opts = Arc::new(opts);
+    let shared_oauth_path = Arc::new(oauth_path);
+    engine.start_background_watcher();
     eprintln!(
-        "MemoryDeck Streamable HTTP MCP + OAuth 2.1 + Mobile /app listening on http://{addr} (folder: {})",
+        "MemoryDeck Streamable HTTP MCP (Keep-Alive + HotEngine + OAuth 2.1 + Mobile /app) listening on http://{addr} (folder: {})",
         shared_opts.vault.display()
     );
     if shared_opts.auth_token.is_some() {
-        eprintln!("OAuth 2.1 (PKCE + DCR) + Mobile Passcode Session protection enabled.");
+        eprintln!("OAuth 2.1 (PKCE S256 + DCR) + Host Allowlist + Mobile Passcode protection enabled.");
     }
 
     for mut stream in listener.incoming().flatten() {
@@ -1062,44 +1111,68 @@ fn run_streamable_http(mut opts: CliOpts) {
             let _ = stream.flush();
             continue;
         }
-        let worker_guard = ActiveWorkerGuard(std::sync::Arc::clone(&active_workers));
-        let opts_ref = std::sync::Arc::clone(&shared_opts);
-        let oauth_ref = std::sync::Arc::clone(&oauth_store);
-        let oauth_path_ref = std::sync::Arc::clone(&shared_oauth_path);
-        let limiter_ref = std::sync::Arc::clone(&rate_limiter);
+        let worker_guard = ActiveWorkerGuard(Arc::clone(&active_workers));
+        let active_workers_ref = Arc::clone(&active_workers);
+        let opts_ref = Arc::clone(&shared_opts);
+        let oauth_ref = Arc::clone(&oauth_store);
+        let oauth_path_ref = Arc::clone(&shared_oauth_path);
+        let limiter_ref = Arc::clone(&rate_limiter);
+        let host_guard_ref = Arc::clone(&host_guard);
+        let engine_ref = Arc::clone(&engine);
         std::thread::spawn(move || {
             let _guard = worker_guard;
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
-            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+            let _ = stream.set_nodelay(true);
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
             let peer_ip = stream
                 .peer_addr()
                 .map(|a| a.ip().to_string())
                 .unwrap_or_else(|_| "unknown".to_string());
             let peer_is_loopback = peer_ip == "127.0.0.1" || peer_ip == "::1";
             let mut reader = BufReader::new(&stream);
-            let req_line = match read_line_limited(&mut reader, MAX_HTTP_LINE_BYTES) {
-                Ok(l) if !l.is_empty() => l,
-                _ => return,
-            };
+
+            for req_idx in 0..MAX_KEEP_ALIVE_REQS {
+                // Idle timeout while awaiting next keep-alive request line
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(if req_idx == 0 {
+                    REQUEST_WALL_CLOCK_SECS
+                } else {
+                    KEEP_ALIVE_IDLE_SECS
+                })));
+                let req_line = match read_line_limited(&mut reader, MAX_HTTP_LINE_BYTES) {
+                    Ok(l) if !l.trim().is_empty() => l,
+                    _ => break,
+                };
+                // Wall-clock deadline for entire request (defends against byte-trickle Slowloris)
+                let req_deadline = Instant::now() + Duration::from_secs(REQUEST_WALL_CLOCK_SECS);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(REQUEST_WALL_CLOCK_SECS)));
+
+                let keep_alive_next = std::cell::Cell::new(false);
+                let body_consumed = std::cell::Cell::new(false);
+
+                (|| {
             let parts: Vec<&str> = req_line.split_whitespace().collect();
             let method = parts.first().copied().unwrap_or("");
             let raw_target = parts.get(1).copied().unwrap_or("/");
+            let http_version = parts.get(2).copied().unwrap_or("HTTP/1.1");
             let (raw_path, query_str) = raw_target.split_once('?').unwrap_or((raw_target, ""));
             let trimmed_path = raw_path.trim_end_matches('/');
             let norm_path = if trimmed_path.is_empty() { "/" } else { trimmed_path };
             let log_path = redacted_log_path(norm_path);
-            eprintln!("[HTTP-IN] {method} {log_path}");
 
             let mut content_length: usize = 0;
             let mut seen_content_length = false;
+            let mut seen_te = false;
+            let mut seen_host = false;
             let mut invalid_framing = false;
             let mut is_chunked = false;
             let mut expect_continue = false;
+            let mut connection_header = String::new();
             let mut auth_header = String::new();
             let mut cookie_header = String::new();
             let mut origin_header = String::new();
             let mut sec_fetch_site = String::new();
             let mut cf_connecting_ip = String::new();
+            let mut has_cf_ray = false;
+            let mut has_ts_funnel = false;
             let mut x_forwarded_for = String::new();
             let mut content_type_req = String::new();
             let mut host_header = String::new();
@@ -1107,6 +1180,11 @@ fn run_streamable_http(mut opts: CliOpts) {
             let mut fwd_proto = String::new();
             let mut header_bytes = 0usize;
             loop {
+                if update_stream_deadline(&stream, req_deadline).is_err() {
+                    let mut w = &stream;
+                    let _ = w.write_all(b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
                 let hline = match read_line_limited(&mut reader, MAX_HTTP_LINE_BYTES) {
                     Ok(l) => l,
                     Err(_) => {
@@ -1139,23 +1217,34 @@ fn run_streamable_http(mut opts: CliOpts) {
                             Err(_) => invalid_framing = true,
                         },
                         "transfer-encoding" => {
-                            if val.to_lowercase().contains("chunked") {
-                                is_chunked = true;
-                            } else {
+                            if seen_te || !val.eq_ignore_ascii_case("chunked") {
                                 invalid_framing = true;
+                            } else {
+                                is_chunked = true;
+                                seen_te = true;
                             }
                         }
                         "expect" if val.to_lowercase().contains("100-continue") => {
                             expect_continue = true;
                         }
+                        "connection" => connection_header = val.to_lowercase(),
                         "authorization" => auth_header = val.to_string(),
                         "cookie" => cookie_header = val.to_string(),
                         "origin" => origin_header = val.to_string(),
                         "sec-fetch-site" => sec_fetch_site = val.to_lowercase(),
                         "cf-connecting-ip" => cf_connecting_ip = val.to_string(),
+                        "cf-ray" => has_cf_ray = !val.is_empty(),
+                        "tailscale-funnel-request" => has_ts_funnel = !val.is_empty(),
                         "x-forwarded-for" => x_forwarded_for = val.to_string(),
                         "content-type" => content_type_req = val.to_lowercase(),
-                        "host" => host_header = val.to_string(),
+                        "host" => {
+                            if seen_host {
+                                invalid_framing = true;
+                            } else {
+                                host_header = val.to_string();
+                                seen_host = true;
+                            }
+                        }
                         "x-forwarded-host" => fwd_host = val.to_string(),
                         "x-forwarded-proto" => fwd_proto = val.to_string(),
                         _ => {}
@@ -1163,7 +1252,19 @@ fn run_streamable_http(mut opts: CliOpts) {
                 }
             }
 
+            if invalid_framing
+                || (seen_content_length && is_chunked)
+                || (!host_header.is_empty() && !is_valid_host_authority(&host_header))
+                || (http_version == "HTTP/1.1" && host_header.is_empty())
+            {
+                let mut w = &stream;
+                let _ = w.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+
             let has_proxy_headers = !cf_connecting_ip.is_empty()
+                || has_cf_ray
+                || has_ts_funnel
                 || !x_forwarded_for.is_empty()
                 || !fwd_host.is_empty()
                 || !fwd_proto.is_empty();
@@ -1173,24 +1274,55 @@ fn run_streamable_http(mut opts: CliOpts) {
                 && !has_proxy_headers
                 && (host_header.is_empty() || is_exact_loopback_host(&host_header));
 
-            let client_ip = if peer_is_loopback && !cf_connecting_ip.is_empty() {
+            let conn_tokens: Vec<&str> = connection_header
+                .split(',')
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let client_wants_keep_alive = if http_version == "HTTP/1.1" {
+                !conn_tokens.iter().any(|&t| t == "close")
+            } else if http_version == "HTTP/1.0" {
+                conn_tokens.iter().any(|&t| t == "keep-alive")
+            } else {
+                false
+            };
+            let has_request_body = content_length > 0 || is_chunked;
+
+            // Only trust CF-Connecting-IP when behind Cloudflare (CF-Ray present, not Tailscale Funnel);
+            // otherwise take the rightmost X-Forwarded-For entry appended by the local loopback tunnel.
+            let client_ip = if peer_is_loopback && has_cf_ray && !has_ts_funnel && !cf_connecting_ip.is_empty() {
                 cf_connecting_ip
             } else if peer_is_loopback && !x_forwarded_for.is_empty() {
                 x_forwarded_for
-                    .split(',')
+                    .rsplit(',')
                     .next()
                     .unwrap_or("proxy")
                     .trim()
                     .to_string()
             } else {
-                peer_ip
+                peer_ip.clone()
             };
 
-            if invalid_framing || (seen_content_length && is_chunked) {
-                let mut w = &stream;
-                let _ = w.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                return;
-            }
+            // Strict Host header allowlist for remote tunnel traffic (blocks DNS rebinding & OAuth metadata spoofing)
+            let locked_remote_host: Option<String> = if !is_local {
+                match host_guard_ref.match_remote_host(&host_header) {
+                    Ok(matched) => matched,
+                    Err(()) => {
+                        eprintln!("[HTTP-SEC] Rejected disallowed remote Host header on {method} {log_path}");
+                        let mut w = &stream;
+                        let body = r#"{"error":"host_not_allowed"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = w.write_all(resp.as_bytes());
+                        let _ = w.flush();
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
 
             if expect_continue {
                 let mut w = &stream;
@@ -1198,43 +1330,39 @@ fn run_streamable_http(mut opts: CliOpts) {
                 let _ = w.flush();
             }
 
-            // Prefer actual Host header (set by Cloudflare/Tailscale tunnel) over untrusted X-Forwarded-Host
-            let candidate_host = if !host_header.is_empty() && is_valid_host_authority(&host_header) {
+            // Never trust X-Forwarded-Host or http scheme on remote requests; pin directly to matched Host.
+            let effective_host = if let Some(ref locked) = locked_remote_host {
+                locked.clone()
+            } else if !host_header.is_empty() {
                 host_header.clone()
-            } else if !fwd_host.is_empty() && is_valid_host_authority(&fwd_host) {
-                fwd_host.clone()
             } else {
                 format!("127.0.0.1:{}", opts_ref.port)
             };
-            let effective_host = candidate_host;
-            let scheme = if is_local {
-                "http".to_string()
-            } else if fwd_proto == "http" || fwd_proto == "https" {
-                fwd_proto.clone()
-            } else {
-                "https".to_string()
-            };
+            let scheme = if is_local { "http" } else { "https" };
             let origin = format!("{scheme}://{effective_host}");
 
-            let write_resp = |status: &str, content_type: &str, extra_headers: &str, body: &str| {
-                eprintln!("[HTTP] {method} {log_path} -> {status}");
-                let mut w = &stream;
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\n\
-                     Content-Type: {content_type}\r\n\
-                     Content-Length: {}\r\n\
-                     X-Content-Type-Options: nosniff\r\n\
-                     Referrer-Policy: no-referrer\r\n\
-                     {extra_headers}\
-                     Connection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = w.write_all(resp.as_bytes());
-                let _ = w.flush();
-            };
-
             let write_bytes_resp = |status: &str, content_type: &str, extra_headers: &str, body: &[u8]| {
-                eprintln!("[HTTP] {method} {log_path} -> {status}");
+                // Shed keep-alive dynamically under load (>= 50% workers active) to prevent worker starvation
+                let under_worker_budget =
+                    active_workers_ref.load(Ordering::Acquire) < (MAX_CONCURRENT_HTTP_WORKERS / 2);
+                let keep = under_worker_budget
+                    && client_wants_keep_alive
+                    && req_idx + 1 < MAX_KEEP_ALIVE_REQS
+                    && status.starts_with('2')
+                    && (!has_request_body || body_consumed.get());
+                let conn_hdr = if keep {
+                    "Connection: keep-alive\r\nKeep-Alive: timeout=45, max=128\r\n"
+                } else {
+                    "Connection: close\r\n"
+                };
+                let hsts_hdr = if !is_local {
+                    "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
+                } else {
+                    ""
+                };
+                if !status.starts_with('2') {
+                    eprintln!("[HTTP] {method} {log_path} -> {status}");
+                }
                 let mut w = &stream;
                 let head = format!(
                     "HTTP/1.1 {status}\r\n\
@@ -1242,13 +1370,17 @@ fn run_streamable_http(mut opts: CliOpts) {
                      Content-Length: {}\r\n\
                      X-Content-Type-Options: nosniff\r\n\
                      Referrer-Policy: no-referrer\r\n\
-                     {extra_headers}\
-                     Connection: close\r\n\r\n",
+                     {hsts_hdr}{extra_headers}{conn_hdr}\r\n",
                     body.len()
                 );
-                let _ = w.write_all(head.as_bytes());
-                let _ = w.write_all(body);
-                let _ = w.flush();
+                let ok = w.write_all(head.as_bytes()).is_ok()
+                    && (body.is_empty() || w.write_all(body).is_ok())
+                    && w.flush().is_ok();
+                keep_alive_next.set(keep && ok);
+            };
+
+            let write_resp = |status: &str, content_type: &str, extra_headers: &str, body: &str| {
+                write_bytes_resp(status, content_type, extra_headers, body.as_bytes());
             };
 
             let write_mobile_resp = |status: &str, content_type: &str, extra_headers: &str, body: &str| {
@@ -1281,14 +1413,19 @@ fn run_streamable_http(mut opts: CliOpts) {
             }
 
             if method == "GET" && (norm_path == "/" || norm_path == "/health") {
-                let health = json!({
-                    "status": "ok",
-                    "server": "memorydeck-mcp",
-                    "version": "1.0.0",
-                    "transport": "streamable-http",
-                    "oauth": true
-                })
-                .to_string();
+                // Keep remote /health minimal so public scanners cannot fingerprint software versions
+                let health = if is_local {
+                    json!({
+                        "status": "ok",
+                        "server": "memorydeck-mcp",
+                        "version": "1.0.0",
+                        "transport": "streamable-http",
+                        "oauth": true
+                    })
+                    .to_string()
+                } else {
+                    r#"{"status":"ok","oauth":true}"#.to_string()
+                };
                 write_resp("200 OK", "application/json", "", &health);
                 return;
             }
@@ -1320,7 +1457,7 @@ fn run_streamable_http(mut opts: CliOpts) {
 
             // --- RFC 7591 Dynamic Client Registration ---
             if method == "POST" && (norm_path == "/oauth/register" || norm_path == "/register") {
-                if let Some(wait_s) = limiter_ref.check(&client_ip) {
+                if let Some(wait_s) = limiter_ref.check_and_count_dcr(&client_ip) {
                     write_resp(
                         "429 Too Many Requests",
                         "application/json",
@@ -1329,7 +1466,7 @@ fn run_streamable_http(mut opts: CliOpts) {
                     );
                     return;
                 }
-                let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
+                let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
                     Ok(b) => b,
                     Err(BodyError::TooLarge) => {
                         write_resp("413 Payload Too Large", "application/json", "", r#"{"error":"body_too_large"}"#);
@@ -1369,7 +1506,7 @@ fn run_streamable_http(mut opts: CliOpts) {
                         );
                         return;
                     }
-                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
+                    let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
                         Ok(b) => b,
                         Err(BodyError::TooLarge) => {
                             write_resp("413 Payload Too Large", "text/plain", "", "Body too large");
@@ -1443,7 +1580,7 @@ fn run_streamable_http(mut opts: CliOpts) {
 
             // --- OAuth 2.1 Token Endpoint ---
             if method == "POST" && (norm_path == "/oauth/token" || norm_path == "/token") {
-                let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
+                let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
                     Ok(b) => b,
                     Err(BodyError::TooLarge) => {
                         write_resp(
@@ -1598,7 +1735,7 @@ fn run_streamable_http(mut opts: CliOpts) {
 
                 // 1. POST /api/mobile/auth (passcode login OR active session probe)
                 if method == "POST" && norm_path == "/api/mobile/auth" {
-                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
+                    let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
                         Ok(b) => b,
                         Err(BodyError::TooLarge) => {
                             write_mobile_resp(
@@ -1853,7 +1990,7 @@ fn run_streamable_http(mut opts: CliOpts) {
 
                 // 6. POST /api/mobile/note (create or conflict-safe put, strictly capped at 512 KB including chunked)
                 if method == "POST" && norm_path == "/api/mobile/note" {
-                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_NOTE_BODY) {
+                    let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_NOTE_BODY, req_deadline) {
                         Ok(b) => b,
                         Err(BodyError::TooLarge) => {
                             write_mobile_resp(
@@ -1891,6 +2028,9 @@ fn run_streamable_http(mut opts: CliOpts) {
                         "mobile",
                     ) {
                         Ok(outcome) => {
+                            if outcome.ok {
+                                engine_ref.refresh_now();
+                            }
                             let status = if !outcome.ok && outcome.conflict {
                                 "409 Conflict"
                             } else {
@@ -1909,7 +2049,7 @@ fn run_streamable_http(mut opts: CliOpts) {
 
                 // 7. POST /api/mobile/delete (backup-first delete for 02_memory/ and 06_sources/)
                 if method == "POST" && norm_path == "/api/mobile/delete" {
-                    let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY) {
+                    let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
                         Ok(b) => b,
                         Err(BodyError::TooLarge) => {
                             write_mobile_resp(
@@ -1961,6 +2101,7 @@ fn run_streamable_http(mut opts: CliOpts) {
                         rel,
                     ) {
                         Ok(outcome) => {
+                            engine_ref.refresh_now();
                             let body = serde_json::to_string(&outcome).unwrap_or_else(|_| "{}".to_string());
                             write_mobile_resp("200 OK", "application/json", "", &body);
                         }
@@ -2000,7 +2141,18 @@ fn run_streamable_http(mut opts: CliOpts) {
                 return;
             }
 
-            // Only /mcp (and /mcp/<passcode>) requires auth; return 404 for random unknown routes instead of 401
+            // Disallow legacy URL-path passcode (/mcp/<secret>) over remote tunnels so secrets never hit proxy logs
+            if !is_local && norm_path.starts_with("/mcp/") {
+                write_resp(
+                    "404 Not Found",
+                    "application/json",
+                    "",
+                    r#"{"error":"use Authorization Bearer header on /mcp"}"#,
+                );
+                return;
+            }
+
+            // Only /mcp (and local-only /mcp/<passcode>) requires auth; return 404 for unknown routes
             let is_mcp_route = norm_path == "/mcp" || norm_path == "/" || norm_path.starts_with("/mcp/");
             if !is_mcp_route {
                 write_resp("404 Not Found", "application/json", "", r#"{"error":"not_found"}"#);
@@ -2034,7 +2186,11 @@ fn run_streamable_http(mut opts: CliOpts) {
                     let bearer_ok = bearer_tok
                         .map(|tok| oauth_ref.is_valid_bearer(tok))
                         .unwrap_or(false);
-                    let path_secret_candidate = norm_path.strip_prefix("/mcp/");
+                    let path_secret_candidate = if is_local {
+                        norm_path.strip_prefix("/mcp/")
+                    } else {
+                        None
+                    };
                     let path_secret_ok = path_secret_candidate
                         .map(|cand| ct_eq_secret(cand, expected))
                         .unwrap_or(false);
@@ -2108,8 +2264,11 @@ fn run_streamable_http(mut opts: CliOpts) {
                 return;
             }
 
-            let body_buf = match read_http_body(&mut reader, content_length, is_chunked, MAX_MCP_BODY) {
-                Ok(b) => b,
+            let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MCP_BODY, req_deadline) {
+                Ok(b) => {
+                    body_consumed.set(true);
+                    b
+                }
                 Err(BodyError::TooLarge) => {
                     write_resp(
                         "413 Payload Too Large",
@@ -2143,7 +2302,7 @@ fn run_streamable_http(mut opts: CliOpts) {
                     }
                     let mut replies = Vec::new();
                     for item in &batch {
-                        if let Some(r) = handle_jsonrpc(item, &opts_ref, allow_write) {
+                        if let Some(r) = handle_jsonrpc(item, &opts_ref, &engine_ref, allow_write) {
                             replies.push(r);
                         }
                     }
@@ -2159,7 +2318,9 @@ fn run_streamable_http(mut opts: CliOpts) {
                     }
                 }
                 Ok(req_val) => {
-                    if let Some(resp_val) = handle_jsonrpc(&req_val, &opts_ref, allow_write) {
+                    if let Some(resp_val) =
+                        handle_jsonrpc(&req_val, &opts_ref, &engine_ref, allow_write)
+                    {
                         write_resp("200 OK", "application/json", "", &resp_val.to_string());
                     } else {
                         write_resp("202 Accepted", "application/json", "", "");
@@ -2174,6 +2335,12 @@ fn run_streamable_http(mut opts: CliOpts) {
                     );
                 }
             }
+                })();
+
+                if !keep_alive_next.get() {
+                    break;
+                }
+            }
         });
     }
 }
@@ -2185,15 +2352,15 @@ fn main() {
         return;
     }
 
-    let _ = index_vault_hybrid_if_changed(
-        &opts.vault,
-        &opts.index_dir,
-        Some(&opts.ollama_url),
-        Some(&opts.embed_model),
+    let engine = HotMcpEngine::new(
+        opts.vault.clone(),
+        opts.index_dir.clone(),
+        opts.ollama_url.clone(),
+        opts.embed_model.clone(),
     );
 
     if opts.http_mode {
-        run_streamable_http(opts);
+        run_streamable_http(opts, engine);
         return;
     }
 
@@ -2209,9 +2376,85 @@ fn main() {
             Ok(v) => v,
             Err(_) => continue,
         };
-        if let Some(response) = handle_jsonrpc(&req, &opts, true) {
+        if let Some(response) = handle_jsonrpc(&req, &opts, &engine, true) {
             let _ = writeln!(stdout, "{}", response);
             let _ = stdout.flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strict_host_authority_blocks_injection_and_port_smuggling() {
+        assert_eq!(parse_valid_host_authority("mcp.example.com"), Some("mcp.example.com"));
+        assert_eq!(parse_valid_host_authority("mcp.example.com:443"), Some("mcp.example.com"));
+        assert_eq!(parse_valid_host_authority("127.0.0.1:7842"), Some("127.0.0.1"));
+        assert_eq!(parse_valid_host_authority("[::1]:7842"), Some("::1"));
+        assert!(is_exact_loopback_host("127.0.0.1:7842"));
+        assert!(is_exact_loopback_host("localhost:7842"));
+        assert!(!is_exact_loopback_host("localhost.evil.com"));
+
+        for bad in [
+            "",
+            "mcp.example.com:evil",
+            "mcp.example.com:0",
+            "mcp.example.com:99999",
+            "mcp.example.com:443@evil.com",
+            "mcp.example.com/evil",
+            "mcp.example.com:443:80",
+            "evil host.com",
+        ] {
+            assert!(
+                parse_valid_host_authority(bad).is_none(),
+                "Malformed Host authority '{bad}' must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn test_strict_chunked_body_rejects_bad_crlf_and_truncated_trailer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // 1. Valid chunked payload passes
+        let h1 = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.write_all(b"5\r\nhello\r\n0\r\n\r\n");
+        });
+        let client1 = TcpStream::connect(addr).unwrap();
+        let mut r1 = BufReader::new(&client1);
+        let res1 = read_http_body(
+            &client1,
+            &mut r1,
+            0,
+            true,
+            1024,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(res1.unwrap(), b"hello");
+        h1.join().unwrap();
+
+        // 2. Missing CRLF after chunk data MUST fail (prevents keep-alive desync)
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let h2 = std::thread::spawn(move || {
+            let (mut s, _) = listener2.accept().unwrap();
+            let _ = s.write_all(b"5\r\nhelloXX0\r\n\r\n");
+        });
+        let client2 = TcpStream::connect(addr2).unwrap();
+        let mut r2 = BufReader::new(&client2);
+        let res2 = read_http_body(
+            &client2,
+            &mut r2,
+            0,
+            true,
+            1024,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert!(res2.is_err(), "Corrupt chunk terminator must be rejected");
+        h2.join().unwrap();
     }
 }

@@ -14,6 +14,10 @@ use memorydeck_lib::{
     manifest::{load_manifest, manifest_path, save_manifest},
     mcp::{index_vault_hybrid, live_mcp_search, probe_mcp_health},
     sync_git::{export_bootstrap_secondary_script, run_git_snapshot},
+    tunnel::{
+        disconnect_direct_tunnel, probe_direct_tunnel_status, setup_cloudflare_guided_cli,
+        setup_cloudflare_named_tunnel, setup_tailscale_funnel,
+    },
     updater::{check_for_updates, download_and_install_update, CURRENT_APP_VERSION},
     vault::{bootstrap_fresh_vault, compute_budget_metrics},
 };
@@ -38,6 +42,7 @@ fn print_help() {
            memorydeck cloud-sync                Run two-way sync between local Markdown & Cloud MCP\n\
            memorydeck cloud-status              Show Cloud MCP connection & sync status\n\
            memorydeck cloud-disconnect          Switch local agents back to local Rust MCP\n\
+           memorydeck tunnel <status|cloudflare|cloudflare-login|tailscale|off>  Configure Direct Mac Tunnel (Cloudflare Named Tunnel or Tailscale Funnel)\n\
            memorydeck backups                   List automatic configuration & note backups\n\
            memorydeck update [--check]          Check for or install the latest verified MemoryDeck release\n\
            memorydeck --version                 Print installed MemoryDeck version\n\
@@ -532,6 +537,86 @@ fn main() -> Result<()> {
             );
             if rep.errors > 0 {
                 std::process::exit(1);
+            }
+        }
+        "tunnel" => {
+            let sub = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+            match sub {
+                "status" => {
+                    let st = probe_direct_tunnel_status();
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                }
+                "cloudflare" => {
+                    let mut hostname = String::new();
+                    let mut token = String::new();
+                    let mut token_stdin = false;
+                    let mut i = 2;
+                    while i < args.len() {
+                        match args[i].as_str() {
+                            "--hostname" if i + 1 < args.len() => {
+                                hostname = args[i + 1].clone();
+                                i += 2;
+                            }
+                            "--token" if i + 1 < args.len() => {
+                                token = args[i + 1].clone();
+                                i += 2;
+                            }
+                            "--token-stdin" => {
+                                token_stdin = true;
+                                i += 1;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    if token_stdin && token.trim().is_empty() {
+                        use std::io::Read;
+                        let mut buf = String::new();
+                        std::io::stdin().read_to_string(&mut buf)?;
+                        token = buf.trim().to_string();
+                    }
+                    if hostname.is_empty() || token.is_empty() {
+                        eprintln!(
+                            "Usage: memorydeck tunnel cloudflare --hostname <mcp.yourdomain.com> [--token <TOKEN> | --token-stdin]"
+                        );
+                        std::process::exit(2);
+                    }
+                    let st = setup_cloudflare_named_tunnel(&vault, &hostname, &token)?;
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                }
+                "cloudflare-login" => {
+                    let mut hostname = String::new();
+                    let mut i = 2;
+                    while i < args.len() {
+                        if args[i] == "--hostname" && i + 1 < args.len() {
+                            hostname = args[i + 1].clone();
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    if hostname.is_empty() {
+                        eprintln!(
+                            "Usage: memorydeck tunnel cloudflare-login --hostname <mcp.yourdomain.com>"
+                        );
+                        std::process::exit(2);
+                    }
+                    let st = setup_cloudflare_guided_cli(&vault, &hostname)?;
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                }
+                "tailscale" => {
+                    let st = setup_tailscale_funnel(&vault)?;
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                }
+                "off" | "disconnect" => {
+                    let st = disconnect_direct_tunnel(&vault)?;
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                }
+                other => {
+                    eprintln!(
+                        "Unknown tunnel subcommand '{other}'. Use: status | cloudflare | cloudflare-login | tailscale | off"
+                    );
+                    std::process::exit(2);
+                }
             }
         }
         other => {

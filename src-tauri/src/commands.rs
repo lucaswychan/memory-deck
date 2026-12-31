@@ -1746,6 +1746,44 @@ pub async fn sync_cloud_bidirectional_cmd() -> Result<crate::cloud_sync::CloudSy
 }
 
 #[tauri::command]
+pub async fn get_direct_tunnel_status_cmd() -> Result<crate::tunnel::DirectTunnelStatus, String> {
+    run_blocking(|| Ok(crate::tunnel::probe_direct_tunnel_status())).await
+}
+
+#[tauri::command]
+pub async fn setup_cloudflare_named_tunnel_cmd(
+    hostname: String,
+    token: String,
+) -> Result<crate::tunnel::DirectTunnelStatus, String> {
+    run_blocking(move || {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        crate::tunnel::setup_cloudflare_named_tunnel(&vault, &hostname, &token).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn setup_tailscale_funnel_cmd() -> Result<crate::tunnel::DirectTunnelStatus, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        crate::tunnel::setup_tailscale_funnel(&vault).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn disconnect_direct_tunnel_cmd() -> Result<crate::tunnel::DirectTunnelStatus, String> {
+    run_blocking(|| {
+        let cfg = load_config();
+        let vault = PathBuf::from(&cfg.vault_path);
+        crate::tunnel::disconnect_direct_tunnel(&vault).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn check_for_updates_cmd(
     force: Option<bool>,
 ) -> Result<crate::updater::UpdateInfo, String> {

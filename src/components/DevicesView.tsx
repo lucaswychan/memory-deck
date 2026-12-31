@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import { api } from "../api";
 import type {
   DashboardSnapshot,
   DevicesOverview,
+  DirectTunnelStatus,
   LinkedDevice,
   MachineRole,
   SyncAllDevicesReport,
@@ -81,16 +83,30 @@ export function DevicesView({
   const [confirmRevokeClient, setConfirmRevokeClient] = useState<string | null>(null);
   const [revokingClient, setRevokingClient] = useState<string | null>(null);
 
+  const [tunnelStatus, setTunnelStatus] = useState<DirectTunnelStatus | null>(null);
+  const [showTunnelSetup, setShowTunnelSetup] = useState(false);
+  const [tunnelTab, setTunnelTab] = useState<"cloudflare" | "tailscale">("cloudflare");
+  const [cfHostname, setCfHostname] = useState("");
+  const [cfToken, setCfToken] = useState("");
+  const [tunnelBusy, setTunnelBusy] = useState(false);
+
   const reqSeqRef = useRef(0);
   const prevEnablingRef = useRef(enablingPeer);
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async (preserveTunnelStatus = false) => {
     const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const data = await api.getDevicesOverview();
       if (seq !== reqSeqRef.current) return;
       setOverview(data);
+      const directTun = data.direct_tunnel ?? null;
+      if (directTun && !preserveTunnelStatus) {
+        setTunnelStatus(directTun);
+      }
+      if (directTun?.hostname) {
+        setCfHostname((prev) => prev || directTun.hostname || "");
+      }
       setSelectedId((prev) =>
         prev && data.devices.some((d) => d.device_id === prev)
           ? prev
@@ -106,6 +122,56 @@ export function DevicesView({
       }
     }
   }, [onNotify]);
+
+  const handleSetupCloudflareTunnel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cfHostname.trim() || !cfToken.trim()) {
+      onNotify("Enter both your Cloudflare hostname and tunnel token.");
+      return;
+    }
+    setTunnelBusy(true);
+    try {
+      const res = await api.setupCloudflareNamedTunnel(cfHostname.trim(), cfToken.trim());
+      setCfToken("");
+      setTunnelStatus(res);
+      setShowTunnelSetup(false);
+      onNotify(res.message || "Cloudflare Named Tunnel configured.");
+      await loadOverview(true);
+    } catch (err) {
+      onNotify(`Tunnel setup failed: ${String(err)}`);
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleSetupTailscaleFunnel = async () => {
+    setTunnelBusy(true);
+    try {
+      const res = await api.setupTailscaleFunnel();
+      setTunnelStatus(res);
+      setShowTunnelSetup(false);
+      onNotify(res.message || "Tailscale Funnel enabled.");
+      await loadOverview(true);
+    } catch (err) {
+      onNotify(`Tailscale Funnel failed: ${String(err)}`);
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleDisconnectDirectTunnel = async () => {
+    setTunnelBusy(true);
+    try {
+      const res = await api.disconnectDirectTunnel();
+      setTunnelStatus(res);
+      onNotify(res.message || "Direct Mac Tunnel disconnected.");
+      await loadOverview();
+    } catch (err) {
+      onNotify(`Could not disconnect tunnel: ${String(err)}`);
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
 
   useEffect(() => {
     loadOverview();
@@ -375,7 +441,7 @@ export function DevicesView({
                 Linked Macs
               </h2>
               <button
-                onClick={loadOverview}
+                onClick={() => loadOverview()}
                 disabled={loading}
                 className="text-[11.5px] btn-ghost px-2 py-0.5 rounded cursor-pointer"
               >
@@ -673,6 +739,10 @@ export function DevicesView({
                   <div className="text-[10.5px]" style={{ color: "var(--ink-3)" }}>
                     {overview.remote_tunnel.cloud_mcp_active
                       ? "Cloud MCP endpoint (OAuth 2.1 + Bearer)"
+                      : overview.remote_tunnel.tunnel_kind === "cloudflare_named"
+                      ? "Cloudflare Named Tunnel MCP (permanent · host locked)"
+                      : overview.remote_tunnel.tunnel_kind === "tailscale_funnel"
+                      ? "Tailscale Funnel MCP (permanent · host locked)"
                       : "Local tunnel MCP endpoint"}
                   </div>
                   <div className="font-mono text-[11px] truncate select-text" style={{ color: "var(--ink-2)" }}>
@@ -680,7 +750,7 @@ export function DevicesView({
                   </div>
                 </div>
                 <button
-                  onClick={() => copyText(overview.remote_tunnel.public_url!, "Cloud MCP URL")}
+                  onClick={() => copyText(overview.remote_tunnel.public_url!, "MCP URL")}
                   className="h-6 px-2 rounded btn-subtle text-[11px] shrink-0 cursor-pointer"
                 >
                   Copy URL
@@ -688,14 +758,14 @@ export function DevicesView({
               </div>
             )}
 
-            {overview?.remote_tunnel.cloud_mcp_active && overview.remote_tunnel.mobile_app_url && (
+            {overview?.remote_tunnel.mobile_app_url && (
               <div
                 className="px-3.5 py-2 rounded-lg flex items-center justify-between gap-3 text-xs"
                 style={{ backgroundColor: "var(--surface-subtle)" }}
               >
                 <div className="min-w-0">
                   <div className="text-[10.5px]" style={{ color: "var(--ink-3)" }}>
-                    iPhone /app companion tunnel
+                    iPhone /app companion URL
                   </div>
                   <div className="font-mono text-[11px] truncate select-text" style={{ color: "var(--ink-2)" }}>
                     {overview.remote_tunnel.mobile_app_url}
@@ -709,6 +779,169 @@ export function DevicesView({
                 </button>
               </div>
             )}
+
+            {/* Direct Mac Tunnel 10-second setup (Cloudflare Named Tunnel + Tailscale Funnel) */}
+            <div
+              className="rounded-lg border px-3.5 py-3 space-y-2.5 text-xs"
+              style={{ borderColor: "var(--hairline)", backgroundColor: "var(--surface-subtle)" }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--ok)" }} />
+                  <span className="font-medium truncate" style={{ color: "var(--ink)" }}>
+                    Direct Mac Tunnel
+                  </span>
+                  {tunnelStatus && tunnelStatus.provider !== "none" && (
+                    <span
+                      className="text-[10.5px] px-1.5 py-0.5 rounded"
+                      style={{
+                        backgroundColor: "var(--surface)",
+                        color:
+                          tunnelStatus.running && tunnelStatus.http_mcp_running
+                            ? "var(--ok)"
+                            : "var(--ink-3)",
+                      }}
+                    >
+                      {tunnelStatus.provider === "cloudflare_named"
+                        ? "Cloudflare Named"
+                        : "Tailscale Funnel"}
+                      {tunnelStatus.running && tunnelStatus.http_mcp_running ? "" : " (stopped)"}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {tunnelStatus && tunnelStatus.provider !== "none" && (
+                    <button
+                      type="button"
+                      disabled={tunnelBusy}
+                      onClick={handleDisconnectDirectTunnel}
+                      className="h-6 px-2 rounded btn-ghost text-[11px] cursor-pointer disabled:opacity-50"
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowTunnelSetup((v) => !v)}
+                    className="h-6 px-2.5 rounded btn-subtle text-[11px] cursor-pointer"
+                  >
+                    {showTunnelSetup
+                      ? "Hide"
+                      : tunnelStatus && tunnelStatus.provider !== "none"
+                      ? "Configure"
+                      : "Set up in 10s"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="text-[11px] leading-relaxed" style={{ color: "var(--ink-3)" }}>
+                Let Gemini, Muse, and iPhone write directly to this Mac with zero open ports, strict loopback isolation, OAuth 2.1 PKCE, and host header locking.
+              </div>
+
+              {showTunnelSetup && (
+                <div className="pt-2 border-t space-y-3" style={{ borderColor: "var(--hairline)" }}>
+                  <div className="flex gap-1 p-0.5 rounded-lg" style={{ backgroundColor: "var(--surface)" }}>
+                    <button
+                      type="button"
+                      onClick={() => setTunnelTab("cloudflare")}
+                      className={`flex-1 h-7 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                        tunnelTab === "cloudflare" ? "btn-primary" : "btn-ghost"
+                      }`}
+                    >
+                      Cloudflare Named Tunnel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTunnelTab("tailscale")}
+                      className={`flex-1 h-7 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                        tunnelTab === "tailscale" ? "btn-primary" : "btn-ghost"
+                      }`}
+                    >
+                      Tailscale Funnel (Free, no domain)
+                    </button>
+                  </div>
+
+                  {tunnelTab === "cloudflare" ? (
+                    <form onSubmit={handleSetupCloudflareTunnel} className="space-y-2">
+                      <input
+                        type="text"
+                        value={cfHostname}
+                        onChange={(e) => setCfHostname(e.target.value)}
+                        placeholder="Hostname (e.g. mcp.yourdomain.com)"
+                        className="w-full h-8 px-2.5 rounded-lg border font-mono text-[11.5px]"
+                        style={{
+                          backgroundColor: "var(--surface)",
+                          borderColor: "var(--hairline-strong)",
+                          color: "var(--ink)",
+                        }}
+                      />
+                      <input
+                        type="password"
+                        value={cfToken}
+                        onChange={(e) => setCfToken(e.target.value)}
+                        placeholder="Cloudflare Tunnel Token (eyJ...)"
+                        autoComplete="off"
+                        className="w-full h-8 px-2.5 rounded-lg border font-mono text-[11.5px]"
+                        style={{
+                          backgroundColor: "var(--surface)",
+                          borderColor: "var(--hairline-strong)",
+                          color: "var(--ink)",
+                        }}
+                      />
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[10.5px]" style={{ color: "var(--ink-3)" }}>
+                          {tunnelStatus?.cloudflared_installed
+                            ? "Saved mode 0600 (--token-file, hidden from ps)"
+                            : "Install cloudflared first: brew install cloudflared"}
+                        </span>
+                        <button
+                          type="submit"
+                          disabled={tunnelBusy || !tunnelStatus?.cloudflared_installed}
+                          className="h-7 px-3 rounded-lg btn-primary text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          {tunnelBusy ? "Connecting…" : "Connect Tunnel"}
+                        </button>
+                      </div>
+                      <details className="text-[11px] pt-1" style={{ color: "var(--ink-3)" }}>
+                        <summary className="cursor-pointer">3-step Cloudflare Dashboard checklist</summary>
+                        <ol className="list-decimal pl-4 mt-1.5 space-y-0.5">
+                          <li>Open Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel.</li>
+                          <li>Add Public Hostname (e.g. mcp.yourdomain.com) → Service: http://127.0.0.1:7842.</li>
+                          <li>Copy the Tunnel Token (eyJ…) and paste it above.</li>
+                        </ol>
+                      </details>
+                    </form>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="text-[11px]" style={{ color: "var(--ink-2)" }}>
+                        {!tunnelStatus?.tailscale_installed ? (
+                          <span>Install Tailscale for macOS (free plan) to get a permanent HTTPS URL with no domain needed.</span>
+                        ) : !tunnelStatus.tailscale_running ? (
+                          <span>
+                            Tailscale is installed ({tunnelStatus.tailscale_dns_name || "ready"}) but currently stopped. Open Tailscale in your menu bar and click Connect, then enable below.
+                          </span>
+                        ) : (
+                          <span>
+                            Ready for permanent HTTPS at{" "}
+                            <code className="font-mono">https://{tunnelStatus.tailscale_dns_name}/mcp</code>
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={tunnelBusy || !tunnelStatus?.tailscale_installed}
+                          onClick={handleSetupTailscaleFunnel}
+                          className="h-7 px-3 rounded-lg btn-primary text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          {tunnelBusy ? "Enabling…" : "Enable Permanent Funnel"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             {overview &&
               !overview.remote_tunnel.cloud_mcp_active &&

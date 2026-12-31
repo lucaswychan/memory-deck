@@ -581,6 +581,25 @@ export interface RemoteTunnelInfo {
   cloud_mcp_active?: boolean;
   cloud_mcp_url?: string | null;
   mobile_app_url?: string | null;
+  tunnel_kind?: string;
+  allowed_host?: string | null;
+}
+
+export interface DirectTunnelStatus {
+  provider: "cloudflare_named" | "tailscale_funnel" | "none" | string;
+  hostname?: string | null;
+  mcp_url?: string | null;
+  mobile_app_url?: string | null;
+  running: boolean;
+  http_mcp_running: boolean;
+  host_locked: boolean;
+  live_verified: boolean;
+  cloudflared_installed: boolean;
+  tailscale_installed: boolean;
+  tailscale_running: boolean;
+  tailscale_dns_name?: string | null;
+  security_posture: string[];
+  message?: string | null;
 }
 
 export interface DevicesOverview {
@@ -594,6 +613,7 @@ export interface DevicesOverview {
   devices: LinkedDevice[];
   cloud_clients: CloudClientConnection[];
   remote_tunnel: RemoteTunnelInfo;
+  direct_tunnel?: DirectTunnelStatus | null;
 }
 
 export interface SyncAllDevicesReport {
