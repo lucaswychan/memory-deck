@@ -7,9 +7,11 @@ import { initializeApp, getApps } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import {
+  buildNotesManifest,
   buildOAuthRedirectUrl,
   hasWriteScope,
   isFirestoreDocIdSafe,
+  isQuotaExceededError,
   isValidRedirectUri,
   normalizeStringList,
   resolveClientIp,
@@ -41,7 +43,7 @@ const MCP_TOOLS = [
   {
     name: "memorydeck_find",
     description:
-      "Search or inspect shared memory. mode: search(default)|list|backlinks|status.",
+      "Search or inspect shared memory. mode: search(default)|list|manifest|backlinks|status.",
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -54,7 +56,7 @@ const MCP_TOOLS = [
         q: { type: "string", description: "Query or path" },
         mode: {
           type: "string",
-          enum: ["search", "list", "backlinks", "status"],
+          enum: ["search", "list", "manifest", "backlinks", "status"],
         },
         k: { type: "integer", description: "Max hits (default 5)" },
         folder: { type: "string" },
@@ -380,28 +382,64 @@ async function verifyFirebaseUser(req) {
   }
 }
 
+const TOKEN_CACHE_TTL_MS = 60 * 1000;
+const LAST_USED_WRITE_COOLDOWN_MS = 15 * 60 * 1000;
+const NOTES_CACHE_TTL_MS = 5 * 60 * 1000;
+const tokenAuthCache = new Map();
+const lastUsedWriteTracker = new Map();
+const ownerNotesCache = new Map();
+
+function invalidateTokenCache(tokenHashes) {
+  for (const h of tokenHashes) {
+    tokenAuthCache.delete(h);
+    lastUsedWriteTracker.delete(h);
+  }
+}
+
+function invalidateOwnerNotesCache(uid) {
+  if (uid) ownerNotesCache.delete(uid);
+}
+
 async function authenticateMcpCaller(req) {
   const token = extractBearerToken(req);
   if (!token) return null;
 
   if (token.startsWith("mdk_") || token.startsWith("mdo_")) {
     const tokenHash = sha256Hex(token);
+    const nowMs = Date.now();
+    const cached = tokenAuthCache.get(tokenHash);
+    if (cached && cached.expiresMs > nowMs && nowMs - cached.cachedAtMs < TOKEN_CACHE_TTL_MS) {
+      return cached.caller;
+    }
+
     const snap = await db.collection("mcp_tokens").doc(tokenHash).get();
     if (!snap.exists) return null;
     const data = snap.data();
     if (!data || data.revoked) return null;
     if (data.tokenKind !== "pat" && data.tokenKind !== "access") return null;
     const expiresMs = data.expiresAt?.toMillis?.() ?? 0;
-    if (expiresMs <= Date.now()) return null;
+    if (expiresMs <= nowMs) return null;
 
-    // Best-effort lastUsedAt update without blocking request latency
-    snap.ref.update({ lastUsedAt: Timestamp.now() }).catch(() => {});
-    return {
+    const caller = {
       uid: data.ownerId,
       authMethod: data.tokenKind,
       clientName: data.name || "MCP Client",
       scope: String(data.scope || "mcp memory:read memory:write"),
     };
+    if (tokenAuthCache.size >= 256) {
+      const oldestKey = tokenAuthCache.keys().next().value;
+      if (oldestKey) tokenAuthCache.delete(oldestKey);
+    }
+    tokenAuthCache.set(tokenHash, { caller, expiresMs, cachedAtMs: nowMs });
+
+    // Debounce lastUsedAt writes (at most once per 15 min per token) to preserve Firestore quota
+    const lastWrote = lastUsedWriteTracker.get(tokenHash) || 0;
+    if (nowMs - lastWrote >= LAST_USED_WRITE_COOLDOWN_MS) {
+      if (lastUsedWriteTracker.size >= 512) lastUsedWriteTracker.clear();
+      lastUsedWriteTracker.set(tokenHash, nowMs);
+      snap.ref.update({ lastUsedAt: Timestamp.now() }).catch(() => {});
+    }
+    return caller;
   }
 
   try {
@@ -597,29 +635,59 @@ function extractLineRange(text, rangeSpec) {
   return lines.slice(start - 1, end).join("\n");
 }
 
+function mapNoteDoc(doc, uid) {
+  const d = doc.data();
+  return {
+    id: doc.id,
+    ownerId: d.ownerId || uid,
+    relPath: d.relPath || "",
+    folder: d.folder || "02_memory",
+    kind: d.kind || "fact",
+    slug: d.slug || "",
+    title: d.title || "",
+    body: d.body || "",
+    tags: Array.isArray(d.tags) ? d.tags : [],
+    status: d.status || "active",
+    confidence: d.confidence || "unspecified",
+    evidence: d.evidence || "",
+    agent: d.agent || "agent",
+    supersededBy: d.supersededBy || "",
+    supersedes: d.supersedes || "",
+    updatedAtMs: d.updatedAt?.toMillis?.() ?? 0,
+  };
+}
+
 async function listOwnerNotes(uid) {
+  const nowMs = Date.now();
+  const cached = ownerNotesCache.get(uid);
+  if (cached && nowMs - cached.fetchedAtMs < NOTES_CACHE_TTL_MS) {
+    return cached.notes;
+  }
   const snap = await db.collection("notes").where("ownerId", "==", uid).get();
-  return snap.docs.map((doc) => {
-    const d = doc.data();
-    return {
-      id: doc.id,
-      ownerId: d.ownerId || uid,
-      relPath: d.relPath || "",
-      folder: d.folder || "02_memory",
-      kind: d.kind || "fact",
-      slug: d.slug || "",
-      title: d.title || "",
-      body: d.body || "",
-      tags: Array.isArray(d.tags) ? d.tags : [],
-      status: d.status || "active",
-      confidence: d.confidence || "unspecified",
-      evidence: d.evidence || "",
-      agent: d.agent || "agent",
-      supersededBy: d.supersededBy || "",
-      supersedes: d.supersedes || "",
-      updatedAtMs: d.updatedAt?.toMillis?.() ?? 0,
-    };
-  });
+  const notes = snap.docs.map((doc) => mapNoteDoc(doc, uid));
+  if (ownerNotesCache.size >= 64) {
+    const oldestKey = ownerNotesCache.keys().next().value;
+    if (oldestKey) ownerNotesCache.delete(oldestKey);
+  }
+  ownerNotesCache.set(uid, { notes, fetchedAtMs: nowMs });
+  return notes;
+}
+
+async function getOwnerNoteByPath(uid, rawPath) {
+  const cached = ownerNotesCache.get(uid);
+  if (cached && Date.now() - cached.fetchedAtMs < NOTES_CACHE_TTL_MS) {
+    return findMatchingNote(cached.notes, rawPath);
+  }
+  // Fast O(1) direct Firestore document read when caller passes a canonical relPath
+  const cleanRel = String(rawPath || "").trim().replace(/^\/+/, "");
+  if (cleanRel.endsWith(".md") && cleanRel.includes("/")) {
+    const directSnap = await db.collection("notes").doc(noteDocId(uid, cleanRel)).get();
+    if (directSnap.exists && directSnap.data()?.ownerId === uid) {
+      return mapNoteDoc(directSnap, uid);
+    }
+  }
+  const notes = await listOwnerNotes(uid);
+  return findMatchingNote(notes, rawPath);
 }
 
 function findMatchingNote(notes, rawPath) {
@@ -639,6 +707,16 @@ async function handleMcpToolCall(caller, name, args = {}) {
   if (name === "memorydeck_find") {
     const mode = typeof args.mode === "string" ? args.mode : "search";
     const notes = await listOwnerNotes(uid);
+
+    if (mode === "manifest") {
+      const folderF = typeof args.folder === "string" ? args.folder.trim() : "";
+      const statusF = typeof args.status === "string" ? args.status.trim() : "";
+      const filtered = notes
+        .filter((n) => (!folderF || n.relPath.startsWith(folderF)))
+        .filter((n) => (!statusF || n.status === statusF))
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.relPath.localeCompare(b.relPath));
+      return JSON.stringify(buildNotesManifest(filtered));
+    }
 
     if (mode === "list") {
       const folderF = typeof args.folder === "string" ? args.folder.trim() : "";
@@ -737,8 +815,7 @@ async function handleMcpToolCall(caller, name, args = {}) {
   if (name === "memorydeck_read") {
     const rawPath = String(args.path || args.rel_path || "").trim();
     if (!rawPath) throw new Error("Missing required parameter: path");
-    const notes = await listOwnerNotes(uid);
-    const note = findMatchingNote(notes, rawPath);
+    const note = await getOwnerNoteByPath(uid, rawPath);
     if (!note) throw new Error(`Note not found: ${rawPath}`);
 
     let content = renderNoteMarkdown(note);
@@ -786,6 +863,7 @@ async function handleMcpToolCall(caller, name, args = {}) {
         patch.evidence = evidence;
       }
       await db.collection("notes").doc(existing.id).update(patch);
+      invalidateOwnerNotesCache(uid);
       return `ok appended ${existing.relPath}`;
     }
 
@@ -835,6 +913,7 @@ async function handleMcpToolCall(caller, name, args = {}) {
       createdAt,
       updatedAt: now,
     });
+    invalidateOwnerNotesCache(uid);
 
     return supersededRelPath
       ? `ok ${relPath} (superseded ${supersededRelPath})`
@@ -984,12 +1063,17 @@ async function handleJsonRpcItem(caller, item) {
         result: { content: [{ type: "text", text }] },
       };
     } catch (err) {
+      const msg = isQuotaExceededError(err)
+        ? "Cloud MCP daily free-tier Firestore quota reached. Resets at midnight Pacific (16:00 HKT)."
+        : err instanceof Error
+        ? err.message
+        : String(err);
       return {
         jsonrpc: "2.0",
         id,
         result: {
           isError: true,
-          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+          content: [{ type: "text", text: msg }],
         },
       };
     }
@@ -1447,6 +1531,7 @@ async function handleApiTokens(req, res, pathname, origin) {
     }
     const data = snap.data();
     const deletes = [ref.delete()];
+    const evictedHashes = [tokenId];
     // Also revoke sibling access/refresh tokens belonging to the same OAuth grant
     if (data.grantId) {
       const siblings = await db
@@ -1455,10 +1540,14 @@ async function handleApiTokens(req, res, pathname, origin) {
         .where("grantId", "==", data.grantId)
         .get();
       for (const doc of siblings.docs) {
-        if (doc.id !== tokenId) deletes.push(doc.ref.delete());
+        if (doc.id !== tokenId) {
+          deletes.push(doc.ref.delete());
+          evictedHashes.push(doc.id);
+        }
       }
     }
     await Promise.all(deletes);
+    invalidateTokenCache(evictedHashes);
     return sendSameOriginJson(req, res, 200, { revoked: true, id: tokenId });
   }
 
@@ -1674,7 +1763,20 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     console.error("Unhandled request error:", err);
     if (!res.headersSent) {
-      sendJson(req, res, 500, { error: "Internal Server Error" });
+      if (isQuotaExceededError(err)) {
+        sendJson(
+          req,
+          res,
+          429,
+          {
+            error:
+              "Cloud MCP daily free-tier Firestore quota reached. Resets at midnight Pacific (16:00 HKT).",
+          },
+          { "Retry-After": "300" }
+        );
+      } else {
+        sendJson(req, res, 500, { error: "Internal Server Error" });
+      }
     }
   }
 });

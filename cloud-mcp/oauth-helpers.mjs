@@ -188,3 +188,64 @@ export function sanitizeSlugWithHash(raw, fallback = "note") {
   }
   return fallback;
 }
+
+/**
+ * Strip leading duplicate `# Title` and normalize CRLF so Cloud MCP hashes match
+ * MemoryDeck desktop's Rust `normalize_note_body_for_sync` + `canonical_content_hash` byte-for-byte.
+ */
+export function normalizeBodyForSync(rawBody, title = "") {
+  let normalized = String(rawBody || "").replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+  const titleNorm = String(title || "").trim().toLowerCase();
+  // Loop so normalization is strictly idempotent even if a caller embedded duplicate `# Title` headings
+  while (normalized) {
+    const nlIdx = normalized.indexOf("\n");
+    if (nlIdx !== -1) {
+      const firstLine = normalized.slice(0, nlIdx).trim();
+      if (firstLine.startsWith("# ") && firstLine.slice(2).trim().toLowerCase() === titleNorm) {
+        normalized = normalized.slice(nlIdx + 1).trim();
+        continue;
+      }
+    } else if (
+      normalized.startsWith("# ") &&
+      normalized.slice(2).trim().toLowerCase() === titleNorm
+    ) {
+      return "";
+    }
+    break;
+  }
+  return normalized;
+}
+
+export function canonicalBodyHash(rawBody, title = "") {
+  const norm = normalizeBodyForSync(rawBody, title);
+  return crypto.createHash("sha256").update(norm, "utf8").digest("hex");
+}
+
+export function buildNotesManifest(notes) {
+  return (Array.isArray(notes) ? notes : []).map((n) => ({
+    relPath: String(n.relPath || ""),
+    kind: String(n.kind || "fact"),
+    status: String(n.status || "active"),
+    title: String(n.title || ""),
+    updatedAtMs: Number(n.updatedAtMs || 0),
+    bodyHash: canonicalBodyHash(n.body || "", n.title || ""),
+  }));
+}
+
+/**
+ * Detect Firestore / Google Cloud quota exhaustion (gRPC code 8 RESOURCE_EXHAUSTED or HTTP 429)
+ * so Cloud MCP returns a clear HTTP 429 instead of an opaque HTTP 500.
+ */
+export function isQuotaExceededError(err) {
+  if (!err) return false;
+  if (err.code === 8 || err.code === "RESOURCE_EXHAUSTED" || err.status === 429) {
+    return true;
+  }
+  const msg = String(err.message || err.details || err || "").toLowerCase();
+  return (
+    msg.includes("resource_exhausted") ||
+    msg.includes("quota exceeded") ||
+    msg.includes("quota limit")
+  );
+}

@@ -9,21 +9,26 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 use crate::adapter::sync_agents;
-use crate::cloud_sync::{is_cloud_configured, sync_cloud_if_idle, was_recent_cloud_pull};
+use crate::cloud_sync::{
+    is_cloud_configured, is_cloud_sync_backed_off, sync_cloud_if_idle, was_recent_cloud_pull,
+};
 use crate::config::{expand_path, load_config};
 use crate::manifest::load_manifest;
 use crate::mcp::{index_vault_hybrid_if_changed, mark_index_dirty};
 
-const CLOUD_AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(60);
-const CLOUD_FOCUS_SYNC_COOLDOWN_SECS: u64 = 20;
-const CLOUD_LOCAL_PUSH_DEBOUNCE: Duration = Duration::from_secs(4);
+const CLOUD_AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(900);
+const CLOUD_FOCUS_SYNC_COOLDOWN_SECS: u64 = 300;
+const CLOUD_LOCAL_PUSH_DEBOUNCE: Duration = Duration::from_secs(5);
 const CLOUD_PULL_ECHO_WINDOW_MS: u64 = 4_500;
 
 static LAST_FOCUS_CLOUD_SYNC_SECS: AtomicU64 = AtomicU64::new(0);
 
 /// Trigger a quiet, rate-limited background Cloud <-> Local pull when the user switches to MemoryDeck
-/// (at most once every 20s, emitting `vault-changed` ONLY if new cloud notes arrived).
+/// (at most once every 5m, emitting `vault-changed` ONLY if new cloud notes arrived).
 pub fn trigger_cloud_sync_on_focus(app: AppHandle) {
+    if is_cloud_sync_backed_off() {
+        return;
+    }
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -85,11 +90,11 @@ fn trigger_cloud_sync_background(app: AppHandle, vault: PathBuf) {
     });
 }
 
-/// Periodic background Cloud <-> Local two-way pull loop (startup warmup + every 60 seconds).
+/// Periodic background Cloud <-> Local two-way pull loop (startup warmup + every 15 minutes).
 pub fn start_cloud_auto_sync_loop(app: AppHandle, initial_vault: PathBuf) {
     thread::spawn(move || {
         // Short startup delay so initial UI render finishes immediately
-        thread::sleep(Duration::from_secs(10));
+        thread::sleep(Duration::from_secs(15));
         loop {
             let cfg_vault = PathBuf::from(load_config().vault_path);
             let vault_path = if cfg_vault.is_dir() {
@@ -97,7 +102,7 @@ pub fn start_cloud_auto_sync_loop(app: AppHandle, initial_vault: PathBuf) {
             } else {
                 initial_vault.clone()
             };
-            if vault_path.is_dir() && is_cloud_configured() {
+            if vault_path.is_dir() && is_cloud_configured() && !is_cloud_sync_backed_off() {
                 if let Ok(manifest) = load_manifest(&vault_path) {
                     if manifest.mcp_server.engine == "remote-http" {
                         let idx = expand_path(&manifest.mcp_server.index_dir, Some(&vault_path));

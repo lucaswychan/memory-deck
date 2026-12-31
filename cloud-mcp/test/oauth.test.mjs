@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {
   MAX_OAUTH_STATE_LEN,
+  buildNotesManifest,
   buildOAuthRedirectUrl,
+  canonicalBodyHash,
   hasWriteScope,
   isFirestoreDocIdSafe,
+  isQuotaExceededError,
   isValidRedirectUri,
   resolveClientIp,
   resolveRegisterAuthMethod,
@@ -153,4 +156,33 @@ test("CJK / non-ASCII titles produce distinct deterministic slugs instead of col
   assert.notEqual(s1, s2);
   assert.equal(sanitizeSlugWithHash("策略筆記一"), s1);
   assert.equal(sanitizeSlugWithHash("   "), "note");
+});
+
+test("manifest bodyHash strips duplicate H1 title and normalizes CRLF to match desktop Rust hash", () => {
+  const h1 = canonicalBodyHash("# Rust Stack\r\n\r\nUses rusqlite FTS5.\r\n", "Rust Stack");
+  const h2 = canonicalBodyHash("Uses rusqlite FTS5.", "Rust Stack");
+  assert.equal(h1, h2);
+  assert.match(h1, /^[0-9a-f]{64}$/);
+
+  const manifest = buildNotesManifest([
+    {
+      relPath: "02_memory/facts/rust-stack.md",
+      kind: "fact",
+      status: "active",
+      title: "Rust Stack",
+      body: "# Rust Stack\n\nUses rusqlite FTS5.",
+      updatedAtMs: 1798600000000,
+    },
+  ]);
+  assert.equal(manifest.length, 1);
+  assert.equal(manifest[0].bodyHash, h1);
+  assert.equal(manifest[0].updatedAtMs, 1798600000000);
+});
+
+test("isQuotaExceededError detects Firestore gRPC code 8, RESOURCE_EXHAUSTED, and HTTP 429", () => {
+  assert.equal(isQuotaExceededError({ code: 8, details: "Quota exceeded." }), true);
+  assert.equal(isQuotaExceededError(new Error("8 RESOURCE_EXHAUSTED: Quota exceeded")), true);
+  assert.equal(isQuotaExceededError({ status: 429 }), true);
+  assert.equal(isQuotaExceededError(new Error("Permission denied")), false);
+  assert.equal(isQuotaExceededError(null), false);
 });

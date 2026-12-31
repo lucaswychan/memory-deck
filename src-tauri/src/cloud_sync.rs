@@ -29,12 +29,50 @@ use crate::vault::parse_frontmatter;
 
 static CLOUD_SYNC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LAST_CLOUD_PULL_MS: AtomicU64 = AtomicU64::new(0);
+static CLOUD_BACKOFF_UNTIL_SECS: AtomicU64 = AtomicU64::new(0);
+static CLOUD_CONSECUTIVE_FAILS: AtomicU64 = AtomicU64::new(0);
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn now_unix_secs() -> u64 {
+    now_unix_ms() / 1000
+}
+
+pub fn is_transient_quota_or_server_error(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("http 429")
+        || low.contains("http 500")
+        || low.contains("http 502")
+        || low.contains("http 503")
+        || low.contains("http 504")
+        || low.contains("quota")
+        || low.contains("resource_exhausted")
+}
+
+pub fn is_cloud_sync_backed_off() -> bool {
+    let until = CLOUD_BACKOFF_UNTIL_SECS.load(Ordering::Acquire);
+    until > 0 && now_unix_secs() < until
+}
+
+fn record_cloud_sync_backoff(had_server_or_quota_error: bool) {
+    if !had_server_or_quota_error {
+        CLOUD_CONSECUTIVE_FAILS.store(0, Ordering::Release);
+        CLOUD_BACKOFF_UNTIL_SECS.store(0, Ordering::Release);
+        return;
+    }
+    let fails = CLOUD_CONSECUTIVE_FAILS.fetch_add(1, Ordering::AcqRel) + 1;
+    let delay_secs: u64 = match fails {
+        1 => 5 * 60,
+        2 => 15 * 60,
+        3 => 30 * 60,
+        _ => 60 * 60,
+    };
+    CLOUD_BACKOFF_UNTIL_SECS.store(now_unix_secs().saturating_add(delay_secs), Ordering::Release);
 }
 
 pub struct CloudSyncGuard;
@@ -71,18 +109,36 @@ pub fn was_recent_cloud_pull(within_ms: u64) -> bool {
     now_unix_ms().saturating_sub(last) <= within_ms
 }
 
-/// Non-blocking wrapper used by background timers and file watchers: skips cleanly if a sync is already running.
+/// Non-blocking wrapper used by background timers and file watchers: skips cleanly if a sync is
+/// already running OR if exponential backoff is active after an HTTP 429/5xx Cloud MCP error.
 pub fn sync_cloud_if_idle(
     vault: &Path,
     index_dir: &Path,
     ollama_url: Option<&str>,
     embed_model: Option<&str>,
 ) -> Result<Option<CloudSyncReport>> {
+    if is_cloud_sync_backed_off() {
+        return Ok(None);
+    }
     let Some(_guard) = try_acquire_sync_lock() else {
         return Ok(None);
     };
-    let report = sync_cloud_bidirectional_unlocked(vault, index_dir, ollama_url, embed_model)?;
-    Ok(Some(report))
+    match sync_cloud_bidirectional_unlocked(vault, index_dir, ollama_url, embed_model) {
+        Ok(report) => {
+            let had_err = report
+                .errors
+                .iter()
+                .any(|e| is_transient_quota_or_server_error(e));
+            record_cloud_sync_backoff(had_err);
+            Ok(Some(report))
+        }
+        Err(err) => {
+            if is_transient_quota_or_server_error(&err.to_string()) {
+                record_cloud_sync_backoff(true);
+            }
+            Err(err)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -609,6 +665,8 @@ pub struct CloudListEntry {
     pub kind: String,
     pub status: String,
     pub title: String,
+    pub body_hash: Option<String>,
+    pub updated_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -675,19 +733,24 @@ fn upsert_sync_state(conn: &Connection, rel_path: &str, local_hash: &str, cloud_
 }
 
 fn normalize_note_body_for_sync(raw_body: &str, title: &str) -> String {
-    let trimmed = raw_body.trim();
-    // Strip leading duplicate `# Title` if it matches frontmatter title so local & cloud bodies compare cleanly
-    if let Some(first_nl) = trimmed.find('\n') {
-        let first_line = trimmed[..first_nl].trim();
-        if let Some(h1) = first_line.strip_prefix("# ") {
-            if h1.trim().eq_ignore_ascii_case(title.trim()) {
-                return trimmed[first_nl + 1..].trim().to_string();
+    let mut trimmed = raw_body.trim();
+    let title_trimmed = title.trim();
+    // Loop so normalization is strictly idempotent even if a remote client embeds duplicate `# Title`
+    while !trimmed.is_empty() {
+        if let Some(first_nl) = trimmed.find('\n') {
+            let first_line = trimmed[..first_nl].trim();
+            if let Some(h1) = first_line.strip_prefix("# ") {
+                if h1.trim().eq_ignore_ascii_case(title_trimmed) {
+                    trimmed = trimmed[first_nl + 1..].trim();
+                    continue;
+                }
+            }
+        } else if let Some(h1) = trimmed.strip_prefix("# ") {
+            if h1.trim().eq_ignore_ascii_case(title_trimmed) {
+                return String::new();
             }
         }
-    } else if let Some(h1) = trimmed.strip_prefix("# ") {
-        if h1.trim().eq_ignore_ascii_case(title.trim()) {
-            return String::new();
-        }
+        break;
     }
     trimmed.to_string()
 }
@@ -720,9 +783,63 @@ pub fn parse_cloud_list_output(raw: &str) -> Vec<CloudListEntry> {
             kind,
             status,
             title,
+            body_hash: None,
+            updated_at_ms: None,
         });
     }
     out
+}
+
+/// Parse compact JSON manifest returned by `memorydeck_find(mode="manifest")`.
+/// Returns `None` if the remote server is an older revision that returned plain text instead.
+pub fn parse_cloud_manifest_output(raw: &str) -> Option<Vec<CloudListEntry>> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let items: Vec<JsonValue> = serde_json::from_str(trimmed).ok()?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let rel_path = item
+            .get("relPath")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if rel_path.is_empty() {
+            continue;
+        }
+        let kind = item
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("fact")
+            .to_string();
+        let status = item
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("active")
+            .to_string();
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let body_hash = item
+            .get("bodyHash")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.len() == 64);
+        let updated_at_ms = item.get("updatedAtMs").and_then(|v| v.as_i64());
+        out.push(CloudListEntry {
+            rel_path,
+            kind,
+            status,
+            title,
+            body_hash,
+            updated_at_ms,
+        });
+    }
+    Some(out)
 }
 
 fn classify_local_sync_path(rel_path: &str) -> Option<(String, String, String)> {
@@ -1138,7 +1255,22 @@ pub fn sync_cloud_bidirectional(
             synced_at,
         });
     };
-    sync_cloud_bidirectional_unlocked(vault, index_dir, ollama_url, embed_model)
+    let res = sync_cloud_bidirectional_unlocked(vault, index_dir, ollama_url, embed_model);
+    match &res {
+        Ok(rep) => {
+            let had_err = rep
+                .errors
+                .iter()
+                .any(|e| is_transient_quota_or_server_error(e));
+            record_cloud_sync_backoff(had_err);
+        }
+        Err(e) => {
+            if is_transient_quota_or_server_error(&e.to_string()) {
+                record_cloud_sync_backoff(true);
+            }
+        }
+    }
+    res
 }
 
 fn sync_cloud_bidirectional_unlocked(
@@ -1156,8 +1288,25 @@ fn sync_cloud_bidirectional_unlocked(
     let mut client = CloudMcpClient::new(url, creds.token.clone());
     client.initialize()?;
 
-    let list_raw = client.call_tool_text("memorydeck_find", json!({ "mode": "list" }))?;
-    let cloud_entries = parse_cloud_list_output(&list_raw);
+    // Prefer compact JSON manifest (includes SHA-256 bodyHash so unchanged notes require ZERO reads);
+    // gracefully fall back to plain-text `mode="list"` when connected to an older Cloud MCP server.
+    let cloud_entries = match client.call_tool_text("memorydeck_find", json!({ "mode": "manifest" })) {
+        Ok(raw) => match parse_cloud_manifest_output(&raw) {
+            Some(parsed) => parsed,
+            None => {
+                let list_raw =
+                    client.call_tool_text("memorydeck_find", json!({ "mode": "list" }))?;
+                parse_cloud_list_output(&list_raw)
+            }
+        },
+        Err(err) => {
+            if is_transient_quota_or_server_error(&err.to_string()) {
+                return Err(err);
+            }
+            let list_raw = client.call_tool_text("memorydeck_find", json!({ "mode": "list" }))?;
+            parse_cloud_list_output(&list_raw)
+        }
+    };
     // Index case-insensitively because Cloud MCP lowercases slugs (e.g. ADR-000 -> adr-000)
     let cloud_by_key: HashMap<String, CloudListEntry> = cloud_entries
         .into_iter()
@@ -1195,8 +1344,13 @@ fn sync_cloud_bidirectional_unlocked(
         })
         .collect();
 
+    let mut aborted_by_quota = false;
+
     // 1. Reconcile all local notes (push new/local-edited, pull cloud-edited, preserve conflicts)
     for (rel_path, local) in &local_notes {
+        if aborted_by_quota {
+            break;
+        }
         let key = normalize_sync_key(rel_path);
 
         if local.kind == "journal" {
@@ -1222,20 +1376,68 @@ fn sync_cloud_bidirectional_unlocked(
                     pushed += 1;
                     upsert_sync_state(&conn, &key, &local.body_hash, &local.body_hash);
                 }
-                Err(e) => errors.push(format!("Push {rel_path}: {e}")),
+                Err(e) => {
+                    let msg = format!("Push {rel_path}: {e}");
+                    if is_transient_quota_or_server_error(&msg) {
+                        aborted_by_quota = true;
+                    }
+                    errors.push(msg);
+                }
             }
             continue;
         }
 
         if let Some(cloud_entry) = cloud_by_key.get(&key) {
             handled_cloud_keys.insert(key.clone());
+            let prev = prev_state.get(&key).or_else(|| prev_state.get(rel_path));
+
+            // O(0)-read fast path when Cloud MCP manifest supplied the canonical SHA-256 bodyHash
+            if let Some(ref manifest_cloud_hash) = cloud_entry.body_hash {
+                let fast_decision = decide_three_way_action(
+                    Some(&local.body_hash),
+                    Some(manifest_cloud_hash.as_str()),
+                    prev.map(|p| p.local_hash.as_str()),
+                    prev.map(|p| p.cloud_hash.as_str()),
+                );
+                match fast_decision {
+                    SyncDirection::NoOp => {
+                        unchanged += 1;
+                        upsert_sync_state(&conn, &key, &local.body_hash, manifest_cloud_hash);
+                        continue;
+                    }
+                    SyncDirection::PushLocal => {
+                        match push_note_to_cloud(&mut client, local) {
+                            Ok(()) => {
+                                pushed += 1;
+                                upsert_sync_state(&conn, &key, &local.body_hash, &local.body_hash);
+                            }
+                            Err(e) => {
+                                let msg = format!("Push {rel_path}: {e}");
+                                if is_transient_quota_or_server_error(&msg) {
+                                    aborted_by_quota = true;
+                                }
+                                errors.push(msg);
+                            }
+                        }
+                        continue;
+                    }
+                    SyncDirection::PullCloud | SyncDirection::Conflict => {
+                        // Fall through to read the changed cloud note
+                    }
+                }
+            }
+
             let cloud_raw = match client.call_tool_text(
                 "memorydeck_read",
                 json!({ "path": &cloud_entry.rel_path, "max_chars": 12000 }),
             ) {
                 Ok(r) => r,
                 Err(e) => {
-                    errors.push(format!("Read cloud {}: {e}", cloud_entry.rel_path));
+                    let msg = format!("Read cloud {}: {e}", cloud_entry.rel_path);
+                    if is_transient_quota_or_server_error(&msg) {
+                        aborted_by_quota = true;
+                    }
+                    errors.push(msg);
                     continue;
                 }
             };
@@ -1245,7 +1447,6 @@ fn sync_cloud_bidirectional_unlocked(
                 continue;
             }
             let (formatted_local_md, cloud_hash) = format_pulled_cloud_markdown(rel_path, &cloud_raw);
-            let prev = prev_state.get(&key).or_else(|| prev_state.get(rel_path));
             let decision = decide_three_way_action(
                 Some(&local.body_hash),
                 Some(&cloud_hash),
@@ -1263,7 +1464,13 @@ fn sync_cloud_bidirectional_unlocked(
                         pushed += 1;
                         upsert_sync_state(&conn, &key, &local.body_hash, &local.body_hash);
                     }
-                    Err(e) => errors.push(format!("Push {rel_path}: {e}")),
+                    Err(e) => {
+                        let msg = format!("Push {rel_path}: {e}");
+                        if is_transient_quota_or_server_error(&msg) {
+                            aborted_by_quota = true;
+                        }
+                        errors.push(msg);
+                    }
                 },
                 SyncDirection::PullCloud => match validate_safe_cloud_rel_path(vault, rel_path) {
                     Ok(target) => {
@@ -1311,6 +1518,9 @@ fn sync_cloud_bidirectional_unlocked(
 
     // 2. Pull cloud-only notes down into local ~/agent_memory/ Markdown
     for (cloud_key, entry) in &cloud_by_key {
+        if aborted_by_quota {
+            break;
+        }
         let rel_path = &entry.rel_path;
         if handled_cloud_keys.contains(cloud_key) || local_keys.contains(cloud_key) {
             continue;
@@ -1341,7 +1551,11 @@ fn sync_cloud_bidirectional_unlocked(
         ) {
             Ok(r) => r,
             Err(e) => {
-                errors.push(format!("Read cloud-only {rel_path}: {e}"));
+                let msg = format!("Read cloud-only {rel_path}: {e}");
+                if is_transient_quota_or_server_error(&msg) {
+                    aborted_by_quota = true;
+                }
+                errors.push(msg);
                 continue;
             }
         };
@@ -1499,5 +1713,33 @@ mod tests {
 
         mark_cloud_pull_now();
         assert!(was_recent_cloud_pull(5_000));
+    }
+
+    #[test]
+    fn test_parse_cloud_manifest_and_quota_error_detection() {
+        let sample_hash = canonical_content_hash("Uses rusqlite FTS5.");
+        let manifest_json = serde_json::to_string(&json!([
+            {
+                "relPath": "02_memory/facts/rust-stack.md",
+                "kind": "fact",
+                "status": "active",
+                "title": "Rust Stack",
+                "updatedAtMs": 1798600000000_i64,
+                "bodyHash": sample_hash
+            }
+        ]))
+        .unwrap();
+        let parsed = parse_cloud_manifest_output(&manifest_json).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].rel_path, "02_memory/facts/rust-stack.md");
+        assert_eq!(parsed[0].body_hash.as_deref(), Some(sample_hash.as_str()));
+        assert_eq!(parsed[0].updated_at_ms, Some(1798600000000));
+
+        // Legacy plain-text list returns None so caller falls back cleanly
+        assert!(parse_cloud_manifest_output("02_memory/facts/a.md [fact|active] A").is_none());
+
+        assert!(is_transient_quota_or_server_error("Cloud MCP returned HTTP 500"));
+        assert!(is_transient_quota_or_server_error("Cloud MCP returned HTTP 429: Quota exceeded"));
+        assert!(!is_transient_quota_or_server_error("Note not found"));
     }
 }

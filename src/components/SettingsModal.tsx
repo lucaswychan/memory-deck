@@ -502,7 +502,7 @@ export function SettingsModal({
           <div className="px-2.5 pt-1.5 pb-2.5">
             <h2 className="text-[14px] font-semibold tracking-tight">Settings</h2>
             <p className="text-[11px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
-              MemoryDeck {snapshot.app_version ?? "1.0.6"}
+              MemoryDeck {snapshot.app_version ?? "1.0.7"}
             </p>
           </div>
           <LiquidGlassTrack
@@ -796,7 +796,7 @@ export function SettingsModal({
                       <div className="text-[11.5px] mt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
                         {updateInfo?.update_available
                           ? `MemoryDeck ${updateInfo.latest_version} is ready to install (you're on ${snapshot.app_version ?? updateInfo.current_version})`
-                          : `Version ${snapshot.app_version ?? "1.0.6"} · Up to date`}
+                          : `Version ${snapshot.app_version ?? "1.0.7"} · Up to date`}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -1065,7 +1065,7 @@ export function SettingsModal({
                         <div className="text-[11px] pt-0.5 tabular" style={{ color: "var(--ink-3)" }}>
                           Last cloud sync: {cloudStatus.last_summary}
                           {cloudStatus.active_in_manifest
-                            ? " · Auto syncs every 1m, on app focus & on local edits"
+                            ? " · Auto syncs every 15m, on focus & on local edits"
                             : ""}
                         </div>
                       )}
