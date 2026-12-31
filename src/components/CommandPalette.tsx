@@ -230,7 +230,7 @@ export function CommandPalette({
         id: "check-updates",
         group: "command",
         label: "Check for MemoryDeck updates",
-        subtitle: snapshot.app_version ?? "1.0.9",
+        subtitle: snapshot.app_version ?? "1.0.10",
         icon: <ArrowDownCircle className="w-3.5 h-3.5" />,
         run: () => {
           onClose();

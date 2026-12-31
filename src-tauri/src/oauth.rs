@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const ACCESS_TOKEN_TTL_SECS: u64 = 30 * 24 * 60 * 60; // 30 days
 const AUTH_CODE_TTL_SECS: u64 = 300; // 5 minutes
+const CSRF_TOKEN_TTL_SECS: u64 = 15 * 60; // 15 minutes
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisteredClient {
@@ -61,6 +62,7 @@ struct OAuthInner {
     clients: HashMap<String, RegisteredClient>,
     tokens: HashMap<String, IssuedToken>,
     codes: HashMap<String, PendingAuthCode>,
+    csrf_tokens: HashMap<String, u64>,
     last_mtime: Option<SystemTime>,
 }
 
@@ -303,6 +305,7 @@ impl OAuthStore {
                 clients: persisted.clients,
                 tokens: persisted.tokens,
                 codes: HashMap::new(),
+                csrf_tokens: HashMap::new(),
                 last_mtime,
             }),
         }
@@ -847,9 +850,60 @@ impl OAuthStore {
         }
     }
 
+    /// Issue a short-lived cryptographic CSRF token bound to GET /oauth/authorize.
+    pub fn issue_csrf_token(&self) -> String {
+        let token = format!("md_csrf_{}", random_hex(24));
+        let now = now_epoch();
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.csrf_tokens.retain(|_, exp| *exp > now);
+            if inner.csrf_tokens.len() >= 512 {
+                if let Some(oldest_k) = inner
+                    .csrf_tokens
+                    .iter()
+                    .min_by_key(|(_, exp)| *exp)
+                    .map(|(k, _)| k.clone())
+                {
+                    inner.csrf_tokens.remove(&oldest_k);
+                }
+            }
+            inner.csrf_tokens.insert(token.clone(), now + CSRF_TOKEN_TTL_SECS);
+        }
+        token
+    }
+
+    /// Check whether a CSRF token issued by GET /oauth/authorize is still valid.
+    pub fn validate_csrf_token(&self, token: &str) -> bool {
+        let clean = token.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        let now = now_epoch();
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        inner.csrf_tokens.retain(|_, exp| *exp > now);
+        inner
+            .csrf_tokens
+            .get(clean)
+            .map(|exp| *exp > now)
+            .unwrap_or(false)
+    }
+
+    /// Consume a CSRF token once OAuth authorization succeeds.
+    pub fn consume_csrf_token(&self, token: &str) {
+        let clean = token.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.csrf_tokens.remove(clean);
+        }
+    }
+
     /// Quiet Paper HTML consent page shown in the user's browser during Gemini OAuth sign-in.
     pub fn render_authorize_html(
         params: &HashMap<String, String>,
+        csrf_token: &str,
         error_msg: Option<&str>,
     ) -> String {
         let client_id = html_escape(params.get("client_id").map(|s| s.as_str()).unwrap_or(""));
@@ -868,6 +922,7 @@ impl OAuthStore {
                 .map(|s| s.as_str())
                 .unwrap_or("memory:read memory:write"),
         );
+        let csrf_esc = html_escape(csrf_token);
 
         let err_block = match error_msg {
             Some(msg) => format!(
@@ -883,6 +938,7 @@ impl OAuthStore {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="referrer" content="same-origin" />
 <title>Authorize MemoryDeck</title>
 <style>
   body {{
@@ -904,8 +960,8 @@ impl OAuthStore {
   }}
   label {{ display: block; font-size: 12px; font-weight: 500; margin-bottom: 6px; color: #4a5562; }}
   input[type="password"] {{
-    width: 100%; box-sizing: border-box; height: 38px; padding: 0 12px;
-    border: 1px solid #c6d3dc; border-radius: 8px; font-size: 13px;
+    width: 100%; box-sizing: border-box; height: 42px; padding: 0 12px;
+    border: 1px solid #c6d3dc; border-radius: 8px; font-size: 16px;
     font-family: "SF Mono", ui-monospace, Menlo, monospace; margin-bottom: 14px;
   }}
   input[type="password"]:focus {{ outline: 2px solid #0e567d; outline-offset: 1px; border-color: #0e567d; }}
@@ -926,6 +982,7 @@ impl OAuthStore {
     <p>Enter your private MemoryDeck passcode (<code>~/.memorydeck/http_mcp_token</code>) to grant access to <code>~/agent_memory</code>.</p>
     <div class="meta">Redirect: {redirect_uri}</div>
     {err_block}
+    <input type="hidden" name="csrf_token" value="{csrf_esc}" />
     <input type="hidden" name="client_id" value="{client_id}" />
     <input type="hidden" name="redirect_uri" value="{redirect_uri}" />
     <input type="hidden" name="state" value="{state}" />
@@ -933,7 +990,7 @@ impl OAuthStore {
     <input type="hidden" name="code_challenge_method" value="{code_challenge_method}" />
     <input type="hidden" name="scope" value="{scope}" />
     <label for="passcode">MemoryDeck Passcode</label>
-    <input id="passcode" name="passcode" type="password" required autofocus placeholder="Paste your private token" />
+    <input id="passcode" name="passcode" type="password" required autofocus autocomplete="current-password" placeholder="Paste your private token" />
     <button type="submit">Approve &amp; Connect</button>
   </form>
 </body>
@@ -1037,5 +1094,18 @@ mod tests {
 
         let reloaded = OAuthStore::load(&dir.path().join("oauth.json"), "topsecret123".to_string());
         assert!(reloaded.is_valid_bearer(&access2));
+    }
+
+    #[test]
+    fn test_oauth_csrf_nonce_lifecycle() {
+        let dir = tempdir().unwrap();
+        let store = OAuthStore::load(&dir.path().join("oauth.json"), "topsecret123".to_string());
+        let csrf = store.issue_csrf_token();
+        assert!(csrf.starts_with("md_csrf_"));
+        assert!(store.validate_csrf_token(&csrf));
+        assert!(!store.validate_csrf_token(""));
+        assert!(!store.validate_csrf_token("md_csrf_forged"));
+        store.consume_csrf_token(&csrf);
+        assert!(!store.validate_csrf_token(&csrf));
     }
 }

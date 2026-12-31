@@ -31,7 +31,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MOBILE_PWA_HTML: &str = include_str!("../../assets/mobile.html");
 const MOBILE_ICON_PNG: &[u8] = include_bytes!("../../icons/128x128@2x.png");
-const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
+const MAX_HTTP_LINE_BYTES: usize = 16 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_CONCURRENT_HTTP_WORKERS: usize = 128;
 const MAX_KEEP_ALIVE_REQS: usize = 128;
@@ -40,6 +40,28 @@ const REQUEST_WALL_CLOCK_SECS: u64 = 15;
 const MAX_MOBILE_AUTH_BODY: usize = 64 * 1024;
 const MAX_MOBILE_NOTE_BODY: usize = 512 * 1024;
 const MAX_MCP_BODY: usize = 4 * 1024 * 1024;
+
+/// Strict CSRF + Origin verifier for `POST /oauth/authorize`.
+/// Blocks cross-site requests and mismatched concrete origins unconditionally.
+/// Allows Safari/WebKit privacy-masked `Origin: null` ONLY when accompanied by a valid
+/// server-issued CSRF nonce rendered by `GET /oauth/authorize` (impossible for cross-site attackers).
+fn is_allowed_oauth_authorize_post(
+    sec_fetch_site: &str,
+    origin_header: &str,
+    expected_origin: &str,
+    csrf_valid: bool,
+) -> bool {
+    if sec_fetch_site.eq_ignore_ascii_case("cross-site") {
+        return false;
+    }
+    if !origin_header.is_empty()
+        && !origin_header.eq_ignore_ascii_case("null")
+        && !origin_header.eq_ignore_ascii_case(expected_origin)
+    {
+        return false;
+    }
+    csrf_valid
+}
 
 /// Dynamic Host-header allowlist combining explicit `--allowed-host` flags with hot-reloaded
 /// `~/.memorydeck/tunnel.json` so Direct Mac Tunnel switches lock Host headers immediately.
@@ -1369,7 +1391,7 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                      Content-Type: {content_type}\r\n\
                      Content-Length: {}\r\n\
                      X-Content-Type-Options: nosniff\r\n\
-                     Referrer-Policy: no-referrer\r\n\
+                     Referrer-Policy: same-origin\r\n\
                      {hsts_hdr}{extra_headers}{conn_hdr}\r\n",
                     body.len()
                 );
@@ -1467,7 +1489,10 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                     return;
                 }
                 let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
-                    Ok(b) => b,
+                    Ok(b) => {
+                        body_consumed.set(true);
+                        b
+                    }
                     Err(BodyError::TooLarge) => {
                         write_resp("413 Payload Too Large", "application/json", "", r#"{"error":"body_too_large"}"#);
                         return;
@@ -1490,24 +1515,17 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                 let frame_sec = "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n";
                 if method == "GET" {
                     let params = parse_form_urlencoded(query_str);
-                    let html = OAuthStore::render_authorize_html(&params, None);
+                    let csrf = oauth_ref.issue_csrf_token();
+                    let html = OAuthStore::render_authorize_html(&params, &csrf, None);
                     write_resp("200 OK", "text/html; charset=utf-8", frame_sec, &html);
                     return;
                 }
                 if method == "POST" {
-                    if sec_fetch_site == "cross-site"
-                        || (!origin_header.is_empty() && !origin_header.eq_ignore_ascii_case(&origin))
-                    {
-                        write_resp(
-                            "403 Forbidden",
-                            "text/plain",
-                            frame_sec,
-                            "Cross-site OAuth authorization submission rejected",
-                        );
-                        return;
-                    }
                     let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
-                        Ok(b) => b,
+                        Ok(b) => {
+                            body_consumed.set(true);
+                            b
+                        }
                         Err(BodyError::TooLarge) => {
                             write_resp("413 Payload Too Large", "text/plain", "", "Body too large");
                             return;
@@ -1519,6 +1537,36 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                     };
                     let form_str = String::from_utf8_lossy(&body_buf);
                     let params = parse_form_urlencoded(&form_str);
+                    let csrf_token = params.get("csrf_token").map(|s| s.as_str()).unwrap_or("");
+                    let csrf_valid = oauth_ref.validate_csrf_token(csrf_token);
+                    let is_same_origin_hdr = !origin_header.is_empty()
+                        && origin_header.eq_ignore_ascii_case(&origin)
+                        && !sec_fetch_site.eq_ignore_ascii_case("cross-site");
+
+                    if !is_allowed_oauth_authorize_post(&sec_fetch_site, &origin_header, &origin, csrf_valid) {
+                        // If same-origin browser tab simply outlived a server restart, refresh the form cleanly
+                        if is_same_origin_hdr && !csrf_valid {
+                            let fresh_csrf = oauth_ref.issue_csrf_token();
+                            let html = OAuthStore::render_authorize_html(
+                                &params,
+                                &fresh_csrf,
+                                Some("Authorization session refreshed. Please re-enter your passcode."),
+                            );
+                            write_resp("400 Bad Request", "text/html; charset=utf-8", frame_sec, &html);
+                            return;
+                        }
+                        eprintln!(
+                            "[OAUTH-SEC] /oauth/authorize rejected: sec_fetch_site={sec_fetch_site:?} origin_hdr={origin_header:?} expected={origin:?} csrf_valid={csrf_valid}"
+                        );
+                        write_resp(
+                            "403 Forbidden",
+                            "text/plain",
+                            frame_sec,
+                            "Cross-site OAuth authorization submission rejected",
+                        );
+                        return;
+                    }
+
                     let passcode = params.get("passcode").map(|s| s.as_str()).unwrap_or("");
                     let client_id = params.get("client_id").cloned().unwrap_or_default();
                     let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
@@ -1536,9 +1584,10 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                     if let Some(wait_s) = limiter_ref.check(&client_ip) {
                         let html = OAuthStore::render_authorize_html(
                             &params,
+                            csrf_token,
                             Some("Too many failed passcode attempts. Please wait a moment."),
                         );
-                        let extra = format!("Cache-Control: no-store\r\nRetry-After: {wait_s}\r\n");
+                        let extra = format!("{frame_sec}Retry-After: {wait_s}\r\n");
                         write_resp("429 Too Many Requests", "text/html; charset=utf-8", &extra, &html);
                         return;
                     }
@@ -1553,6 +1602,7 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                     ) {
                         Ok(code) => {
                             limiter_ref.record_success(&client_ip);
+                            oauth_ref.consume_csrf_token(csrf_token);
                             if let Ok(mut target_url) = url::Url::parse(&redirect_uri) {
                                 {
                                     let mut qp = target_url.query_pairs_mut();
@@ -1570,8 +1620,8 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
                         Err(err_msg) => {
                             let _ = limiter_ref.record_failure(&client_ip);
                             eprintln!("[OAUTH] /oauth/authorize rejected: {err_msg}");
-                            let html = OAuthStore::render_authorize_html(&params, Some(err_msg));
-                            write_resp("401 Unauthorized", "text/html; charset=utf-8", "Cache-Control: no-store\r\n", &html);
+                            let html = OAuthStore::render_authorize_html(&params, csrf_token, Some(err_msg));
+                            write_resp("401 Unauthorized", "text/html; charset=utf-8", frame_sec, &html);
                         }
                     }
                     return;
@@ -1581,7 +1631,10 @@ fn run_streamable_http(mut opts: CliOpts, engine: Arc<HotMcpEngine>) {
             // --- OAuth 2.1 Token Endpoint ---
             if method == "POST" && (norm_path == "/oauth/token" || norm_path == "/token") {
                 let body_buf = match read_http_body(&stream, &mut reader, content_length, is_chunked, MAX_MOBILE_AUTH_BODY, req_deadline) {
-                    Ok(b) => b,
+                    Ok(b) => {
+                        body_consumed.set(true);
+                        b
+                    }
                     Err(BodyError::TooLarge) => {
                         write_resp(
                             "413 Payload Too Large",
@@ -2457,5 +2510,23 @@ mod tests {
         );
         assert!(res2.is_err(), "Corrupt chunk terminator must be rejected");
         h2.join().unwrap();
+    }
+
+    #[test]
+    fn test_oauth_authorize_post_csrf_and_origin_invariants() {
+        let expected = "https://mcp.example.com";
+        // Standard same-origin browser submit with valid CSRF nonce passes
+        assert!(is_allowed_oauth_authorize_post("same-origin", expected, expected, true));
+        // Safari/WebKit privacy-masked Origin: null with valid server-issued CSRF nonce passes
+        assert!(is_allowed_oauth_authorize_post("same-origin", "null", expected, true));
+        assert!(is_allowed_oauth_authorize_post("", "null", expected, true));
+        // Sandboxed iframe CSRF (Origin: null without valid server-issued CSRF nonce) MUST fail
+        assert!(!is_allowed_oauth_authorize_post("same-origin", "null", expected, false));
+        assert!(!is_allowed_oauth_authorize_post("", "null", expected, false));
+        // Explicit cross-site submission MUST fail even with a CSRF nonce
+        assert!(!is_allowed_oauth_authorize_post("cross-site", expected, expected, true));
+        assert!(!is_allowed_oauth_authorize_post("cross-site", "null", expected, true));
+        // Concrete mismatched Origin MUST fail even with a CSRF nonce
+        assert!(!is_allowed_oauth_authorize_post("same-origin", "https://evil.com", expected, true));
     }
 }

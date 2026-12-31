@@ -1,6 +1,6 @@
 {
   "name": "memorydeck",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "One local Markdown memory bank, knowledge base, and native Rust MCP server for all AI agents.",
   "license": "MIT",
   "homepage": "https://memorydeck.cloud.run/",
