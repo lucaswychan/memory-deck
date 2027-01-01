@@ -7,10 +7,10 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2312181f'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='-apple-system,sans-serif' font-size='18' font-weight='700' fill='%23f6f8fa'%3EM%3C/text%3E%3C/svg%3E"
     />
-    <title>MemoryDeck — One local memory bank and knowledge base for all AI agents</title>
+    <title>MemoryDeck — One local control plane for AI agent rules, skills, memory &amp; research</title>
     <meta
       name="description"
-      content="12.8 MB local-first macOS Liquid Glass app, iPhone companion, and native Rust Hybrid MCP server uniting your shared AI agent memory bank and structured research knowledge base in plain Markdown across Claude Desktop, Gemini App, ChatGPT, Claude Code, Codex, Antigravity, Hermes, Cursor, Pi, and Zed."
+      content="13.3 MB native macOS Apple Liquid Glass app, iPhone companion, and 3.8 MB Rust MCP server that syncs canonical AGENTS.md rules, portable skills, verified memory, and an ingestible research knowledge base across 12+ coding agents and chat apps with nightly Dream consolidation and a 10s Direct Mac Tunnel."
     />
     <style>
       :root {
@@ -731,6 +731,9 @@
           text-align: right;
           white-space: nowrap;
         }
+        .bench-table.compare-table td.num {
+          white-space: normal;
+        }
         .bench-table td.num::before {
           content: attr(data-label);
           color: var(--ink-3);
@@ -772,9 +775,10 @@
         <nav class="nav-links">
           <a href="#demo">Demo</a>
           <a href="assets/memorydeck-intro.pdf" target="_blank" rel="noopener">Guide (PDF)</a>
-          <a href="#how">How it works</a>
+          <a href="#how">Features</a>
+          <a href="#obsidian">vs Obsidian</a>
           <a href="#benchmarks">Benchmarks</a>
-          <a href="#gemini">Gemini App</a>
+          <a href="#gemini">Tunnel &amp; Apps</a>
           <a href="https://github.com/lucaswychan/memory-deck" class="keep">GitHub</a>
           <a href="#install" class="btn btn-primary keep">Install</a>
         </nav>
@@ -783,12 +787,9 @@
 
     <main>
       <div class="wrap hero" id="install">
-        <h1>One local memory bank and knowledge base for all AI agents.</h1>
+        <h1>One local control plane for AI agent rules, skills, memory, and research.</h1>
         <p class="hero-sub">
-          MemoryDeck keeps your shared agent memory (decisions, rules, skills, task locks) and your
-          structured research library (papers, reports, articles, docs) in one plain Markdown folder,
-          wired automatically across Claude Desktop, Gemini App, ChatGPT, Claude Code, Codex,
-          Antigravity, Gemini CLI, Hermes, Cursor, Pi, and Zed.
+          Sync your canonical <code>AGENTS.md</code> guidelines and portable skills once across 12+ coding agents and chat apps, build an ingestible research knowledge base every AI can cite, retrieve in sub-millisecond Rust, and let overnight <strong>Dream</strong> keep your local Markdown memory fresh — all from a 13.3 MB Apple Liquid Glass app and iPhone companion.
         </p>
 
         <div class="install-box">
@@ -799,7 +800,7 @@
               <button class="tab-btn" role="tab" aria-selected="false" data-tab="npx">npx</button>
               <button class="tab-btn" role="tab" aria-selected="false" data-tab="skills">Skills only</button>
             </div>
-            <span class="win-dim mono" id="install-note">macOS 12+ · Apple Silicon · 12.8 MB native Liquid Glass app</span>
+            <span class="win-dim mono" id="install-note">macOS 12+ · Apple Silicon · 13.3 MB native Liquid Glass app</span>
           </div>
           <div class="install-body">
             <code class="install-cmd mono" id="install-cmd">brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck && brew install --cask memorydeck</code>
@@ -807,7 +808,7 @@
           </div>
         </div>
         <p class="meta-note">
-          MIT open-core · 12.8 MB native Rust &amp; Liquid Glass macOS app + iPhone companion · Zero telemetry · Opens directly in Obsidian whenever you want.
+          MIT open-core · 13.3 MB native Rust &amp; Liquid Glass macOS app + iPhone companion · Zero telemetry · Opens directly in Obsidian anytime.
         </p>
 
         <div id="demo" class="demo-section">
@@ -823,7 +824,7 @@
             </video>
           </div>
           <div class="demo-bar">
-            <span>45-second walkthrough: auto-discovery, 41 ms hybrid recall, separated research sources, shared skills, and multi-Mac sync.</span>
+            <span>50-second v1.0.10 walkthrough: canonical rules &amp; skills sync, 0.18 ms Rust MCP + KaTeX, research knowledge base, nightly Dream consolidation, Direct Mac Tunnel, and iPhone companion.</span>
             <a href="assets/memorydeck-intro.pdf" target="_blank" rel="noopener" class="btn btn-subtle">Read 4-Page Illustrated Guide (PDF)</a>
           </div>
         </div>
@@ -831,29 +832,81 @@
 
       <section id="how">
         <div class="wrap">
-          <h2 class="sec-title">Memory bank and knowledge base, built as one calm system.</h2>
+          <h2 class="sec-title">Rules, skills, memory, and research sources — built as one local system.</h2>
           <p class="sec-lead">
-            Distilled agent memory stays cleanly separated from organized papers, reports, blog posts, and technical docs in your Sources library — searchable by every agent in 41 ms.
+            Stop copy-pasting rules across tools or letting old Markdown notes rot. MemoryDeck turns one plain local folder into a fast, self-cleaning operating layer for every AI you use.
           </p>
           <div class="grid-3">
             <div class="pillar">
-              <h3>Shared memory + structured sources</h3>
+              <h3>Canonical rules &amp; skills sync</h3>
               <p>
-                Built-in skills (<code>memorydeck-memory-hygiene</code> and <code>memorydeck-source-ingest</code>) turn any raw paper, PDF, or article into a zero-fabrication Markdown reference in your Sources library that future decisions cite with <code>[[note-links]]</code>.
+                Write <code>AGENTS.md</code> and portable skills once. MemoryDeck wires 12+ local coding agents with per-agent toggles, surgical config merges, and timestamped backups (1-click Undo), while keeping custom instructions aligned for ChatGPT, Gemini App, and Claude Desktop.
               </p>
             </div>
             <div class="pillar">
-              <h3>78% leaner MCP, 12.8 MB native app</h3>
+              <h3>Ingestible research knowledge base</h3>
               <p>
-                Four unified Rust tools (<code>memorydeck_find</code>, <code>memorydeck_read</code>, <code>memorydeck_write</code>, <code>memorydeck_claim</code>) replace bloated 16-tool servers. Hybrid SQLite FTS5 + optional Ollama search runs locally in 41 ms, with native KaTeX math rendering and Dream consolidation built in.
+                Feed papers, blog posts, PDFs, or transcripts into your Sources library via <code>memorydeck-source-ingest</code> so every connected agent can read, cite, and combine them into new work — cleanly separated from verified decisions (<code>confirmed</code> vs <code>hypothesis</code>) and journals.
               </p>
             </div>
             <div class="pillar">
-              <h3>Multi-Mac, Chat Apps &amp; iPhone companion</h3>
+              <h3>Nightly Dream &amp; 10s Direct Mac Tunnel</h3>
               <p>
-                Pair your Mac mini and MacBook inside the Devices tab with zero CLI commands, keep Claude Desktop, Gemini App, and ChatGPT synced over OAuth 2.1, and browse or capture notes from the installable iPhone companion.
+                Schedule overnight <strong>Dream</strong> (or on-demand <strong>Deep Dream</strong>) using Claude, Codex, Antigravity, or Ollama to catch contradictions and stage reviewable diff proposals. Connect Gemini, ChatGPT, Muse, and iPhone straight to your Mac over Cloudflare Tunnel or Tailscale Funnel with zero open inbound ports.
               </p>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="obsidian">
+        <div class="wrap">
+          <h2 class="sec-title">Why not just Obsidian?</h2>
+          <p class="sec-lead">
+            Obsidian is a wonderful note editor for humans — and MemoryDeck opens cleanly in Obsidian whenever you want. MemoryDeck adds the active local agent infrastructure pure Markdown folders lack.
+          </p>
+          <div class="table-wrap">
+            <table class="bench-table compare-table">
+              <thead>
+                <tr>
+                  <th>Workflow</th>
+                  <th class="num">Pure Obsidian</th>
+                  <th class="num">MemoryDeck v1.0</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Sync canonical <code>AGENTS.md</code> rules &amp; skills across 12+ agents</td>
+                  <td class="num" data-label="Pure Obsidian" style="color: var(--ink-3);">Manual copy &amp; paste</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>1-click sync + backup &amp; Undo</strong></td>
+                </tr>
+                <tr>
+                  <td>Research library (papers, blogs, PDFs) readable by all AIs</td>
+                  <td class="num" data-label="Pure Obsidian" style="color: var(--ink-3);">Human reading folder</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>MCP ingest + cited by every agent</strong></td>
+                </tr>
+                <tr>
+                  <td>Agent retrieval speed &amp; MCP schema tax</td>
+                  <td class="num" data-label="Pure Obsidian" style="color: var(--ink-3);">No native Rust MCP</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>0.13–0.23 ms hot cache · 476 tok</strong></td>
+                </tr>
+                <tr>
+                  <td>Live access from Gemini App, ChatGPT, Muse &amp; iPhone</td>
+                  <td class="num" data-label="Pure Obsidian" style="color: var(--ink-3);">Paid cloud sync</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>10s Direct Mac Tunnel (0 ports)</strong></td>
+                </tr>
+                <tr>
+                  <td>Keep old memory clean &amp; contradiction-free</td>
+                  <td class="num" data-label="Pure Obsidian" style="color: var(--ink-3);">Manual cleanup</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>Nightly Dream &amp; Deep Dream diffs</strong></td>
+                </tr>
+                <tr>
+                  <td>Local plain Markdown ownership</td>
+                  <td class="num" data-label="Pure Obsidian">Plain Markdown</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>Same Markdown (Obsidian ready)</strong></td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -882,22 +935,16 @@
                   <td class="num gain" data-label="Improvement">−78%</td>
                 </tr>
                 <tr>
-                  <td>Global rules (<code>AGENTS.md</code>) per turn</td>
-                  <td class="num" data-label="Typical 16-tool MCP">~610 tok</td>
-                  <td class="num" data-label="MemoryDeck v1.0"><strong>293 tok</strong></td>
-                  <td class="num gain" data-label="Improvement">−52%</td>
+                  <td>In-memory hot cache (status / read / backlinks)</td>
+                  <td class="num" data-label="Typical 16-tool MCP">~30–100 ms</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>0.13–0.23 ms</strong></td>
+                  <td class="num gain" data-label="Improvement">~400× faster</td>
                 </tr>
                 <tr>
-                  <td>Search payload (top 5 notes)</td>
-                  <td class="num" data-label="Typical 16-tool MCP">862 tok</td>
-                  <td class="num" data-label="MemoryDeck v1.0"><strong>271 tok</strong></td>
-                  <td class="num gain" data-label="Improvement">−69%</td>
-                </tr>
-                <tr>
-                  <td>Warm hybrid search (FTS5 + Ollama RRF)</td>
+                  <td>Hybrid search (SQLite FTS5 + Ollama RRF)</td>
                   <td class="num" data-label="Typical 16-tool MCP">1,839 ms</td>
-                  <td class="num" data-label="MemoryDeck v1.0"><strong>41 ms</strong></td>
-                  <td class="num gain" data-label="Improvement">44× faster</td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>15–41 ms</strong></td>
+                  <td class="num gain" data-label="Improvement">44–120× faster</td>
                 </tr>
                 <tr>
                   <td>Cold MCP startup &amp; handshake</td>
@@ -908,7 +955,7 @@
                 <tr>
                   <td>macOS app bundle footprint</td>
                   <td class="num" data-label="Typical 16-tool MCP">~180 MB (Electron)</td>
-                  <td class="num" data-label="MemoryDeck v1.0"><strong>12.8 MB (2.6 MB MCP)</strong></td>
+                  <td class="num" data-label="MemoryDeck v1.0"><strong>13.3 MB (3.8 MB MCP)</strong></td>
                   <td class="num gain" data-label="Improvement">14× lighter</td>
                 </tr>
               </tbody>
@@ -919,9 +966,9 @@
 
       <section id="gemini">
         <div class="wrap">
-          <h2 class="sec-title">12 built-in coding agents — plus Claude Desktop, Gemini &amp; ChatGPT</h2>
+          <h2 class="sec-title">12+ coding agents — plus Gemini App, ChatGPT, Claude &amp; Muse</h2>
           <p class="sec-lead">
-            Declarative YAML adapters wire every major coding agent automatically, while built-in Chat App profiles sync your personality instructions and shared memory across Claude Desktop, Gemini App, and ChatGPT.
+            Declarative YAML adapters wire every major coding agent over local stdio (~0.18 ms), while a built-in 10-second Direct Mac Tunnel connects remote chat apps and your iPhone directly to your Mac with zero cloud lock-in.
           </p>
           <div class="agent-list">
             <div class="agent-item"><span class="dot"></span>Claude Code</div>
@@ -931,23 +978,23 @@
             <div class="agent-item"><span class="dot"></span>Google Antigravity</div>
             <div class="agent-item"><span class="dot"></span>Gemini CLI</div>
             <div class="agent-item"><span class="dot"></span>Gemini Web &amp; Mobile</div>
+            <div class="agent-item"><span class="dot"></span>Meta Muse</div>
             <div class="agent-item"><span class="dot"></span>Nous Hermes</div>
             <div class="agent-item"><span class="dot"></span>Cursor</div>
             <div class="agent-item"><span class="dot"></span>Pi Coding Agent</div>
             <div class="agent-item"><span class="dot"></span>OpenCode</div>
+            <div class="agent-item"><span class="dot"></span>Windsurf IDE</div>
             <div class="agent-item"><span class="dot"></span>Zed Editor</div>
             <div class="agent-item"><span class="dot"></span>VS Code Copilot</div>
           </div>
 
           <div class="callout">
-            <h3 style="font-size: 16px; margin-bottom: 6px;">Connect directly to gemini.google.com with built-in OAuth 2.1</h3>
+            <h3 style="font-size: 16px; margin-bottom: 6px;">10-Second Direct Mac Tunnel (Zero Open Ports + OAuth 2.1)</h3>
             <p style="margin: 0; font-size: 14px; color: var(--ink-2);">
-              Consumer Gemini web and mobile apps connect over Streamable HTTP + OAuth 2.1.
-              MemoryDeck ships built-in OAuth 2.1 (PKCE + Dynamic Client Registration) locked by your private passcode. Expose port <code>7842</code> over Cloudflare Tunnel or Tailscale Funnel, paste the <code>/mcp</code> URL under
-              <strong>Settings → Connected Apps → Custom apps</strong>, and approve once in your browser.
+              Open the <strong>Devices</strong> tab in MemoryDeck, connect a Cloudflare Named Tunnel (works alongside VPNs) or Tailscale Funnel, and paste <code>https://mcp.yourdomain.com/mcp</code> into Gemini App, ChatGPT, Claude, or Muse. Hardened by default with OAuth 2.1 + PKCE S256, 192-bit server CSRF nonces, strict Host allowlisting, and rate limiting.
             </p>
-            <pre><code>memorydeck-mcp --http --port 7842 --token "$(openssl rand -hex 24)"
-cloudflared tunnel --url http://127.0.0.1:7842   # exposes https://&lt;host&gt;.trycloudflare.com/mcp</code></pre>
+            <pre><code>memorydeck tunnel setup --provider cloudflare --hostname mcp.yourdomain.com --token "$CF_TOKEN"
+# Exposes https://mcp.yourdomain.com/mcp (OAuth 2.1) + https://mcp.yourdomain.com/app (iPhone companion)</code></pre>
           </div>
         </div>
       </section>
@@ -1026,7 +1073,7 @@ cloudflared tunnel --url http://127.0.0.1:7842   # exposes https://&lt;host&gt;.
       const commands = {
         brew: {
           cmd: "brew tap lucaswychan/memory-deck https://github.com/lucaswychan/memory-deck && brew install --cask memorydeck",
-          note: "Homebrew Cask · macOS 12+ Apple Silicon · 12.8 MB native Liquid Glass app",
+          note: "Homebrew Cask · macOS 12+ Apple Silicon · 13.3 MB native Liquid Glass app",
         },
         curl: {
           cmd: "curl -fsSL https://raw.githubusercontent.com/lucaswychan/memory-deck/main/install.sh | bash",
