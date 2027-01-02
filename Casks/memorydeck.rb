@@ -1,6 +1,6 @@
 cask "memorydeck" do
-  version "1.0.11"
-  sha256 "3df6139db29c86ce92f78db884d1418f3f9fff1b51e377a25a16ca50a2b60ebe"
+  version "1.0.12"
+  sha256 "d9687499906ed940b4440707ccd1e3b10f1ae1e7894cc471d23f35c870aeefaf"
 
   url "https://github.com/lucaswychan/memory-deck/releases/download/v#{version}/MemoryDeck_#{version}_aarch64.dmg",
       verified: "github.com/lucaswychan/memory-deck/"

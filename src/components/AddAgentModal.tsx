@@ -76,7 +76,7 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
       detect: "~/.continue",
       cli: "",
       rMode: "symlink",
-      rTargets: "~/.continue/rules/AGENTS.md",
+      rTargets: "~/.continue/AGENTS.md",
       sMode: "none",
       sTargets: "",
       mcpPath: "~/.continue/config.yaml",
@@ -106,7 +106,7 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
       detect: "~/.augment",
       cli: "auggie",
       rMode: "symlink",
-      rTargets: "~/.augment/rules/AGENTS.md",
+      rTargets: "~/.augment/AGENTS.md",
       sMode: "per_skill_symlink",
       sTargets: "~/.augment/skills",
       mcpPath: "~/.augment/settings.json",
@@ -284,7 +284,6 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
               <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Rules mode</label>
               <select value={rulesMode} onChange={(e) => setRulesMode(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
                 <option value="symlink">symlink</option>
-                <option value="cursor_mdc">cursor_mdc</option>
                 <option value="copy">copy</option>
                 <option value="none">none</option>
               </select>

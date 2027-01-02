@@ -366,9 +366,9 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
             ],
             detect_cli: Some("cursor".to_string()),
             rules_mapping: RulesMapping {
-                mode: "cursor_mdc".to_string(),
+                mode: "symlink".to_string(),
                 source: "AGENTS.md".to_string(),
-                targets: vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()],
+                targets: vec!["~/.cursor/AGENTS.md".to_string()],
             },
             skills_mapping: SkillsMapping {
                 mode: "per_skill_symlink".to_string(),
@@ -392,30 +392,28 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
             icon: "sparkles".to_string(),
             enabled: false,
             detect_paths: vec![
-                "/Applications/Grok Build.app".to_string(),
                 "~/.grok".to_string(),
+                "~/.grok/bin/grok".to_string(),
+                "/Applications/Grok Build.app".to_string(),
             ],
             detect_cli: Some("grok".to_string()),
             rules_mapping: RulesMapping {
-                mode: "cursor_mdc".to_string(),
+                mode: "symlink".to_string(),
                 source: "AGENTS.md".to_string(),
-                targets: vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()],
+                targets: vec!["~/.grok/AGENTS.md".to_string()],
             },
             skills_mapping: SkillsMapping {
                 mode: "per_skill_symlink".to_string(),
-                targets: vec![
-                    "~/.grok/skills".to_string(),
-                    "~/.cursor/skills".to_string(),
-                ],
+                targets: vec!["~/.grok/skills".to_string()],
                 yaml_path: None,
                 disabled_skills: vec![],
             },
             memory_mapping: MemoryMapping::default(),
             mcp_mapping: McpMapping {
                 targets: vec![McpTarget {
-                    config_path: "~/.cursor/mcp.json".to_string(),
-                    format: "json".to_string(),
-                    root_key: "mcpServers".to_string(),
+                    config_path: "~/.grok/config.toml".to_string(),
+                    format: "toml".to_string(),
+                    root_key: "mcp_servers".to_string(),
                     entry_style: "standard".to_string(),
                 }],
             },
@@ -627,7 +625,7 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
             rules_mapping: RulesMapping {
                 mode: "symlink".to_string(),
                 source: "AGENTS.md".to_string(),
-                targets: vec!["~/Documents/Cline/Rules/memorydeck-agents.md".to_string()],
+                targets: vec!["~/.cline/AGENTS.md".to_string()],
             },
             skills_mapping: SkillsMapping {
                 mode: "per_skill_symlink".to_string(),
@@ -661,7 +659,7 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
             rules_mapping: RulesMapping {
                 mode: "symlink".to_string(),
                 source: "AGENTS.md".to_string(),
-                targets: vec!["~/.roo/rules/memorydeck-agents.md".to_string()],
+                targets: vec!["~/.roo/AGENTS.md".to_string()],
             },
             skills_mapping: SkillsMapping {
                 mode: "per_skill_symlink".to_string(),
@@ -692,7 +690,7 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
             rules_mapping: RulesMapping {
                 mode: "symlink".to_string(),
                 source: "AGENTS.md".to_string(),
-                targets: vec!["~/.kiro/steering/memorydeck-agents.md".to_string()],
+                targets: vec!["~/.kiro/AGENTS.md".to_string()],
             },
             skills_mapping: SkillsMapping {
                 mode: "per_skill_symlink".to_string(),
@@ -862,17 +860,54 @@ pub fn load_manifest(vault_path: &Path) -> Result<AgentsManifest> {
             changed = true;
         }
     }
-    // Non-destructively upgrade legacy Cursor symlink (`~/.cursor/AGENTS.md`, which Cursor & Grok Build
-    // ignore at global scope) to `cursor_mdc` (`~/.cursor/rules/memorydeck-agents.mdc` with `alwaysApply: true`).
+    // Migrate v1.0.11 `rules/*` / `cursor_mdc` mappings cleanly to single global AGENTS.md symlinks
+    // and move Grok Build to its native `~/.grok/` root (AGENTS.md, skills, config.toml).
     for agent in &mut manifest.agents {
         if agent.id == "cursor"
-            && agent.rules_mapping.mode == "symlink"
-            && agent.rules_mapping.targets.len() == 1
-            && agent.rules_mapping.targets[0] == "~/.cursor/AGENTS.md"
+            && agent.rules_mapping.mode == "cursor_mdc"
+            && agent.rules_mapping.targets == vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()]
         {
-            agent.rules_mapping.mode = "cursor_mdc".to_string();
-            agent.rules_mapping.targets =
-                vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()];
+            agent.rules_mapping.mode = "symlink".to_string();
+            agent.rules_mapping.targets = vec!["~/.cursor/AGENTS.md".to_string()];
+            changed = true;
+        }
+        if agent.id == "grok-build"
+            && (agent.rules_mapping.mode == "cursor_mdc"
+                || agent.rules_mapping.targets == vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()]
+                || agent.mcp_mapping.targets.iter().any(|t| t.config_path == "~/.cursor/mcp.json"))
+        {
+            agent.detect_paths = vec![
+                "~/.grok".to_string(),
+                "~/.grok/bin/grok".to_string(),
+                "/Applications/Grok Build.app".to_string(),
+            ];
+            agent.rules_mapping.mode = "symlink".to_string();
+            agent.rules_mapping.targets = vec!["~/.grok/AGENTS.md".to_string()];
+            agent.skills_mapping.targets = vec!["~/.grok/skills".to_string()];
+            agent.mcp_mapping.targets = vec![McpTarget {
+                config_path: "~/.grok/config.toml".to_string(),
+                format: "toml".to_string(),
+                root_key: "mcp_servers".to_string(),
+                entry_style: "standard".to_string(),
+            }];
+            changed = true;
+        }
+        if agent.id == "cline"
+            && agent.rules_mapping.targets == vec!["~/Documents/Cline/Rules/memorydeck-agents.md".to_string()]
+        {
+            agent.rules_mapping.targets = vec!["~/.cline/AGENTS.md".to_string()];
+            changed = true;
+        }
+        if agent.id == "roo-code"
+            && agent.rules_mapping.targets == vec!["~/.roo/rules/memorydeck-agents.md".to_string()]
+        {
+            agent.rules_mapping.targets = vec!["~/.roo/AGENTS.md".to_string()];
+            changed = true;
+        }
+        if agent.id == "kiro"
+            && agent.rules_mapping.targets == vec!["~/.kiro/steering/memorydeck-agents.md".to_string()]
+        {
+            agent.rules_mapping.targets = vec!["~/.kiro/AGENTS.md".to_string()];
             changed = true;
         }
     }
@@ -970,7 +1005,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn test_builtin_catalog_invariants_and_cursor_migration() {
+    fn test_builtin_catalog_invariants_and_global_agents_md_migration() {
         let catalog = builtin_agent_catalog();
         assert!(catalog.len() >= 21);
 
@@ -981,8 +1016,15 @@ mod tests {
             assert!(!a.display_name.trim().is_empty());
             assert!(matches!(
                 a.rules_mapping.mode.as_str(),
-                "" | "none" | "symlink" | "copy" | "cursor_mdc"
+                "" | "none" | "symlink" | "copy"
             ));
+            for rt in &a.rules_mapping.targets {
+                assert!(
+                    !rt.contains("/rules/") && !rt.contains("/Rules/"),
+                    "Agent {} must not store global AGENTS.md under a rules/ directory: {rt}",
+                    a.id
+                );
+            }
             assert!(matches!(
                 a.skills_mapping.mode.as_str(),
                 "" | "none" | "per_skill_symlink" | "dir_symlink" | "yaml_array_inject"
@@ -1007,8 +1049,8 @@ mod tests {
             assert!(ids.contains(required), "Missing required built-in adapter: {required}");
         }
 
-        // Verify load_manifest migrates legacy Cursor `~/.cursor/AGENTS.md` symlink -> `cursor_mdc`
-        // AND merges newly added built-ins disabled by default.
+        // Verify load_manifest migrates v1.0.11 `cursor_mdc` / `rules/` entries to native root AGENTS.md symlinks
+        // and moves Grok Build to `~/.grok/AGENTS.md`, `~/.grok/skills`, and `~/.grok/config.toml`.
         let dir = tempdir().unwrap();
         let vault = dir.path().join("vault");
         let reg = vault.join("registry");
@@ -1032,13 +1074,39 @@ agents:
   - ~/.cursor
   detect_cli: cursor
   rules_mapping:
-    mode: symlink
+    mode: cursor_mdc
     source: AGENTS.md
     targets:
-    - ~/.cursor/AGENTS.md
+    - ~/.cursor/rules/memorydeck-agents.mdc
   skills_mapping:
     mode: per_skill_symlink
     targets:
+    - ~/.cursor/skills
+  memory_mapping:
+    mode: none
+  mcp_mapping:
+    targets:
+    - config_path: ~/.cursor/mcp.json
+      format: json
+      root_key: mcpServers
+      entry_style: standard
+- id: grok-build
+  display_name: Grok Build
+  icon: sparkles
+  enabled: true
+  detect_paths:
+  - /Applications/Grok Build.app
+  - ~/.grok
+  detect_cli: grok
+  rules_mapping:
+    mode: cursor_mdc
+    source: AGENTS.md
+    targets:
+    - ~/.cursor/rules/memorydeck-agents.mdc
+  skills_mapping:
+    mode: per_skill_symlink
+    targets:
+    - ~/.grok/skills
     - ~/.cursor/skills
   memory_mapping:
     mode: none
@@ -1054,13 +1122,16 @@ agents:
         let loaded = load_manifest(&vault).unwrap();
         let cursor = loaded.agents.iter().find(|a| a.id == "cursor").unwrap();
         assert!(cursor.enabled);
-        assert_eq!(cursor.rules_mapping.mode, "cursor_mdc");
-        assert_eq!(
-            cursor.rules_mapping.targets,
-            vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()]
-        );
+        assert_eq!(cursor.rules_mapping.mode, "symlink");
+        assert_eq!(cursor.rules_mapping.targets, vec!["~/.cursor/AGENTS.md".to_string()]);
+
         let grok = loaded.agents.iter().find(|a| a.id == "grok-build").unwrap();
-        assert!(!grok.enabled);
-        assert_eq!(grok.rules_mapping.mode, "cursor_mdc");
+        assert!(grok.enabled);
+        assert_eq!(grok.rules_mapping.mode, "symlink");
+        assert_eq!(grok.rules_mapping.targets, vec!["~/.grok/AGENTS.md".to_string()]);
+        assert_eq!(grok.skills_mapping.targets, vec!["~/.grok/skills".to_string()]);
+        assert_eq!(grok.mcp_mapping.targets[0].config_path, "~/.grok/config.toml");
+        assert_eq!(grok.mcp_mapping.targets[0].format, "toml");
+        assert_eq!(grok.mcp_mapping.targets[0].root_key, "mcp_servers");
     }
 }

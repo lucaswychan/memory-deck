@@ -234,7 +234,12 @@ pub fn merge_toml_mcp(
         if let Some(tok) = payload.bearer_token.as_deref().filter(|t| !t.trim().is_empty()) {
             let mut hdr_table = Table::new();
             hdr_table["Authorization"] = toml_edit::value(format!("Bearer {}", tok.trim()));
-            entry_table["http_headers"] = Item::Table(hdr_table);
+            let hdr_key = if payload.remote_style == "grok_toml" {
+                "headers"
+            } else {
+                "http_headers"
+            };
+            entry_table[hdr_key] = Item::Table(hdr_table);
         }
     } else {
         entry_table["command"] = toml_edit::value(payload.command.clone());
