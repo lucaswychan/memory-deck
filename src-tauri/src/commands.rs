@@ -774,6 +774,7 @@ pub async fn write_vault_file_cmd(rel_path: String, content: String) -> Result<B
         write_vault_file(&vault, &rel_path, &content).map_err(err_str)?;
         mark_index_dirty();
         let manifest = load_manifest(&vault).map_err(err_str)?;
+        crate::adapter::sync_compiled_rules_for_source(&vault, &manifest, &rel_path);
         if rel_path.ends_with(".md") {
             let index_dir = expand_path(&manifest.mcp_server.index_dir, Some(&vault));
             let _ = index_vault_hybrid_if_changed(

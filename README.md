@@ -6,7 +6,7 @@
 
 **One local control plane for all your AI agents' canonical rules, skills, shared memory, and research knowledge base.**
 
-A **13.3 MB** native macOS Apple Liquid Glass app, iPhone companion, and **3.8 MB** Rust MCP server that syncs your canonical `AGENTS.md` rules, portable skills, verified memory, and organized research sources from one plain Markdown folder across **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **Hermes**, **OpenCode**, **Windsurf**, **VS Code Copilot**, **Pi**, **Zed**, **Claude Desktop**, **Gemini App**, **ChatGPT**, and **Muse**.
+A **13.3 MB** native macOS app, iPhone companion, and **3.8 MB** Rust MCP server that syncs your canonical `AGENTS.md` rules, portable skills, verified memory, and organized research sources from one plain Markdown folder across **20+ coding agents and chat apps**: **Claude Code**, **Codex**, **Antigravity**, **Grok Build**, **Cursor**, **OpenClaw**, **Hermes**, **OpenCode**, **Windsurf**, **VS Code Copilot**, **GitHub Copilot CLI**, **Cline**, **Roo Code**, **AWS Kiro**, **Sourcegraph Amp**, **Block Goose**, **Factory Droid**, **Gemini CLI**, **Pi**, **Zed**, **Claude Desktop**, **Gemini App**, **ChatGPT**, and **Muse**.
 
 [Demo Video (50s)](#walkthrough--guide) · [Illustrated Guide (PDF)](docs/assets/memorydeck-intro.pdf) · [Product Page](https://memorydeck.cloud.run/) · [Full Reference](docs/reference.md)
 
@@ -66,7 +66,7 @@ Obsidian is a great note editor for humans — and because MemoryDeck stores eve
 
 ## Core Capabilities
 
-* **Canonical Rules (`AGENTS.md`) & Skills Sync:** Edit your engineering rules, style guidelines, and reusable playbooks once. MemoryDeck syncs them across 12+ local coding agents (with per-agent skill toggles and backup-first surgical config merging) while aligning custom personality instructions and memory imports for **Claude Desktop**, **Gemini App**, and **ChatGPT**.
+* **Canonical Rules (`AGENTS.md`) & Skills Sync:** Edit your engineering rules, style guidelines, and reusable playbooks once. MemoryDeck syncs them across 20+ local coding agents (including always-applied `.mdc` global rules for Cursor & Grok Build, per-agent skill toggles, and backup-first surgical config merging) while aligning custom personality instructions and memory imports for **Claude Desktop**, **Gemini App**, **ChatGPT**, and **Muse**.
 * **Unified Memory Bank + Ingestible Research Knowledge Base:** Feed papers, blog posts, PDFs, reports, or transcripts into your Sources library so every connected coding agent and chat app can read, cite, and synthesize them into new work — kept strictly separate from verified decisions (`confirmed` vs `hypothesis`), lessons, and agent journals.
 * **Sub-Millisecond Rust `HotMcpEngine`:** Four unified MCP tools (`memorydeck_find`, `memorydeck_read`, `memorydeck_write`, `memorydeck_claim`) serve in-memory status, reads, lists, and backlinks in **0.13–0.23 ms**, fuse SQLite FTS5 + optional Ollama vectors in **15–41 ms**, and cut per-turn schema tax by **78%**.
 * **Nightly Dream & Deep Dream Consolidation:** Schedule overnight consolidation at any local time using your preferred installed CLI and model (Claude, Codex, Antigravity, Ollama). Dream reviews new agent journals, catches contradictions, duplicates, bloat, and broken links, and stages clean diff proposals with automatic backups and 1-click Undo.

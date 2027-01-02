@@ -58,16 +58,49 @@ pub struct SyncReport {
     pub logs: Vec<SyncActionLog>,
 }
 
+/// Compile canonical `AGENTS.md` into a Cursor / Grok Build global `.mdc` rule with `alwaysApply: true`.
+pub fn compile_cursor_mdc(raw_rules: &str) -> String {
+    let trimmed = raw_rules.trim_start_matches('\u{feff}').trim();
+    // Strip any existing YAML frontmatter block so we never emit nested `---` delimiters.
+    let body = if let Some(rest) = trimmed
+        .strip_prefix("---\n")
+        .or_else(|| trimmed.strip_prefix("---\r\n"))
+    {
+        if let Some(end_idx) = rest.find("\n---\n").or_else(|| rest.find("\r\n---\r\n")) {
+            let after = &rest[end_idx..];
+            after
+                .trim_start_matches('\r')
+                .trim_start_matches('\n')
+                .strip_prefix("---")
+                .unwrap_or(after)
+                .trim()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    format!(
+        "---\ndescription: Canonical global rules synced from MemoryDeck (AGENTS.md)\nalwaysApply: true\n---\n\n{body}\n"
+    )
+}
+
 fn remote_style_for_agent(agent_id: &str, format: &str) -> &'static str {
     match (agent_id, format) {
         ("antigravity", _) => "server_url",
-        ("claude-code", _) => "type_http",
-        ("vscode-copilot", _) => "type_http",
-        ("cursor", _) => "url",
+        ("claude-code", _) | ("vscode-copilot", _) | ("copilot-cli", _) => "type_http",
+        ("cursor", _)
+        | ("grok-build", _)
+        | ("openclaw", _)
+        | ("cline", _)
+        | ("roo-code", _)
+        | ("kiro", _)
+        | ("amp", _)
+        | ("factory-droid", _) => "url",
         ("gemini-cli", _) => "http_url",
         ("opencode", _) => "opencode_remote",
         ("codex", "toml") => "codex_toml",
-        ("hermes", "yaml") => "hermes_yaml",
+        ("hermes", "yaml") | ("goose", "yaml") => "hermes_yaml",
         // Stdio-only desktop/terminal configs use our built-in `memorydeck-mcp --remote <url>` bridge
         ("claude-desktop", _) | ("pi", _) | ("zed", _) | ("windsurf", _) => "stdio_proxy",
         (_, "toml") => "codex_toml",
@@ -226,6 +259,35 @@ fn evaluate_agent(
                 ("ok".to_string(), format!("Synced copy ({ok_count}/{})", rules_targets.len()))
             } else {
                 ("warn".to_string(), format!("Out of sync ({ok_count}/{})", rules_targets.len()))
+            }
+        }
+        "cursor_mdc" => {
+            let src = fs::read_to_string(vault_path.join(&agent.rules_mapping.source)).unwrap_or_default();
+            let expected = compile_cursor_mdc(&src);
+            let mut ok_count = 0usize;
+            let mut existing_count = 0usize;
+            for t in &rules_targets {
+                if let Ok(cur) = fs::read_to_string(t) {
+                    existing_count += 1;
+                    if cur == expected {
+                        ok_count += 1;
+                    }
+                }
+            }
+            if rules_targets.is_empty() {
+                ("na".to_string(), "No rule targets configured".to_string())
+            } else if ok_count == rules_targets.len() {
+                (
+                    "ok".to_string(),
+                    format!("Global .mdc rule synced ({ok_count}/{})", rules_targets.len()),
+                )
+            } else if existing_count > 0 {
+                (
+                    "warn".to_string(),
+                    format!("Global .mdc rule out of sync ({ok_count}/{})", rules_targets.len()),
+                )
+            } else {
+                ("error".to_string(), "Global .mdc rule not synced yet".to_string())
             }
         }
         other => ("warn".to_string(), format!("Unknown rules mode '{other}'")),
@@ -769,7 +831,8 @@ pub fn sync_agents(
                     }
                 }
             }
-            "copy" => {
+            "copy" | "cursor_mdc" => {
+                let is_mdc = agent.rules_mapping.mode == "cursor_mdc";
                 let src = match crate::vault::safe_vault_join(vault_path, &agent.rules_mapping.source) {
                     Ok(p) => p,
                     Err(e) => {
@@ -782,7 +845,12 @@ pub fn sync_agents(
                         continue;
                     }
                 };
-                let src_content = fs::read_to_string(&src).unwrap_or_default();
+                let raw_src = fs::read_to_string(&src).unwrap_or_default();
+                let next_content = if is_mdc {
+                    compile_cursor_mdc(&raw_src)
+                } else {
+                    raw_src
+                };
                 for raw_target in &agent.rules_mapping.targets {
                     let target = expand_path(raw_target, Some(vault_path));
                     if let Err(e) = validate_agent_target_path(&target) {
@@ -797,21 +865,36 @@ pub fn sync_agents(
                     if let Some(parent) = target.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
-                    let _ = backup.backup_target(&target);
-                    match fs::write(&target, &src_content) {
-                        Ok(_) => logs.push(SyncActionLog {
-                            agent_id: agent.id.clone(),
-                            category: "rules".to_string(),
-                            status: "ok".to_string(),
-                            message: format!("Copied rules to {}", target.display()),
-                        }),
-                        Err(e) => logs.push(SyncActionLog {
-                            agent_id: agent.id.clone(),
-                            category: "rules".to_string(),
-                            status: "error".to_string(),
-                            message: format!("Failed copying rules: {e}"),
-                        }),
+                    let existing = fs::read_to_string(&target).unwrap_or_default();
+                    let changed = existing != next_content;
+                    if changed {
+                        let _ = backup.backup_target(&target);
+                        if let Err(e) = fs::write(&target, &next_content) {
+                            logs.push(SyncActionLog {
+                                agent_id: agent.id.clone(),
+                                category: "rules".to_string(),
+                                status: "error".to_string(),
+                                message: format!("Failed writing rules to {}: {e}", target.display()),
+                            });
+                            continue;
+                        }
                     }
+                    logs.push(SyncActionLog {
+                        agent_id: agent.id.clone(),
+                        category: "rules".to_string(),
+                        status: "ok".to_string(),
+                        message: if is_mdc {
+                            if changed {
+                                format!("Compiled alwaysApply .mdc rules -> {}", target.display())
+                            } else {
+                                format!("Global .mdc rules already up to date: {}", target.display())
+                            }
+                        } else if changed {
+                            format!("Copied rules to {}", target.display())
+                        } else {
+                            format!("Copied rules already up to date: {}", target.display())
+                        },
+                    });
                 }
             }
             _ => {}
@@ -1193,6 +1276,56 @@ pub fn sync_agents(
     })
 }
 
+/// Automatically refresh enabled compiled/copied rule targets (e.g., Cursor & Grok Build `.mdc`
+/// global rules) right after editing `AGENTS.md` in MemoryDeck so they stay live just like symlinks.
+pub fn sync_compiled_rules_for_source(
+    vault_path: &Path,
+    manifest: &AgentsManifest,
+    rel_path: &str,
+) {
+    let norm = rel_path.trim().trim_start_matches('/');
+    let mut visited = std::collections::HashSet::new();
+    for agent in &manifest.agents {
+        if !agent.enabled {
+            continue;
+        }
+        let mode = agent.rules_mapping.mode.as_str();
+        if mode != "cursor_mdc" && mode != "copy" {
+            continue;
+        }
+        if agent.rules_mapping.source.trim().trim_start_matches('/') != norm {
+            continue;
+        }
+        let Ok(src) = crate::vault::safe_vault_join(vault_path, &agent.rules_mapping.source) else {
+            continue;
+        };
+        let Ok(raw_src) = fs::read_to_string(&src) else {
+            continue;
+        };
+        let next_content = if mode == "cursor_mdc" {
+            compile_cursor_mdc(&raw_src)
+        } else {
+            raw_src
+        };
+        for raw_target in &agent.rules_mapping.targets {
+            let target = expand_path(raw_target, Some(vault_path));
+            if !visited.insert(target.clone()) {
+                continue;
+            }
+            if validate_agent_target_path(&target).is_err() {
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let existing = fs::read_to_string(&target).unwrap_or_default();
+            if existing != next_content {
+                let _ = fs::write(&target, &next_content);
+            }
+        }
+    }
+}
+
 /// 1-click enable & wire a newly detected agent (e.g., user just installed Claude Code, Pi, Cursor, or Windsurf).
 pub fn connect_and_sync_agent(
     vault_path: &Path,
@@ -1387,6 +1520,117 @@ mod tests {
             let escape_dir = tmp.path().join("sneaky");
             std::os::unix::fs::symlink(Path::new("/etc"), &escape_dir).unwrap();
             assert!(validate_agent_target_path(&escape_dir.join("hosts")).is_err());
+        }
+    }
+
+    #[test]
+    fn test_cursor_mdc_global_rules_compile_drift_and_live_refresh() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let cursor_rules = dir.path().join("cursor_home/rules/memorydeck-agents.mdc");
+        let index_dir = dir.path().join("local_index");
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(vault.join("AGENTS.md"), "# Global Rules\n- Be direct.\n").unwrap();
+
+        // Frontmatter stripping invariant
+        let with_fm = "---\ntitle: Old\n---\n\n# Body\n";
+        let compiled_fm = compile_cursor_mdc(with_fm);
+        assert!(compiled_fm.starts_with("---\ndescription:"));
+        assert!(compiled_fm.contains("alwaysApply: true"));
+        assert_eq!(compiled_fm.matches("\n---\n").count(), 1);
+        assert!(compiled_fm.ends_with("# Body\n"));
+
+        let manifest = AgentsManifest {
+            schema_version: 1,
+            global_disabled_skills: vec![],
+            mcp_server: McpServerSpec {
+                server_id: "memorydeck-memory".to_string(),
+                engine: "memorydeck-fts5".to_string(),
+                fallback_engine: "memorydeck-fts5".to_string(),
+                project_name: "memory".to_string(),
+                uvx_path: None,
+                remote_url: None,
+                index_dir: index_dir.to_string_lossy().to_string(),
+                ollama_url: "http://127.0.0.1:11434".to_string(),
+                embedding_model: "nomic-embed-text".to_string(),
+                extra_env: BTreeMap::new(),
+            },
+            agents: vec![AgentAdapter {
+                id: "grok-build".to_string(),
+                display_name: "Grok Build".to_string(),
+                icon: "sparkles".to_string(),
+                enabled: true,
+                detect_paths: vec![dir.path().to_string_lossy().to_string()],
+                detect_cli: None,
+                rules_mapping: RulesMapping {
+                    mode: "cursor_mdc".to_string(),
+                    source: "AGENTS.md".to_string(),
+                    targets: vec![cursor_rules.to_string_lossy().to_string()],
+                },
+                skills_mapping: SkillsMapping::default(),
+                memory_mapping: MemoryMapping::default(),
+                mcp_mapping: McpMapping::default(),
+            }],
+        };
+
+        // Before sync: rules status is error
+        let cards_before = evaluate_all_agents(&vault, None, &manifest);
+        assert_eq!(cards_before[0].rules_status, "error");
+
+        // Sync compiles global .mdc with alwaysApply: true
+        let rep = sync_agents(&vault, None, &manifest, None).unwrap();
+        assert_eq!(rep.errors, 0);
+        let written = fs::read_to_string(&cursor_rules).unwrap();
+        assert!(written.contains("alwaysApply: true"));
+        assert!(written.contains("# Global Rules"));
+
+        let cards_ok = evaluate_all_agents(&vault, None, &manifest);
+        assert_eq!(cards_ok[0].rules_status, "ok");
+
+        // Edit AGENTS.md -> drift detected -> live refresh brings it back to ok
+        fs::write(vault.join("AGENTS.md"), "# Global Rules\n- Be direct.\n- Ship fast.\n").unwrap();
+        let cards_drift = evaluate_all_agents(&vault, None, &manifest);
+        assert_eq!(cards_drift[0].rules_status, "warn");
+
+        sync_compiled_rules_for_source(&vault, &manifest, "AGENTS.md");
+        let cards_refreshed = evaluate_all_agents(&vault, None, &manifest);
+        assert_eq!(cards_refreshed[0].rules_status, "ok");
+        assert!(fs::read_to_string(&cursor_rules).unwrap().contains("Ship fast."));
+    }
+
+    #[test]
+    fn test_every_builtin_adapter_target_passes_path_safety_guard() {
+        let vault = Path::new("/tmp/memorydeck-test-vault");
+        for agent in crate::manifest::builtin_agent_catalog() {
+            for t in &agent.rules_mapping.targets {
+                let expanded = expand_path(t, Some(vault));
+                validate_agent_target_path(&expanded)
+                    .unwrap_or_else(|e| panic!("Agent {} rules target {} rejected: {e}", agent.id, t));
+            }
+            for t in &agent.skills_mapping.targets {
+                let expanded = expand_path(t, Some(vault));
+                validate_agent_target_path(&expanded)
+                    .unwrap_or_else(|e| panic!("Agent {} skills target {} rejected: {e}", agent.id, t));
+            }
+            if let Some(t) = &agent.memory_mapping.memory_target {
+                let expanded = expand_path(t, Some(vault));
+                validate_agent_target_path(&expanded)
+                    .unwrap_or_else(|e| panic!("Agent {} memory target {} rejected: {e}", agent.id, t));
+            }
+            if let Some(t) = &agent.memory_mapping.user_target {
+                let expanded = expand_path(t, Some(vault));
+                validate_agent_target_path(&expanded)
+                    .unwrap_or_else(|e| panic!("Agent {} user target {} rejected: {e}", agent.id, t));
+            }
+            for t in &agent.mcp_mapping.targets {
+                let expanded = expand_path(&t.config_path, Some(vault));
+                validate_agent_target_path(&expanded).unwrap_or_else(|e| {
+                    panic!(
+                        "Agent {} MCP target {} rejected: {e}",
+                        agent.id, t.config_path
+                    )
+                });
+            }
         }
     }
 }

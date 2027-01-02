@@ -215,6 +215,14 @@ pub fn build_chat_app_cards(
         || home_dir()
             .join("Library/Application Support/com.openai.chat")
             .exists();
+    let gemini_installed = Path::new("/Applications/Gemini.app").exists()
+        || home_dir()
+            .join("Library/Application Support/com.google.GeminiMacOS")
+            .exists();
+    let muse_installed = Path::new("/Applications/Muse.app").exists()
+        || home_dir()
+            .join("Library/Application Support/Muse")
+            .exists();
 
     let gemini_tokens: usize = cloud_clients
         .iter()
@@ -229,6 +237,14 @@ pub fn build_chat_app_cards(
         .filter(|c| {
             let n = c.client_name.to_lowercase();
             n.contains("chatgpt") || n.contains("openai")
+        })
+        .map(|c| c.active_tokens)
+        .sum();
+    let muse_tokens: usize = cloud_clients
+        .iter()
+        .filter(|c| {
+            let n = c.client_name.to_lowercase();
+            n.contains("muse") || n.contains("meta")
         })
         .map(|c| c.active_tokens)
         .sum();
@@ -322,8 +338,8 @@ pub fn build_chat_app_cards(
         out.push(ChatAppCard {
             id: "gemini-app".to_string(),
             display_name: "Gemini App".to_string(),
-            subtitle: "Web & iOS/Android app".to_string(),
-            installed_locally: false,
+            subtitle: "macOS, Web & iOS/Android app".to_string(),
+            installed_locally: gemini_installed,
             live_memory_mode: "remote_mcp".to_string(),
             live_memory_connected: live_connected,
             live_memory_detail: if using_cloud_mcp {
@@ -421,11 +437,11 @@ pub fn build_chat_app_cards(
             } else {
                 "Formatted for ChatGPT's two 1,500-char Personalization boxes + Memory import/export".to_string()
             },
-            remote_mcp_url,
+            remote_mcp_url: remote_mcp_url.clone(),
             settings_url: "https://chatgpt.com/#settings/Personalization".to_string(),
             tone_override: prof.tone_override,
             fields,
-            memory_handoff_prompt: handoff,
+            memory_handoff_prompt: handoff.clone(),
             compiled_hash: hash,
             last_synced_hash: prof.last_synced_hash,
             last_synced_at: prof.last_synced_at,
@@ -434,6 +450,62 @@ pub fn build_chat_app_cards(
                 "Open ChatGPT Settings → Personalization → Custom Instructions.".to_string(),
                 "Copy Box 1 (About You) and Box 2 (How to Respond), then click Mark Synced.".to_string(),
                 "Optional: Add your /mcp URL in ChatGPT Connectors for live shared memory, or import existing ChatGPT memories below.".to_string(),
+            ],
+        });
+    }
+
+    // 4. Muse (macOS Personal Agent)
+    {
+        let prof = cfg.chat_app_profiles.get("muse").cloned().unwrap_or_default();
+        let mut muse_parts = Vec::new();
+        if !user_lines.is_empty() {
+            muse_parts.push(format!("About me:\n{}", user_lines.join("\n")));
+        }
+        if !rule_lines.is_empty() {
+            muse_parts.push(format!("Operating rules:\n{}", rule_lines.join("\n")));
+        }
+        if !prof.tone_override.trim().is_empty() {
+            muse_parts.push(format!("Muse specific instructions:\n{}", prof.tone_override.trim()));
+        }
+        muse_parts.push(
+            "Shared memory: Check MemoryDeck (memorydeck_find) before asking me to repeat context, and save lasting facts or journals with memorydeck_write.".to_string(),
+        );
+        let muse_text = trim_to_budget(&muse_parts.join("\n\n"), 2000);
+        let fields = vec![make_field(
+            "muse_instructions",
+            "Muse Personality & Memory Instructions",
+            muse_text,
+            Some(2000),
+        )];
+        let hash = canonical_content_hash(&fields[0].text);
+        let needs_sync = !hash.is_empty() && hash != prof.last_synced_hash;
+        let live_connected = using_cloud_mcp || (muse_tokens > 0 && tunnel.http_mcp_running);
+        out.push(ChatAppCard {
+            id: "muse".to_string(),
+            display_name: "Muse".to_string(),
+            subtitle: "macOS personal AI app".to_string(),
+            installed_locally: muse_installed,
+            live_memory_mode: "remote_mcp".to_string(),
+            live_memory_connected: live_connected,
+            live_memory_detail: if live_connected {
+                format!("Live MCP connector active ({muse_tokens} active session(s))")
+            } else if remote_mcp_url.is_some() {
+                "Ready for Muse MCP connector (/mcp) over OAuth 2.1".to_string()
+            } else {
+                "Enable Direct Mac Tunnel in Devices to give Muse live read/write access to your shared memory".to_string()
+            },
+            remote_mcp_url,
+            settings_url: "".to_string(),
+            tone_override: prof.tone_override,
+            fields,
+            memory_handoff_prompt: handoff,
+            compiled_hash: hash,
+            last_synced_hash: prof.last_synced_hash,
+            last_synced_at: prof.last_synced_at,
+            needs_sync,
+            setup_steps: vec![
+                "Open Muse MCP settings and connect your /mcp URL over OAuth 2.1.".to_string(),
+                "Click Copy & Mark Synced to paste your compiled preferences into Muse instructions.".to_string(),
             ],
         });
     }
@@ -447,7 +519,7 @@ pub fn save_chat_app_tone_override(
     tone_override: &str,
 ) -> Result<()> {
     let clean_id = app_id.trim().to_string();
-    if !matches!(clean_id.as_str(), "claude-desktop" | "gemini-app" | "chatgpt") {
+    if !matches!(clean_id.as_str(), "claude-desktop" | "gemini-app" | "chatgpt" | "muse") {
         anyhow::bail!("Unknown chat app '{clean_id}'");
     }
     let entry = cfg.chat_app_profiles.entry(clean_id).or_default();
@@ -461,7 +533,7 @@ pub fn mark_chat_app_synced(
     compiled_hash: &str,
 ) -> Result<()> {
     let clean_id = app_id.trim().to_string();
-    if !matches!(clean_id.as_str(), "claude-desktop" | "gemini-app" | "chatgpt") {
+    if !matches!(clean_id.as_str(), "claude-desktop" | "gemini-app" | "chatgpt" | "muse") {
         anyhow::bail!("Unknown chat app '{clean_id}'");
     }
     let entry = cfg.chat_app_profiles.entry(clean_id).or_default();
@@ -470,7 +542,7 @@ pub fn mark_chat_app_synced(
     save_config(cfg)
 }
 
-/// Parse pasted memories exported from ChatGPT, Claude, or Gemini and merge deduplicated bullets
+/// Parse pasted memories exported from ChatGPT, Claude, Gemini, or Muse and merge deduplicated bullets
 /// into `02_memory/facts/<provider>-chat-memories.md` with automatic backup before modifying.
 pub fn import_chat_memories(
     vault: &Path,
@@ -481,6 +553,7 @@ pub fn import_chat_memories(
         "claude-desktop" => ("claude-chat-memories", "Claude"),
         "gemini-app" => ("gemini-chat-memories", "Gemini"),
         "chatgpt" => ("chatgpt-chat-memories", "ChatGPT"),
+        "muse" => ("muse-chat-memories", "Muse"),
         other => anyhow::bail!("Unknown chat app '{other}'"),
     };
 
@@ -609,7 +682,8 @@ mod tests {
         cfg.vault_path = vault.to_string_lossy().to_string();
 
         let cards = build_chat_app_cards(&vault, &cfg, &[]);
-        assert_eq!(cards.len(), 3);
+        assert_eq!(cards.len(), 4);
+        assert!(cards.iter().any(|c| c.id == "muse"));
         let gpt = cards.iter().find(|c| c.id == "chatgpt").unwrap();
         assert_eq!(gpt.fields.len(), 2);
         assert!(gpt.fields[0].char_count <= 1500);

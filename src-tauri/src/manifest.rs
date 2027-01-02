@@ -164,7 +164,7 @@ fn default_entry_style() -> String {
     "standard".to_string()
 }
 
-/// Built-in catalog of 9 popular AI coding agents (all generic `~` paths for zero-config open-source use).
+/// Built-in catalog of 21 popular AI coding agents (all generic `~` paths for zero-config open-source use).
 pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
     vec![
         AgentAdapter {
@@ -366,13 +366,47 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
             ],
             detect_cli: Some("cursor".to_string()),
             rules_mapping: RulesMapping {
-                mode: "symlink".to_string(),
+                mode: "cursor_mdc".to_string(),
                 source: "AGENTS.md".to_string(),
-                targets: vec!["~/.cursor/AGENTS.md".to_string()],
+                targets: vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()],
             },
             skills_mapping: SkillsMapping {
                 mode: "per_skill_symlink".to_string(),
                 targets: vec!["~/.cursor/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.cursor/mcp.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "grok-build".to_string(),
+            display_name: "Grok Build".to_string(),
+            icon: "sparkles".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "/Applications/Grok Build.app".to_string(),
+                "~/.grok".to_string(),
+            ],
+            detect_cli: Some("grok".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "cursor_mdc".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec![
+                    "~/.grok/skills".to_string(),
+                    "~/.cursor/skills".to_string(),
+                ],
                 yaml_path: None,
                 disabled_skills: vec![],
             },
@@ -521,6 +555,251 @@ pub fn builtin_agent_catalog() -> Vec<AgentAdapter> {
                 }],
             },
         },
+        AgentAdapter {
+            id: "copilot-cli".to_string(),
+            display_name: "GitHub Copilot CLI".to_string(),
+            icon: "terminal".to_string(),
+            enabled: false,
+            detect_paths: vec!["~/.copilot".to_string()],
+            detect_cli: Some("copilot".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.copilot/copilot-instructions.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.copilot/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.copilot/mcp-config.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "openclaw".to_string(),
+            display_name: "OpenClaw".to_string(),
+            icon: "bot".to_string(),
+            enabled: false,
+            detect_paths: vec!["~/.openclaw".to_string()],
+            detect_cli: Some("openclaw".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.openclaw/workspace/AGENTS.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.openclaw/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.openclaw/openclaw.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcp/servers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "cline".to_string(),
+            display_name: "Cline".to_string(),
+            icon: "code".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "~/.cline".to_string(),
+                "~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev"
+                    .to_string(),
+                "~/Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev"
+                    .to_string(),
+            ],
+            detect_cli: Some("cline".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/Documents/Cline/Rules/memorydeck-agents.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.cline/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "roo-code".to_string(),
+            display_name: "Roo Code".to_string(),
+            icon: "layers".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "~/.roo".to_string(),
+                "~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline"
+                    .to_string(),
+                "~/Library/Application Support/Cursor/User/globalStorage/rooveterinaryinc.roo-cline"
+                    .to_string(),
+            ],
+            detect_cli: None,
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.roo/rules/memorydeck-agents.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.roo/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "kiro".to_string(),
+            display_name: "AWS Kiro".to_string(),
+            icon: "sparkles".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "~/.kiro".to_string(),
+                "/Applications/Kiro.app".to_string(),
+            ],
+            detect_cli: Some("kiro".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.kiro/steering/memorydeck-agents.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.kiro/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.kiro/settings/mcp.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "amp".to_string(),
+            display_name: "Sourcegraph Amp".to_string(),
+            icon: "cpu".to_string(),
+            enabled: false,
+            detect_paths: vec!["~/.config/amp".to_string()],
+            detect_cli: Some("amp".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.config/amp/AGENTS.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec![
+                    "~/.config/agents/skills".to_string(),
+                    "~/.agents/skills".to_string(),
+                ],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.config/amp/settings.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "amp.mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "goose".to_string(),
+            display_name: "Block Goose".to_string(),
+            icon: "feather".to_string(),
+            enabled: false,
+            detect_paths: vec![
+                "~/.config/goose".to_string(),
+                "/Applications/Goose.app".to_string(),
+            ],
+            detect_cli: Some("goose".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.config/goose/.goosehints".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.config/goose/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.config/goose/config.yaml".to_string(),
+                    format: "yaml".to_string(),
+                    root_key: "extensions".to_string(),
+                    entry_style: "goose".to_string(),
+                }],
+            },
+        },
+        AgentAdapter {
+            id: "factory-droid".to_string(),
+            display_name: "Factory Droid".to_string(),
+            icon: "box".to_string(),
+            enabled: false,
+            detect_paths: vec!["~/.factory".to_string()],
+            detect_cli: Some("droid".to_string()),
+            rules_mapping: RulesMapping {
+                mode: "symlink".to_string(),
+                source: "AGENTS.md".to_string(),
+                targets: vec!["~/.factory/AGENTS.md".to_string()],
+            },
+            skills_mapping: SkillsMapping {
+                mode: "per_skill_symlink".to_string(),
+                targets: vec!["~/.factory/skills".to_string()],
+                yaml_path: None,
+                disabled_skills: vec![],
+            },
+            memory_mapping: MemoryMapping::default(),
+            mcp_mapping: McpMapping {
+                targets: vec![McpTarget {
+                    config_path: "~/.factory/mcp.json".to_string(),
+                    format: "json".to_string(),
+                    root_key: "mcpServers".to_string(),
+                    entry_style: "standard".to_string(),
+                }],
+            },
+        },
     ]
 }
 
@@ -580,6 +859,20 @@ pub fn load_manifest(vault_path: &Path) -> Result<AgentsManifest> {
             let mut template = builtin;
             template.enabled = false;
             manifest.agents.push(template);
+            changed = true;
+        }
+    }
+    // Non-destructively upgrade legacy Cursor symlink (`~/.cursor/AGENTS.md`, which Cursor & Grok Build
+    // ignore at global scope) to `cursor_mdc` (`~/.cursor/rules/memorydeck-agents.mdc` with `alwaysApply: true`).
+    for agent in &mut manifest.agents {
+        if agent.id == "cursor"
+            && agent.rules_mapping.mode == "symlink"
+            && agent.rules_mapping.targets.len() == 1
+            && agent.rules_mapping.targets[0] == "~/.cursor/AGENTS.md"
+        {
+            agent.rules_mapping.mode = "cursor_mdc".to_string();
+            agent.rules_mapping.targets =
+                vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()];
             changed = true;
         }
     }
@@ -668,4 +961,106 @@ pub fn set_skill_toggle(
     }
     save_manifest(vault_path, &manifest)?;
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_builtin_catalog_invariants_and_cursor_migration() {
+        let catalog = builtin_agent_catalog();
+        assert!(catalog.len() >= 21);
+
+        let mut ids = HashSet::new();
+        for a in &catalog {
+            assert!(!a.id.trim().is_empty());
+            assert!(ids.insert(a.id.clone()), "Duplicate builtin agent id: {}", a.id);
+            assert!(!a.display_name.trim().is_empty());
+            assert!(matches!(
+                a.rules_mapping.mode.as_str(),
+                "" | "none" | "symlink" | "copy" | "cursor_mdc"
+            ));
+            assert!(matches!(
+                a.skills_mapping.mode.as_str(),
+                "" | "none" | "per_skill_symlink" | "dir_symlink" | "yaml_array_inject"
+            ));
+            for t in &a.mcp_mapping.targets {
+                assert!(matches!(t.format.as_str(), "json" | "jsonc" | "toml" | "yaml"));
+                assert!(!t.root_key.trim().is_empty());
+            }
+        }
+        for required in [
+            "grok-build",
+            "cursor",
+            "openclaw",
+            "copilot-cli",
+            "cline",
+            "roo-code",
+            "kiro",
+            "amp",
+            "goose",
+            "factory-droid",
+        ] {
+            assert!(ids.contains(required), "Missing required built-in adapter: {required}");
+        }
+
+        // Verify load_manifest migrates legacy Cursor `~/.cursor/AGENTS.md` symlink -> `cursor_mdc`
+        // AND merges newly added built-ins disabled by default.
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let reg = vault.join("registry");
+        fs::create_dir_all(&reg).unwrap();
+        let legacy_yaml = r#"schema_version: 1
+global_disabled_skills: []
+mcp_server:
+  server_id: memorydeck-memory
+  engine: memorydeck-fts5
+  fallback_engine: memorydeck-fts5
+  project_name: memory
+  index_dir: ~/.memorydeck/index
+  ollama_url: http://127.0.0.1:11434
+  embedding_model: nomic-embed-text
+agents:
+- id: cursor
+  display_name: Cursor
+  icon: layers
+  enabled: true
+  detect_paths:
+  - ~/.cursor
+  detect_cli: cursor
+  rules_mapping:
+    mode: symlink
+    source: AGENTS.md
+    targets:
+    - ~/.cursor/AGENTS.md
+  skills_mapping:
+    mode: per_skill_symlink
+    targets:
+    - ~/.cursor/skills
+  memory_mapping:
+    mode: none
+  mcp_mapping:
+    targets:
+    - config_path: ~/.cursor/mcp.json
+      format: json
+      root_key: mcpServers
+      entry_style: standard
+"#;
+        fs::write(reg.join("agents.manifest.yaml"), legacy_yaml).unwrap();
+
+        let loaded = load_manifest(&vault).unwrap();
+        let cursor = loaded.agents.iter().find(|a| a.id == "cursor").unwrap();
+        assert!(cursor.enabled);
+        assert_eq!(cursor.rules_mapping.mode, "cursor_mdc");
+        assert_eq!(
+            cursor.rules_mapping.targets,
+            vec!["~/.cursor/rules/memorydeck-agents.mdc".to_string()]
+        );
+        let grok = loaded.agents.iter().find(|a| a.id == "grok-build").unwrap();
+        assert!(!grok.enabled);
+        assert_eq!(grok.rules_mapping.mode, "cursor_mdc");
+    }
 }

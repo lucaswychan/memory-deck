@@ -13,12 +13,22 @@ const RESERVED_BUILTIN_AGENT_IDS = new Set([
   "hermes",
   "claude-code",
   "claude-desktop",
+  "gemini-cli",
+  "pi",
   "cursor",
+  "grok-build",
   "opencode",
-  "vscode-copilot",
   "windsurf",
   "zed",
-  "pi",
+  "vscode-copilot",
+  "copilot-cli",
+  "openclaw",
+  "cline",
+  "roo-code",
+  "kiro",
+  "amp",
+  "goose",
+  "factory-droid",
 ]);
 
 export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
@@ -60,38 +70,6 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
 
   const quickPresets = [
     {
-      id: "cline",
-      name: "Cline (VS Code)",
-      icon: "code",
-      detect: "~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev",
-      cli: "",
-      rMode: "symlink",
-      rTargets: "~/.cline/AGENTS.md",
-      sMode: "per_skill_symlink",
-      sTargets: "~/.cline/skills",
-      mcpPath:
-        "~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
-      mcpFormat: "json",
-      mcpRoot: "mcpServers",
-      mcpStyle: "standard",
-    },
-    {
-      id: "roo-code",
-      name: "Roo Code (VS Code)",
-      icon: "layers",
-      detect: "~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline",
-      cli: "",
-      rMode: "symlink",
-      rTargets: "~/.roo/rules/AGENTS.md",
-      sMode: "per_skill_symlink",
-      sTargets: "~/.roo/skills",
-      mcpPath:
-        "~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json",
-      mcpFormat: "json",
-      mcpRoot: "mcpServers",
-      mcpStyle: "standard",
-    },
-    {
       id: "continue",
       name: "Continue",
       icon: "bot",
@@ -103,6 +81,36 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
       sTargets: "",
       mcpPath: "~/.continue/config.yaml",
       mcpFormat: "yaml",
+      mcpRoot: "mcpServers",
+      mcpStyle: "standard",
+    },
+    {
+      id: "mistral-vibe",
+      name: "Mistral Vibe",
+      icon: "terminal",
+      detect: "~/.vibe",
+      cli: "vibe",
+      rMode: "symlink",
+      rTargets: "~/.vibe/AGENTS.md",
+      sMode: "per_skill_symlink",
+      sTargets: "~/.vibe/skills",
+      mcpPath: "~/.vibe/config.toml",
+      mcpFormat: "toml",
+      mcpRoot: "mcp_servers",
+      mcpStyle: "standard",
+    },
+    {
+      id: "augment",
+      name: "Augment Code",
+      icon: "sparkles",
+      detect: "~/.augment",
+      cli: "auggie",
+      rMode: "symlink",
+      rTargets: "~/.augment/rules/AGENTS.md",
+      sMode: "per_skill_symlink",
+      sTargets: "~/.augment/skills",
+      mcpPath: "~/.augment/settings.json",
+      mcpFormat: "json",
       mcpRoot: "mcpServers",
       mcpStyle: "standard",
     },
@@ -276,6 +284,7 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
               <label className="block mb-1 font-medium" style={{ color: "var(--ink-2)" }}>Rules mode</label>
               <select value={rulesMode} onChange={(e) => setRulesMode(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
                 <option value="symlink">symlink</option>
+                <option value="cursor_mdc">cursor_mdc</option>
                 <option value="copy">copy</option>
                 <option value="none">none</option>
               </select>
@@ -333,6 +342,7 @@ export function AddAgentModal({ onClose, onSave }: AddAgentModalProps) {
                 <select value={mcpStyle} onChange={(e) => setMcpStyle(e.target.value)} className="w-full h-8 px-2 rounded-md border" style={inputStyle}>
                   <option value="standard">standard</option>
                   <option value="opencode">opencode</option>
+                  <option value="goose">goose</option>
                 </select>
               </div>
             </div>

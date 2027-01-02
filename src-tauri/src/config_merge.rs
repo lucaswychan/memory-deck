@@ -89,13 +89,23 @@ pub fn merge_json_mcp(
         .as_object_mut()
         .with_context(|| "Root JSON value must be an object")?;
 
-    let servers_entry = root_obj
-        .entry(root_key.to_string())
-        .or_insert_with(|| JsonValue::Object(JsonMap::new()));
-    if !servers_entry.is_object() {
-        *servers_entry = JsonValue::Object(JsonMap::new());
+    // Support nested JSON paths using `/` (e.g., "mcp/servers" for OpenClaw) while keeping
+    // literal dotted keys (e.g., "amp.mcpServers" for Sourcegraph Amp) as a single object key.
+    let key_segments: Vec<&str> = root_key.split('/').filter(|s| !s.is_empty()).collect();
+    if key_segments.is_empty() {
+        anyhow::bail!("MCP JSON root_key cannot be empty");
     }
-    let servers_obj = servers_entry.as_object_mut().unwrap();
+    let mut cur_obj = root_obj;
+    for seg in key_segments {
+        let entry = cur_obj
+            .entry(seg.to_string())
+            .or_insert_with(|| JsonValue::Object(JsonMap::new()));
+        if !entry.is_object() {
+            *entry = JsonValue::Object(JsonMap::new());
+        }
+        cur_obj = entry.as_object_mut().unwrap();
+    }
+    let servers_obj = cur_obj;
 
     let use_native_remote = payload
         .remote_url
@@ -467,7 +477,37 @@ pub fn merge_yaml_mcp(
         && payload.remote_style != "stdio_proxy";
 
     let mut entry_lines = vec![format!("  {}:", payload.server_id)];
-    if use_native_remote {
+    if payload.entry_style == "goose" {
+        entry_lines.push("    enabled: true".to_string());
+        entry_lines.push(format!("    name: {}", yaml_quote(&payload.server_id)));
+        if use_native_remote {
+            let url = payload.remote_url.as_deref().unwrap_or("").trim();
+            entry_lines.push("    type: streamable_http".to_string());
+            entry_lines.push(format!("    uri: {}", yaml_quote(url)));
+            if let Some(tok) = payload.bearer_token.as_deref().filter(|t| !t.trim().is_empty()) {
+                entry_lines.push("    headers:".to_string());
+                entry_lines.push(format!(
+                    "      Authorization: {}",
+                    yaml_quote(&format!("Bearer {}", tok.trim()))
+                ));
+            }
+        } else {
+            entry_lines.push("    type: stdio".to_string());
+            entry_lines.push(format!("    cmd: {}", yaml_quote(&payload.command)));
+            if !payload.args.is_empty() {
+                entry_lines.push("    args:".to_string());
+                for arg in &payload.args {
+                    entry_lines.push(format!("      - {}", yaml_quote(arg)));
+                }
+            }
+            if !payload.env.is_empty() {
+                entry_lines.push("    envs:".to_string());
+                for (k, v) in &payload.env {
+                    entry_lines.push(format!("      {k}: {}", yaml_quote(v)));
+                }
+            }
+        }
+    } else if use_native_remote {
         let url = payload.remote_url.as_deref().unwrap_or("").trim();
         entry_lines.push(format!("    url: {}", yaml_quote(url)));
         if let Some(tok) = payload.bearer_token.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -558,7 +598,11 @@ pub fn inspect_mcp_entry(
                 raw.to_string()
             };
             let v: JsonValue = serde_json::from_str(&clean).ok()?;
-            let entry = v.get(root_key)?.get(server_id)?;
+            let mut container = &v;
+            for seg in root_key.split('/').filter(|s| !s.is_empty()) {
+                container = container.get(seg)?;
+            }
+            let entry = container.get(server_id)?;
             // Native remote HTTP entry (`url`, `serverUrl`, or `httpUrl`)
             for key in ["url", "serverUrl", "httpUrl"] {
                 if let Some(u) = entry.get(key).and_then(|c| c.as_str()) {
@@ -614,12 +658,18 @@ pub fn inspect_mcp_entry(
         "yaml" => {
             let v: serde_yaml::Value = serde_yaml::from_str(raw).ok()?;
             let entry = v.get(root_key)?.get(server_id)?;
-            if let Some(u) = entry.get("url").and_then(|v| v.as_str()) {
-                if !u.trim().is_empty() {
-                    return Some((u.trim().to_string(), vec!["remote".to_string()]));
+            for key in ["url", "uri"] {
+                if let Some(u) = entry.get(key).and_then(|v| v.as_str()) {
+                    if !u.trim().is_empty() {
+                        return Some((u.trim().to_string(), vec!["remote".to_string()]));
+                    }
                 }
             }
-            let cmd = entry.get("command")?.as_str()?.to_string();
+            let cmd = entry
+                .get("command")
+                .or_else(|| entry.get("cmd"))?
+                .as_str()?
+                .to_string();
             let args = entry
                 .get("args")
                 .and_then(|a| a.as_sequence())
@@ -839,5 +889,68 @@ dashboard:
             parsed["mcp_servers"]["memorydeck-memory"]["command"],
             "/Users/test/.local/bin/uvx"
         );
+    }
+
+    #[test]
+    fn test_nested_json_path_openclaw_literal_dotted_amp_and_goose_yaml() {
+        // 1. OpenClaw nested JSON path: `mcp/servers` -> {"mcp": {"servers": {"memorydeck-memory": ...}}}
+        let openclaw_orig = r#"{
+  "gateway": { "port": 18789 },
+  "mcp": {
+    "servers": {
+      "context7": { "command": "npx", "args": ["-y", "context7-mcp"] }
+    }
+  }
+}"#;
+        let openclaw_merged =
+            merge_json_mcp(openclaw_orig, "mcp/servers", &sample_payload("standard"), false)
+                .unwrap();
+        let oc_val: JsonValue = serde_json::from_str(&openclaw_merged).unwrap();
+        assert_eq!(oc_val["gateway"]["port"], 18789);
+        assert_eq!(oc_val["mcp"]["servers"]["context7"]["command"], "npx");
+        assert_eq!(
+            oc_val["mcp"]["servers"]["memorydeck-memory"]["command"],
+            "/Users/test/.local/bin/uvx"
+        );
+        let (oc_cmd, _) =
+            inspect_mcp_entry(&openclaw_merged, "json", "mcp/servers", "memorydeck-memory")
+                .unwrap();
+        assert_eq!(oc_cmd, "/Users/test/.local/bin/uvx");
+
+        // 2. Amp literal dotted top-level JSON key: `amp.mcpServers`
+        let amp_orig = r#"{ "amp.model": "sonnet" }"#;
+        let amp_merged =
+            merge_json_mcp(amp_orig, "amp.mcpServers", &sample_payload("standard"), false).unwrap();
+        let amp_val: JsonValue = serde_json::from_str(&amp_merged).unwrap();
+        assert_eq!(amp_val["amp.model"], "sonnet");
+        assert_eq!(
+            amp_val["amp.mcpServers"]["memorydeck-memory"]["command"],
+            "/Users/test/.local/bin/uvx"
+        );
+        let (amp_cmd, _) =
+            inspect_mcp_entry(&amp_merged, "json", "amp.mcpServers", "memorydeck-memory").unwrap();
+        assert_eq!(amp_cmd, "/Users/test/.local/bin/uvx");
+
+        // 3. Goose YAML `extensions` entry style (`cmd`, `type: stdio`, `enabled: true`, `envs`)
+        let goose_orig = "# Goose config\nGOOSE_PROVIDER: anthropic\nextensions:\n  developer:\n    enabled: true\n    type: builtin\n";
+        let goose_merged =
+            merge_yaml_mcp(goose_orig, "extensions", &sample_payload("goose")).unwrap();
+        assert!(goose_merged.contains("# Goose config"));
+        assert!(goose_merged.contains("developer:"));
+        let gv: serde_yaml::Value = serde_yaml::from_str(&goose_merged).unwrap();
+        assert_eq!(gv["extensions"]["memorydeck-memory"]["type"], "stdio");
+        assert_eq!(gv["extensions"]["memorydeck-memory"]["enabled"], true);
+        assert_eq!(
+            gv["extensions"]["memorydeck-memory"]["cmd"],
+            "/Users/test/.local/bin/uvx"
+        );
+        let (g_cmd, g_args) =
+            inspect_mcp_entry(&goose_merged, "yaml", "extensions", "memorydeck-memory").unwrap();
+        assert_eq!(g_cmd, "/Users/test/.local/bin/uvx");
+        assert!(g_args.contains(&"basic-memory".to_string()));
+        // Idempotent second merge
+        let goose_again =
+            merge_yaml_mcp(&goose_merged, "extensions", &sample_payload("goose")).unwrap();
+        assert_eq!(goose_merged, goose_again);
     }
 }

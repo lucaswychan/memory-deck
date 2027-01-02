@@ -81,20 +81,9 @@ export function RegistryView({
   const [importText, setImportText] = useState("");
   const [importingMem, setImportingMem] = useState(false);
 
-  const builtInIds = new Set([
-    "codex",
-    "antigravity",
-    "hermes",
-    "claude-code",
-    "claude-desktop",
-    "gemini-cli",
-    "pi",
-    "cursor",
-    "opencode",
-    "windsurf",
-    "zed",
-    "vscode-copilot",
-  ]);
+  const builtInIds = new Set(
+    (snapshot.builtin_presets ?? []).map((a) => a.id),
+  );
 
   const chatApps = snapshot.chat_apps ?? [];
   const selectedChatApp: ChatAppCard | null =
@@ -595,14 +584,16 @@ export function RegistryView({
                 {selectedChatApp.subtitle}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void api.openExternalUrl(selectedChatApp.settings_url)}
-              className="h-7 px-2.5 rounded-md btn-subtle font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              <span>Open settings</span>
-              <ExternalLink className="w-3 h-3" />
-            </button>
+            {selectedChatApp.settings_url && (
+              <button
+                type="button"
+                onClick={() => void api.openExternalUrl(selectedChatApp.settings_url)}
+                className="h-7 px-2.5 rounded-md btn-subtle font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <span>Open settings</span>
+                <ExternalLink className="w-3 h-3" />
+              </button>
+            )}
           </div>
 
           {/* Live Memory Connection Box */}
