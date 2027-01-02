@@ -1,6 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GraphNode } from "../types";
+import { matchesBinding } from "../utils/keybindings";
+import { findTextRanges, getActiveSelectionForFind } from "../utils/noteFind";
 import { MarkdownView } from "./MarkdownView";
+import { NoteFindBar } from "./NoteFindBar";
 
 export type StudioMode = "read" | "edit" | "split";
 
@@ -19,6 +22,9 @@ interface MarkdownStudioProps {
   fullBleed?: boolean;
   placeholder?: string;
   editorRef?: React.RefObject<HTMLTextAreaElement | null>;
+  findDisabled?: boolean;
+  initialFindQuery?: string | null;
+  onConsumeInitialFindQuery?: () => void;
 }
 
 /**
@@ -42,12 +48,164 @@ export function MarkdownStudio({
   fullBleed = false,
   placeholder = "Write in Markdown… type [[ to link any note",
   editorRef: externalRef,
+  findDisabled = false,
+  initialFindQuery = null,
+  onConsumeInitialFindQuery,
 }: MarkdownStudioProps) {
   const internalRef = useRef<HTMLTextAreaElement>(null);
   const taRef = externalRef ?? internalRef;
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
 
   const [wikiTrigger, setWikiTrigger] = useState<{ start: number; query: string } | null>(null);
   const [wikiIdx, setWikiIdx] = useState(0);
+
+  // In-note Find (Cmd+F)
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findActiveIdx, setFindActiveIdx] = useState(0);
+  const [previewMatchCount, setPreviewMatchCount] = useState(0);
+
+  const editorMatches = useMemo(
+    () => (findOpen && findQuery && mode !== "read" ? findTextRanges(value, findQuery, findCaseSensitive) : []),
+    [findOpen, findQuery, findCaseSensitive, value, mode]
+  );
+
+  const totalMatches = mode === "read" ? previewMatchCount : editorMatches.length;
+  const normalizedFindIdx =
+    totalMatches > 0 ? ((findActiveIdx % totalMatches) + totalMatches) % totalMatches : 0;
+  const activeEditorMatch =
+    mode !== "read" && editorMatches.length > 0 ? editorMatches[normalizedFindIdx] : null;
+
+  useEffect(() => {
+    if (initialFindQuery && initialFindQuery.trim()) {
+      setFindQuery(initialFindQuery.trim());
+      setFindActiveIdx(0);
+      setFindOpen(true);
+      onConsumeInitialFindQuery?.();
+    }
+  }, [initialFindQuery, onConsumeInitialFindQuery]);
+
+  const handleFindNext = useCallback(() => {
+    if (totalMatches <= 0) return;
+    setFindActiveIdx((i) => (i + 1) % totalMatches);
+  }, [totalMatches]);
+
+  const handleFindPrev = useCallback(() => {
+    if (totalMatches <= 0) return;
+    setFindActiveIdx((i) => (i - 1 + totalMatches) % totalMatches);
+  }, [totalMatches]);
+
+  const handleCloseFind = useCallback(() => {
+    setFindOpen(false);
+    if (mode !== "read" && taRef.current) {
+      const ta = taRef.current;
+      const targetMatch = activeEditorMatch;
+      window.requestAnimationFrame(() => {
+        ta.focus();
+        if (targetMatch) {
+          ta.setSelectionRange(targetMatch.start, targetMatch.end);
+        }
+      });
+    }
+  }, [mode, taRef, activeEditorMatch]);
+
+  // Global Cmd+F / Cmd+G / Escape bindings for the active note studio
+  useEffect(() => {
+    if (findDisabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-modal="true"]')) return;
+
+      if (matchesBinding(e, "find_in_note")) {
+        e.preventDefault();
+        const selected = getActiveSelectionForFind(mode !== "read" ? taRef.current : null);
+        if (selected) {
+          setFindQuery(selected);
+          setFindActiveIdx(0);
+        }
+        setFindOpen(true);
+        window.requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+        return;
+      }
+
+      if (!findOpen) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g" && totalMatches > 0) {
+        e.preventDefault();
+        if (e.shiftKey) handleFindPrev();
+        else handleFindNext();
+        return;
+      }
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        handleCloseFind();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [findDisabled, findOpen, mode, taRef, totalMatches, handleFindNext, handleFindPrev, handleCloseFind]);
+
+  // Keep synced editor backdrop width and scroll aligned, and scroll active match into view
+  useEffect(() => {
+    if (!findOpen || !findQuery || mode === "read" || editorMatches.length === 0) return;
+    const ta = taRef.current;
+    const bd = backdropRef.current;
+    if (!ta || !bd) return;
+
+    const syncWidth = () => {
+      bd.style.width = `${ta.clientWidth}px`;
+      bd.scrollTop = ta.scrollTop;
+      bd.scrollLeft = ta.scrollLeft;
+    };
+    syncWidth();
+
+    const raf = window.requestAnimationFrame(() => {
+      syncWidth();
+      const activeMark = bd.querySelector<HTMLElement>('[data-find-active="true"]');
+      if (activeMark) {
+        const targetTop = Math.max(0, activeMark.offsetTop - ta.clientHeight * 0.42);
+        ta.scrollTop = targetTop;
+        bd.scrollTop = ta.scrollTop;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [findOpen, findQuery, findCaseSensitive, normalizedFindIdx, mode, value, editorMatches.length, taRef]);
+
+  const editorBackdropNodes = useMemo(() => {
+    if (!findOpen || !findQuery || mode === "read" || editorMatches.length === 0) return null;
+    const out: React.ReactNode[] = [];
+    let last = 0;
+    for (let idx = 0; idx < editorMatches.length; idx++) {
+      const m = editorMatches[idx];
+      if (m.start > last) {
+        out.push(value.slice(last, m.start));
+      }
+      out.push(
+        <mark
+          key={`eb-${idx}`}
+          className="md-find-match"
+          data-find-active={idx === normalizedFindIdx ? "true" : undefined}
+        >
+          {value.slice(m.start, m.end)}
+        </mark>
+      );
+      last = m.end;
+    }
+    if (last < value.length) {
+      out.push(value.slice(last));
+    }
+    // Preserve trailing newline height parity with native <textarea>
+    if (value.endsWith("\n")) {
+      out.push("\n");
+    }
+    return out;
+  }, [findOpen, findQuery, mode, editorMatches, value, normalizedFindIdx]);
 
   const wikiMatches = useMemo(() => {
     if (!wikiTrigger) return [];
@@ -224,41 +382,97 @@ export function MarkdownStudio({
     }
   };
 
-  const renderEditor = (isSplit: boolean) => (
-    <div className={`relative flex flex-col min-w-0 ${fullBleed ? "h-full flex-1" : "flex-1"}`}>
-      <textarea
-        ref={taRef}
-        autoFocus={autoFocus}
-        value={value}
-        placeholder={placeholder}
-        onChange={(e) => {
-          const next = e.target.value;
-          onChange(next);
-          detectWikilinkTrigger(next, e.target.selectionStart);
-        }}
-        onClick={(e) => detectWikilinkTrigger(value, e.currentTarget.selectionStart)}
-        onKeyUp={(e) => {
-          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-            detectWikilinkTrigger(value, e.currentTarget.selectionStart);
-          }
-        }}
-        onKeyDown={handleKeyDown}
-        spellCheck={false}
+  const renderFindOverlay = () =>
+    findOpen ? (
+      <div
         className={
           fullBleed
-            ? "flex-1 w-full h-full overflow-y-auto px-10 py-8 bg-transparent font-mono text-[13px] leading-[1.7] focus:outline-none focus:shadow-none resize-none"
-            : `w-full ${isSplit ? "min-h-[62vh] h-full" : "min-h-[58vh]"} p-4 rounded-xl border font-mono text-[12.5px] leading-[1.7] resize-y`
+            ? "absolute top-3 right-6 z-30"
+            : "sticky top-2 z-30 flex justify-end mb-2 pointer-events-none"
         }
+      >
+        <div className="pointer-events-auto">
+          <NoteFindBar
+            query={findQuery}
+            onQueryChange={(next) => {
+              setFindQuery(next);
+              setFindActiveIdx(0);
+            }}
+            caseSensitive={findCaseSensitive}
+            onToggleCaseSensitive={() => {
+              setFindCaseSensitive((v) => !v);
+              setFindActiveIdx(0);
+            }}
+            matchCount={totalMatches}
+            activeIndex={normalizedFindIdx}
+            activeLine={activeEditorMatch?.line}
+            onNext={handleFindNext}
+            onPrev={handleFindPrev}
+            onClose={handleCloseFind}
+            inputRef={findInputRef}
+          />
+        </div>
+      </div>
+    ) : null;
+
+  const renderEditor = (isSplit: boolean) => {
+    const showBackdrop = Boolean(editorBackdropNodes);
+    const sharedTextCls = fullBleed
+      ? "px-10 py-8 font-mono text-[13px] leading-[1.7]"
+      : "p-4 font-mono text-[12.5px] leading-[1.7]";
+
+    return (
+      <div
+        className={`relative flex flex-col min-w-0 ${fullBleed ? "h-full flex-1" : "flex-1 rounded-xl border overflow-hidden"}`}
         style={
           fullBleed
-            ? { color: "var(--ink)" }
+            ? undefined
             : {
                 backgroundColor: "var(--surface-subtle)",
                 borderColor: "var(--hairline-strong)",
-                color: "var(--ink)",
               }
         }
-      />
+      >
+        {showBackdrop && (
+          <div
+            ref={backdropRef}
+            aria-hidden="true"
+            className={`md-find-backdrop absolute inset-0 overflow-hidden whitespace-pre-wrap break-words ${sharedTextCls}`}
+          >
+            {editorBackdropNodes}
+          </div>
+        )}
+        <textarea
+          ref={taRef}
+          autoFocus={autoFocus}
+          value={value}
+          placeholder={placeholder}
+          onScroll={(e) => {
+            if (backdropRef.current) {
+              backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+              backdropRef.current.scrollLeft = e.currentTarget.scrollLeft;
+            }
+          }}
+          onChange={(e) => {
+            const next = e.target.value;
+            onChange(next);
+            detectWikilinkTrigger(next, e.target.selectionStart);
+          }}
+          onClick={(e) => detectWikilinkTrigger(value, e.currentTarget.selectionStart)}
+          onKeyUp={(e) => {
+            if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+              detectWikilinkTrigger(value, e.currentTarget.selectionStart);
+            }
+          }}
+          onKeyDown={handleKeyDown}
+          spellCheck={false}
+          className={
+            fullBleed
+              ? "relative z-10 flex-1 w-full h-full overflow-y-auto px-10 py-8 bg-transparent font-mono text-[13px] leading-[1.7] focus:outline-none focus:shadow-none resize-none"
+              : `relative z-10 w-full ${isSplit ? "min-h-[62vh] h-full" : "min-h-[58vh]"} p-4 bg-transparent font-mono text-[12.5px] leading-[1.7] focus:outline-none focus:shadow-none resize-y`
+          }
+          style={{ color: "var(--ink)" }}
+        />
 
       {wikiTrigger && (
         <div
@@ -309,8 +523,9 @@ export function MarkdownStudio({
           )}
         </div>
       )}
-    </div>
-  );
+      </div>
+    );
+  };
 
   const renderPreview = () => (
     <div className={fullBleed ? "flex-1 overflow-y-auto px-10 py-8 min-w-0" : "min-w-0 flex-1"}>
@@ -322,40 +537,57 @@ export function MarkdownStudio({
           knownPaths={knownPaths}
           onOpenWikilink={onOpenWikilink}
           onToggleCheckbox={onToggleCheckbox}
+          findQuery={findOpen ? findQuery : ""}
+          findCaseSensitive={findCaseSensitive}
+          activeMatchIndex={normalizedFindIdx}
+          onMatchCountChange={setPreviewMatchCount}
         />
       </div>
     </div>
   );
 
   if (mode === "read") {
-    return renderPreview();
+    return (
+      <div className={fullBleed ? "relative flex-1 min-h-0 flex flex-col overflow-hidden" : "relative"}>
+        {renderFindOverlay()}
+        {renderPreview()}
+      </div>
+    );
   }
   if (mode === "edit") {
-    return renderEditor(false);
+    return (
+      <div className={fullBleed ? "relative flex-1 min-h-0 flex flex-col overflow-hidden" : "relative"}>
+        {renderFindOverlay()}
+        {renderEditor(false)}
+      </div>
+    );
   }
   return (
-    <div
-      className={
-        fullBleed
-          ? "flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x overflow-hidden"
-          : "grid grid-cols-1 lg:grid-cols-2 gap-6 items-start"
-      }
-      style={{ borderColor: "var(--hairline)" }}
-    >
-      {renderEditor(true)}
+    <div className={fullBleed ? "relative flex-1 min-h-0 flex flex-col overflow-hidden" : "relative"}>
+      {renderFindOverlay()}
       <div
         className={
           fullBleed
-            ? "h-full overflow-y-auto min-w-0"
-            : "p-4 rounded-xl border min-h-[58vh] max-h-[72vh] overflow-y-auto min-w-0"
+            ? "flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x overflow-hidden"
+            : "grid grid-cols-1 lg:grid-cols-2 gap-6 items-start"
         }
-        style={
-          fullBleed
-            ? undefined
-            : { backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }
-        }
+        style={{ borderColor: "var(--hairline)" }}
       >
-        {renderPreview()}
+        {renderEditor(true)}
+        <div
+          className={
+            fullBleed
+              ? "h-full overflow-y-auto min-w-0"
+              : "p-4 rounded-xl border min-h-[58vh] max-h-[72vh] overflow-y-auto min-w-0"
+          }
+          style={
+            fullBleed
+              ? undefined
+              : { backgroundColor: "var(--surface)", borderColor: "var(--hairline)" }
+          }
+        >
+          {renderPreview()}
+        </div>
       </div>
     </div>
   );

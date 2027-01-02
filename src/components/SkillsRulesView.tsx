@@ -13,6 +13,8 @@ interface SkillsRulesViewProps {
   snapshot: DashboardSnapshot;
   requestedFile?: string | null;
   onConsumeRequestedFile?: () => void;
+  initialFindQuery?: string | null;
+  onConsumeInitialFindQuery?: () => void;
   requestedCreateSkill?: boolean;
   onConsumeCreateSkill?: () => void;
   paletteOpen?: boolean;
@@ -162,6 +164,8 @@ export function SkillsRulesView({
   snapshot,
   requestedFile,
   onConsumeRequestedFile,
+  initialFindQuery,
+  onConsumeInitialFindQuery,
   requestedCreateSkill,
   onConsumeCreateSkill,
   paletteOpen = false,
@@ -924,6 +928,9 @@ export function SkillsRulesView({
             stripFrontmatter
             fullBleed
             editorRef={textareaRef}
+            findDisabled={paletteOpen}
+            initialFindQuery={Boolean(requestedFile) ? null : initialFindQuery}
+            onConsumeInitialFindQuery={onConsumeInitialFindQuery}
             onToggleCheckbox={handleToggleCheckbox}
             previewHeader={
               isSkillFile && liveLint && !liveLint.error ? (

@@ -1573,7 +1573,476 @@ pub fn index_vault_fts5(vault_path: &Path, index_dir: &Path) -> Result<usize> {
     Ok(stats.total_notes)
 }
 
-/// Hybrid Reciprocal Rank Fusion (FTS5 BM25 + Local Ollama Cosine Similarity).
+struct ExactBodyHit {
+    rank: usize,
+    title: String,
+    snippet: String,
+    status: String,
+    mtime: i64,
+    confidence: String,
+    exact_in_body: bool,
+}
+
+fn normalize_numeric_separators_lower(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    for (i, &ch) in chars.iter().enumerate() {
+        if (ch == ',' || ch == '_')
+            && i > 0
+            && i + 1 < chars.len()
+            && chars[i - 1].is_ascii_digit()
+            && chars[i + 1].is_ascii_digit()
+        {
+            continue;
+        }
+        for lc in ch.to_lowercase() {
+            out.push(lc);
+        }
+    }
+    out
+}
+
+fn find_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    let nlen = needle_lower.len();
+    if nlen == 0 || nlen > haystack.len() {
+        return None;
+    }
+    let first = needle_lower[0];
+    let limit = haystack.len() - nlen;
+    let mut i = 0;
+    while i <= limit {
+        if haystack[i].to_ascii_lowercase() == first {
+            let mut matched = true;
+            for j in 1..nlen {
+                if haystack[i + j].to_ascii_lowercase() != needle_lower[j] {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_numeric_folded_ascii_ci(haystack: &str, needle_num_lower: &str) -> Option<(usize, usize)> {
+    let ned = needle_num_lower.as_bytes();
+    if ned.is_empty() || !needle_num_lower.is_ascii() {
+        return None;
+    }
+    let hay = haystack.as_bytes();
+    let first = ned[0];
+    for i in 0..hay.len() {
+        if hay[i].to_ascii_lowercase() != first {
+            continue;
+        }
+        let mut hi = i;
+        let mut ni = 0;
+        while ni < ned.len() && hi < hay.len() {
+            if hay[hi].to_ascii_lowercase() == ned[ni] {
+                hi += 1;
+                ni += 1;
+            } else if (hay[hi] == b',' || hay[hi] == b'_')
+                && ni > 0
+                && hi > 0
+                && hi + 1 < hay.len()
+                && hay[hi - 1].is_ascii_digit()
+                && hay[hi + 1].is_ascii_digit()
+            {
+                hi += 1;
+            } else {
+                break;
+            }
+        }
+        if ni == ned.len() && haystack.is_char_boundary(i) && haystack.is_char_boundary(hi) {
+            return Some((i, hi));
+        }
+    }
+    None
+}
+
+fn find_unicode_folded(haystack: &str, needle_lower: &str, fold_numeric: bool) -> Option<(usize, usize)> {
+    if needle_lower.is_empty() {
+        return None;
+    }
+    let chars: Vec<(usize, char)> = haystack.char_indices().collect();
+    let mut norm = String::with_capacity(haystack.len());
+    let mut orig_start: Vec<usize> = Vec::with_capacity(haystack.len());
+    let mut orig_end: Vec<usize> = Vec::with_capacity(haystack.len());
+
+    for (idx, &(byte_pos, ch)) in chars.iter().enumerate() {
+        if fold_numeric
+            && (ch == ',' || ch == '_')
+            && idx > 0
+            && idx + 1 < chars.len()
+            && chars[idx - 1].1.is_ascii_digit()
+            && chars[idx + 1].1.is_ascii_digit()
+        {
+            continue;
+        }
+        let ch_end = byte_pos + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            norm.push(lc);
+            for _ in 0..lc.len_utf8() {
+                orig_start.push(byte_pos);
+                orig_end.push(ch_end);
+            }
+        }
+    }
+
+    let pos = norm.find(needle_lower)?;
+    let end = pos + needle_lower.len();
+    if end == 0 || end > orig_end.len() {
+        return None;
+    }
+    Some((orig_start[pos], orig_end[end - 1]))
+}
+
+fn find_keyword_span(
+    haystack: &str,
+    needle_lower: &str,
+    needle_num_norm: Option<&str>,
+) -> Option<(usize, usize)> {
+    if needle_lower.is_empty() {
+        return None;
+    }
+    if needle_lower.is_ascii() {
+        if let Some(pos) = find_ascii_ci(haystack.as_bytes(), needle_lower.as_bytes()) {
+            let end = pos + needle_lower.len();
+            if haystack.is_char_boundary(pos) && haystack.is_char_boundary(end) {
+                return Some((pos, end));
+            }
+        }
+    } else if let Some(span) = find_unicode_folded(haystack, needle_lower, false) {
+        return Some(span);
+    }
+
+    if let Some(num_needle) = needle_num_norm {
+        if num_needle.is_ascii() {
+            if let Some(span) = find_numeric_folded_ascii_ci(haystack, num_needle) {
+                return Some(span);
+            }
+        } else if let Some(span) = find_unicode_folded(haystack, num_needle, true) {
+            return Some(span);
+        }
+    }
+    None
+}
+
+fn count_keyword_hits(
+    haystack: &str,
+    needle_lower: &str,
+    needle_num_norm: Option<&str>,
+    cap: usize,
+) -> usize {
+    let mut count = 0usize;
+    let mut offset = 0usize;
+    while count < cap && offset < haystack.len() {
+        match find_keyword_span(&haystack[offset..], needle_lower, needle_num_norm) {
+            Some((s, e)) => {
+                count += 1;
+                offset += e.max(s + 1);
+                while offset < haystack.len() && !haystack.is_char_boundary(offset) {
+                    offset += 1;
+                }
+            }
+            None => break,
+        }
+    }
+    count
+}
+
+fn floor_char_idx(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_idx(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn build_exact_snippet(body: &str, match_start: usize, match_end: usize) -> String {
+    let start = floor_char_idx(body, match_start);
+    let end = ceil_char_idx(body, match_end.max(start));
+    let mut win_start = floor_char_idx(body, start.saturating_sub(75));
+    let mut win_end = ceil_char_idx(body, (end + 95).min(body.len()));
+
+    if win_start > 0 {
+        if let Some(ws) = body[win_start..start].find(char::is_whitespace) {
+            let candidate = win_start + ws + 1;
+            if candidate < start && body.is_char_boundary(candidate) {
+                win_start = candidate;
+            }
+        }
+    }
+    if win_end < body.len() {
+        if let Some(ws) = body[end..win_end].rfind(char::is_whitespace) {
+            let candidate = end + ws;
+            if candidate > end && body.is_char_boundary(candidate) {
+                win_end = candidate;
+            }
+        }
+    }
+
+    let before_raw = &body[win_start..start];
+    let matched_raw = &body[start..end];
+    let after_raw = &body[end..win_end];
+
+    let space_before = before_raw.chars().last().is_some_and(char::is_whitespace);
+    let space_after = after_raw.chars().next().is_some_and(char::is_whitespace);
+
+    let before_clean = clean_snippet_preview(before_raw);
+    let matched_clean = clean_snippet_preview(matched_raw);
+    let after_clean = clean_snippet_preview(after_raw);
+
+    let mut out = String::with_capacity(before_clean.len() + matched_clean.len() + after_clean.len() + 12);
+    if win_start > 0 {
+        out.push('…');
+    }
+    if !before_clean.is_empty() {
+        out.push_str(&before_clean);
+        if space_before {
+            out.push(' ');
+        }
+    }
+    out.push('[');
+    out.push_str(&matched_clean);
+    out.push(']');
+    if !after_clean.is_empty() {
+        if space_after {
+            out.push(' ');
+        }
+        out.push_str(&after_clean);
+    }
+    if win_end < body.len() {
+        out.push('…');
+    }
+    out
+}
+
+fn fallback_body_preview(body: &str) -> String {
+    let preview: String = body
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("---"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ");
+    clean_snippet_preview(&preview)
+}
+
+/// Fast exact, mid-word substring, punctuation, and numeric-separator-insensitive (`32000` <-> `32,000`)
+/// search directly over `notes_fts` in SQLite with zero extra disk reads.
+fn exact_body_search_sqlite(
+    conn: &Connection,
+    query: &str,
+    folder_filter: Option<&str>,
+    status_filter: Option<&str>,
+) -> HashMap<String, ExactBodyHit> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return HashMap::new();
+    }
+
+    let q_lower = trimmed.to_lowercase();
+    let q_has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
+    let q_num_norm = if q_has_digit {
+        let nn = normalize_numeric_separators_lower(trimmed);
+        if !nn.is_empty() {
+            Some(nn)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let raw_tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let multi_tokens: Vec<(String, Option<String>, bool)> = if raw_tokens.len() >= 2 {
+        raw_tokens
+            .iter()
+            .map(|t| {
+                let low = t.to_lowercase();
+                let has_d = t.chars().any(|c| c.is_ascii_digit());
+                let nn = if has_d {
+                    let s = normalize_numeric_separators_lower(t);
+                    if !s.is_empty() { Some(s) } else { None }
+                } else {
+                    None
+                };
+                let is_special = has_d || t.chars().any(|c| !c.is_alphanumeric());
+                (low, nn, is_special)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut stmt = match conn.prepare_cached(
+        "SELECT f.rel_path, f.title, f.body, COALESCE(m.status, 'active'), COALESCE(m.mtime, 0), COALESCE(m.confidence, '')
+         FROM notes_fts f
+         LEFT JOIN notes_meta m ON m.rel_path = f.rel_path",
+    ) {
+        Ok(s) => s,
+        Err(_) => return HashMap::new(),
+    };
+
+    let rows = match stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, i64>(4).unwrap_or(0),
+            row.get::<_, String>(5)?,
+        ))
+    }) {
+        Ok(r) => r,
+        Err(_) => return HashMap::new(),
+    };
+
+    // (tier, hit_count, mtime, rel_path, title, snippet, status, confidence, exact_in_body)
+    let mut candidates: Vec<(u8, usize, i64, String, String, String, String, String, bool)> =
+        Vec::new();
+
+    for (rel, title, body, st, mtime, conf) in rows.flatten() {
+        if let Some(ff) = folder_filter {
+            if !rel.starts_with(ff) {
+                continue;
+            }
+        }
+        if let Some(sf) = status_filter {
+            if st != sf {
+                continue;
+            }
+        }
+
+        let title_span = find_keyword_span(&title, &q_lower, q_num_norm.as_deref());
+        let body_span = find_keyword_span(&body, &q_lower, q_num_norm.as_deref());
+        let path_span = if title_span.is_none() && body_span.is_none() {
+            find_keyword_span(&rel, &q_lower, q_num_norm.as_deref())
+        } else {
+            None
+        };
+
+        if title_span.is_some() || body_span.is_some() || path_span.is_some() {
+            let tier = if title_span.is_some() {
+                1u8
+            } else if body_span.is_some() {
+                2u8
+            } else {
+                3u8
+            };
+            let hits = if body_span.is_some() {
+                count_keyword_hits(&body, &q_lower, q_num_norm.as_deref(), 8)
+            } else {
+                1
+            };
+            let snippet = if let Some((ms, me)) = body_span {
+                build_exact_snippet(&body, ms, me)
+            } else {
+                fallback_body_preview(&body)
+            };
+            candidates.push((
+                tier,
+                hits,
+                mtime,
+                rel,
+                title,
+                snippet,
+                st,
+                conf,
+                body_span.is_some(),
+            ));
+            continue;
+        }
+
+        if !multi_tokens.is_empty() {
+            let mut all_present = true;
+            let mut best_body_span: Option<(usize, usize)> = None;
+            let mut best_is_special = false;
+            for (t_low, t_nn, is_special) in &multi_tokens {
+                let in_body = find_keyword_span(&body, t_low, t_nn.as_deref());
+                let in_meta = if in_body.is_none() {
+                    find_keyword_span(&title, t_low, t_nn.as_deref())
+                        .or_else(|| find_keyword_span(&rel, t_low, t_nn.as_deref()))
+                } else {
+                    None
+                };
+                if in_body.is_none() && in_meta.is_none() {
+                    all_present = false;
+                    break;
+                }
+                if let Some(span) = in_body {
+                    if best_body_span.is_none() || (*is_special && !best_is_special) {
+                        best_body_span = Some(span);
+                        best_is_special = *is_special;
+                    }
+                }
+            }
+            if all_present {
+                let snippet = if let Some((ms, me)) = best_body_span {
+                    build_exact_snippet(&body, ms, me)
+                } else {
+                    fallback_body_preview(&body)
+                };
+                candidates.push((
+                    4u8,
+                    multi_tokens.len(),
+                    mtime,
+                    rel,
+                    title,
+                    snippet,
+                    st,
+                    conf,
+                    best_body_span.is_some(),
+                ));
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+
+    let mut out = HashMap::new();
+    for (idx, (_, _, mtime, rel, title, snippet, status, confidence, exact_in_body)) in
+        candidates.into_iter().take(35).enumerate()
+    {
+        out.insert(
+            rel,
+            ExactBodyHit {
+                rank: idx + 1,
+                title,
+                snippet,
+                status,
+                mtime,
+                confidence,
+                exact_in_body,
+            },
+        );
+    }
+    out
+}
+
+/// Hybrid Reciprocal Rank Fusion (FTS5 BM25 + Exact/Numeric Body Scan + Local Ollama Cosine Similarity).
 pub fn search_vault_hybrid(
     vault_path: &Path,
     index_dir: &Path,
@@ -1654,9 +2123,19 @@ pub fn search_vault_hybrid(
         }
     }
 
+    // 1b. Exact substring, punctuation, and numeric-normalized (`32000` <-> `32,000`) body scan
+    let exact_ranks = exact_body_search_sqlite(&conn, query, folder_filter, status_filter);
+    let query_has_special = query
+        .chars()
+        .any(|c| c.is_ascii_digit() || (!c.is_alphanumeric() && !c.is_whitespace()));
+
     // 2. Local Ollama Vector Semantic Search (if running & model ready)
     let mut vec_ranks: HashMap<String, (usize, f32, String, i64, String)> = HashMap::new();
-    let mut search_mode = "FTS5 BM25 (keyword)".to_string();
+    let mut search_mode = if fts_ranks.is_empty() && !exact_ranks.is_empty() {
+        "FTS5 + Exact Match (keyword)".to_string()
+    } else {
+        "FTS5 BM25 (keyword)".to_string()
+    };
 
     if let (Some(url), Some(pref)) = (ollama_url, preferred_model) {
         let status = detect_ollama_status(index_dir, url, pref);
@@ -1744,9 +2223,12 @@ pub fn search_vault_hybrid(
         }
     }
 
-    // 3. Reciprocal Rank Fusion (k = 60) with superseded down-ranking, epistemic tie-break & recency
+    // 3. Reciprocal Rank Fusion (k = 60) with exact/numeric body matches, superseded down-ranking, epistemic tie-break & recency
     let mut all_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     for k in fts_ranks.keys() {
+        all_paths.insert(k.clone());
+    }
+    for k in exact_ranks.keys() {
         all_paths.insert(k.clone());
     }
     for k in vec_ranks.keys() {
@@ -1757,24 +2239,35 @@ pub fn search_vault_hybrid(
     let mut fused: Vec<VaultSearchHit> = Vec::new();
     for rel in all_paths {
         let fts = fts_ranks.get(&rel);
+        let exact = exact_ranks.get(&rel);
         let vec = vec_ranks.get(&rel);
         let mut rrf = 0.0_f64;
         if let Some((r, _, _, _, _, _)) = fts {
             rrf += 1.0 / (k_rrf + *r as f64);
+        }
+        if let Some(ex) = exact {
+            if fts.is_some() {
+                rrf += 0.25 / (k_rrf + ex.rank as f64);
+            } else {
+                rrf += 1.15 / (k_rrf + ex.rank as f64);
+            }
         }
         if let Some((r, _, _, _, _)) = vec {
             rrf += 1.0 / (k_rrf + *r as f64);
         }
         let note_status = fts
             .map(|x| x.3.as_str())
+            .or_else(|| exact.map(|x| x.status.as_str()))
             .or_else(|| vec.map(|x| x.2.as_str()))
             .unwrap_or("active");
         let note_mtime = fts
             .map(|x| x.4)
+            .or_else(|| exact.map(|x| x.mtime))
             .or_else(|| vec.map(|x| x.3))
             .unwrap_or(0);
         let note_conf = fts
             .map(|x| x.5.as_str())
+            .or_else(|| exact.map(|x| x.confidence.as_str()))
             .or_else(|| vec.map(|x| x.4.as_str()))
             .unwrap_or("");
         // Active truth outranks superseded ADRs unless caller explicitly queried status="superseded"
@@ -1787,13 +2280,22 @@ pub fn search_vault_hybrid(
         }
         rrf += (note_mtime.max(0) as f64 / 2_000_000_000.0) * 0.00001;
 
-        let match_mode = match (fts.is_some(), vec.is_some()) {
-            (true, true) => "hybrid",
-            (true, false) => "fts5",
+        let match_mode = match (fts.is_some(), exact.is_some(), vec.is_some()) {
+            (true, _, true) | (_, true, true) => "hybrid",
+            (true, _, false) => "fts5",
+            (false, true, false) => "exact",
             _ => "semantic",
         };
         let (title, snippet) = if let Some((_, t, s, _, _, _)) = fts {
-            (t.clone(), clean_snippet_preview(s))
+            let prefer_exact = exact
+                .filter(|ex| ex.exact_in_body && (query_has_special || !s.contains('[')));
+            if let Some(ex) = prefer_exact {
+                (t.clone(), ex.snippet.clone())
+            } else {
+                (t.clone(), clean_snippet_preview(s))
+            }
+        } else if let Some(ex) = exact {
+            (ex.title.clone(), ex.snippet.clone())
         } else {
             let meta_title: String = conn
                 .query_row(
@@ -2963,10 +3465,12 @@ pub fn search_vault_fast(
     spec: &McpServerSpec,
     query: &str,
 ) -> Result<McpSearchResponse> {
+    static STARTUP_INDEX_SYNCED: AtomicBool = AtomicBool::new(false);
     let start = Instant::now();
     let index_dir = expand_path(&spec.index_dir, Some(vault_path));
     let db_missing = !index_dir.join("memorydeck_fts5.db").is_file();
-    if !index_dir.starts_with(vault_path) && (db_missing || consume_index_dirty()) {
+    let first_sync = !STARTUP_INDEX_SYNCED.swap(true, Ordering::AcqRel);
+    if !index_dir.starts_with(vault_path) && (db_missing || first_sync || consume_index_dirty()) {
         let _ = fs::create_dir_all(&index_dir);
         let _ = index_vault_hybrid_if_changed(
             vault_path,
@@ -3779,13 +4283,12 @@ impl HotMcpEngine {
 
         let mut fts_ranks: HashMap<String, (usize, String, String, String, i64, String)> =
             HashMap::new();
-        if !terms.is_empty() {
-            let query_variants: Vec<String> = if terms.len() > 1 {
-                vec![terms.join(" AND "), terms.join(" OR ")]
-            } else {
-                vec![terms[0].clone()]
-            };
+        let mut exact_ranks: HashMap<String, ExactBodyHit> = HashMap::new();
+        let query_has_special = query
+            .chars()
+            .any(|c| c.is_ascii_digit() || (!c.is_alphanumeric() && !c.is_whitespace()));
 
+        {
             let db_path = self.index_dir.join("memorydeck_fts5.db");
             if let Ok(mut guard) = self.read_conn.lock() {
                 if guard.is_none() {
@@ -3795,54 +4298,66 @@ impl HotMcpEngine {
                     });
                 }
                 if let Some(ref conn) = *guard {
-                    if let Ok(mut stmt) = conn.prepare_cached(
-                        "SELECT f.rel_path, f.title, snippet(notes_fts, 2, '[', ']', '…', 28) AS snip, m.status, COALESCE(m.mtime, 0), COALESCE(m.confidence, '')
-                         FROM notes_fts f
-                         LEFT JOIN notes_meta m ON m.rel_path = f.rel_path
-                         WHERE notes_fts MATCH ?1
-                         ORDER BY bm25(notes_fts, 1.0, 5.0, 1.0)
-                         LIMIT 35",
-                    ) {
-                        let mut rank = 1usize;
-                        for fts_query in query_variants {
-                            if let Ok(rows) = stmt.query_map(params![fts_query], |row| {
-                                Ok((
-                                    row.get::<_, String>(0)?,
-                                    row.get::<_, String>(1)?,
-                                    row.get::<_, String>(2)?,
-                                    row.get::<_, Option<String>>(3)?
-                                        .unwrap_or_else(|| "active".to_string()),
-                                    row.get::<_, i64>(4).unwrap_or(0),
-                                    row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                                ))
-                            }) {
-                                for (rel, title, snip, st, mtime, conf) in rows.flatten() {
-                                    if fts_ranks.contains_key(&rel) {
-                                        continue;
-                                    }
-                                    if let Some(ff) = folder_filter {
-                                        if !rel.starts_with(ff) {
+                    if !terms.is_empty() {
+                        let query_variants: Vec<String> = if terms.len() > 1 {
+                            vec![terms.join(" AND "), terms.join(" OR ")]
+                        } else {
+                            vec![terms[0].clone()]
+                        };
+                        if let Ok(mut stmt) = conn.prepare_cached(
+                            "SELECT f.rel_path, f.title, snippet(notes_fts, 2, '[', ']', '…', 28) AS snip, m.status, COALESCE(m.mtime, 0), COALESCE(m.confidence, '')
+                             FROM notes_fts f
+                             LEFT JOIN notes_meta m ON m.rel_path = f.rel_path
+                             WHERE notes_fts MATCH ?1
+                             ORDER BY bm25(notes_fts, 1.0, 5.0, 1.0)
+                             LIMIT 35",
+                        ) {
+                            let mut rank = 1usize;
+                            for fts_query in query_variants {
+                                if let Ok(rows) = stmt.query_map(params![fts_query], |row| {
+                                    Ok((
+                                        row.get::<_, String>(0)?,
+                                        row.get::<_, String>(1)?,
+                                        row.get::<_, String>(2)?,
+                                        row.get::<_, Option<String>>(3)?
+                                            .unwrap_or_else(|| "active".to_string()),
+                                        row.get::<_, i64>(4).unwrap_or(0),
+                                        row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                                    ))
+                                }) {
+                                    for (rel, title, snip, st, mtime, conf) in rows.flatten() {
+                                        if fts_ranks.contains_key(&rel) {
                                             continue;
                                         }
-                                    }
-                                    if let Some(sf) = status_filter {
-                                        if st != sf {
-                                            continue;
+                                        if let Some(ff) = folder_filter {
+                                            if !rel.starts_with(ff) {
+                                                continue;
+                                            }
                                         }
+                                        if let Some(sf) = status_filter {
+                                            if st != sf {
+                                                continue;
+                                            }
+                                        }
+                                        fts_ranks.insert(rel, (rank, title, snip, st, mtime, conf));
+                                        rank += 1;
                                     }
-                                    fts_ranks.insert(rel, (rank, title, snip, st, mtime, conf));
-                                    rank += 1;
                                 }
                             }
                         }
                     }
+                    exact_ranks = exact_body_search_sqlite(conn, query, folder_filter, status_filter);
                 }
             }
         }
 
         // 2. Contiguous in-memory vector dot product (zero SQLite BLOB reads, zero Vec allocations, zero disk preview reads)
         let mut vec_ranks: HashMap<String, (usize, f32, usize)> = HashMap::new();
-        let mut search_mode = "FTS5 BM25 (keyword)".to_string();
+        let mut search_mode = if fts_ranks.is_empty() && !exact_ranks.is_empty() {
+            "FTS5 + Exact Match (keyword)".to_string()
+        } else {
+            "FTS5 BM25 (keyword)".to_string()
+        };
 
         if snap.dim > 0 && !snap.vec_meta.is_empty() {
             if let Some(ref model) = snap.active_model {
@@ -3918,6 +4433,9 @@ impl HotMcpEngine {
         for k in fts_ranks.keys() {
             all_paths.insert(k.as_str());
         }
+        for k in exact_ranks.keys() {
+            all_paths.insert(k.as_str());
+        }
         for k in vec_ranks.keys() {
             all_paths.insert(k.as_str());
         }
@@ -3926,6 +4444,7 @@ impl HotMcpEngine {
         let mut fused: Vec<VaultSearchHit> = Vec::with_capacity(all_paths.len());
         for rel in all_paths {
             let fts = fts_ranks.get(rel);
+            let exact = exact_ranks.get(rel);
             let vec = vec_ranks.get(rel);
             let vec_meta_ref = vec.map(|&(_, _, idx)| &snap.vec_meta[idx]);
 
@@ -3933,19 +4452,29 @@ impl HotMcpEngine {
             if let Some((r, _, _, _, _, _)) = fts {
                 rrf += 1.0 / (k_rrf + *r as f64);
             }
+            if let Some(ex) = exact {
+                if fts.is_some() {
+                    rrf += 0.25 / (k_rrf + ex.rank as f64);
+                } else {
+                    rrf += 1.15 / (k_rrf + ex.rank as f64);
+                }
+            }
             if let Some((r, _, _)) = vec {
                 rrf += 1.0 / (k_rrf + *r as f64);
             }
             let note_status = fts
                 .map(|x| x.3.as_str())
+                .or_else(|| exact.map(|x| x.status.as_str()))
                 .or_else(|| vec_meta_ref.map(|m| m.status.as_str()))
                 .unwrap_or("active");
             let note_mtime = fts
                 .map(|x| x.4)
+                .or_else(|| exact.map(|x| x.mtime))
                 .or_else(|| vec_meta_ref.map(|m| m.mtime))
                 .unwrap_or(0);
             let note_conf = fts
                 .map(|x| x.5.as_str())
+                .or_else(|| exact.map(|x| x.confidence.as_str()))
                 .or_else(|| vec_meta_ref.map(|m| m.confidence.as_str()))
                 .unwrap_or("");
 
@@ -3958,13 +4487,22 @@ impl HotMcpEngine {
             }
             rrf += (note_mtime.max(0) as f64 / 2_000_000_000.0) * 0.00001;
 
-            let match_mode = match (fts.is_some(), vec.is_some()) {
-                (true, true) => "hybrid",
-                (true, false) => "fts5",
+            let match_mode = match (fts.is_some(), exact.is_some(), vec.is_some()) {
+                (true, _, true) | (_, true, true) => "hybrid",
+                (true, _, false) => "fts5",
+                (false, true, false) => "exact",
                 _ => "semantic",
             };
             let (title, snippet) = if let Some((_, t, s, _, _, _)) = fts {
-                (t.clone(), clean_snippet_preview(s))
+                let prefer_exact = exact
+                    .filter(|ex| ex.exact_in_body && (query_has_special || !s.contains('[')));
+                if let Some(ex) = prefer_exact {
+                    (t.clone(), ex.snippet.clone())
+                } else {
+                    (t.clone(), clean_snippet_preview(s))
+                }
+            } else if let Some(ex) = exact {
+                (ex.title.clone(), ex.snippet.clone())
             } else if let Some(m) = vec_meta_ref {
                 (m.title.clone(), m.snippet.clone())
             } else {
@@ -4581,5 +5119,109 @@ mod tests {
                 "dot_product mismatch for len={len}: got {got} expected {expected}"
             );
         }
+    }
+
+    #[test]
+    fn test_body_keyword_formatted_number_substring_and_unicode_search() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let index = dir.path().join("index");
+        bootstrap_fresh_vault(&vault, "test-mac").unwrap();
+
+        // 1. Journal note with formatted currency `HK$32,000` (exact regression case!)
+        let journal_dir = vault.join("05_journals/cloud/muse");
+        fs::create_dir_all(&journal_dir).unwrap();
+        let journal_rel = "05_journals/cloud/muse/2026_12_29_offer-update.md";
+        fs::write(
+            vault.join(journal_rel),
+            "---\ntitle: \"Muse Memory Update\"\nstatus: \"active\"\n---\n\n# Career\nLucas accepted the IBM AI Engineer offer on 2026-12-31 at HK$32,000 per month, with 10 percent bonus.\n",
+        )
+        .unwrap();
+
+        // 2. Fact note with unformatted `32000`, mid-word identifier, version string, and CJK text
+        let fact_rel = write_structured_memory_note(
+            &vault,
+            "fact",
+            "release-notes-and-tokens",
+            "Release Notes & OAuth",
+            "Shipped release v1.0.12 with oauth_pkce_s256 flow, Cmd+F in-note find, raw budget 32000, list: 32, 000, and anti-hallucination marker 從缺.",
+            "codex",
+            &["release".to_string()],
+            None,
+        )
+        .unwrap();
+
+        // 3. Separate note that only has `"32, 000"` (comma + space) must NOT false-match `"32000"`
+        let noise_rel = write_structured_memory_note(
+            &vault,
+            "fact",
+            "comma-space-list",
+            "Comma Space Numbers",
+            "Sequence values are 32, 000, 14 in CSV format.",
+            "codex",
+            &["csv".to_string()],
+            None,
+        )
+        .unwrap();
+
+        index_vault_hybrid(&vault, &index, None, None).unwrap();
+
+        // Property 1: Searching `32000` finds BOTH `HK$32,000` journal AND `32000` fact, never `32, 000` noise
+        let (_, hits_num) = search_vault_hybrid(&vault, &index, None, None, "32000", 10, None, None).unwrap();
+        let j_hit = hits_num
+            .iter()
+            .find(|h| h.rel_path == journal_rel)
+            .expect("searching 32000 must find note containing HK$32,000");
+        assert!(
+            j_hit.snippet.contains("[32,000]"),
+            "snippet should highlight matched formatted number: {}",
+            j_hit.snippet
+        );
+        assert!(
+            hits_num.iter().any(|h| h.rel_path == fact_rel),
+            "searching 32000 must also find note containing literal 32000"
+        );
+        assert!(
+            !hits_num.iter().any(|h| h.rel_path == noise_rel),
+            "searching 32000 must NOT false-match comma+space '32, 000'"
+        );
+
+        // Property 2: Searching `32,000` finds BOTH `HK$32,000` and literal `32000`
+        let (_, hits_comma) = search_vault_hybrid(&vault, &index, None, None, "32,000", 10, None, None).unwrap();
+        assert!(hits_comma.iter().any(|h| h.rel_path == journal_rel));
+        assert!(hits_comma.iter().any(|h| h.rel_path == fact_rel));
+
+        // Property 3: Mid-word substring (`pkce` inside `oauth_pkce_s256`) and punctuation (`1.0.12`, `Cmd+F`)
+        for q in ["pkce", "1.0.12", "Cmd+F", "從缺"] {
+            let (_, hits) = search_vault_hybrid(&vault, &index, None, None, q, 10, None, None).unwrap();
+            assert!(
+                hits.iter().any(|h| h.rel_path == fact_rel),
+                "searching '{q}' must find {fact_rel}, got: {:?}",
+                hits.iter().map(|h| &h.rel_path).collect::<Vec<_>>()
+            );
+        }
+
+        // Property 4: Multi-word mixed query (`IBM 32000`) matches non-adjacent terms in journal
+        let (_, hits_mixed) = search_vault_hybrid(&vault, &index, None, None, "IBM 32000", 10, None, None).unwrap();
+        assert_eq!(
+            hits_mixed.first().map(|h| h.rel_path.as_str()),
+            Some(journal_rel),
+            "IBM 32000 should rank the IBM HK$32,000 journal #1"
+        );
+
+        // Property 5: HotMcpEngine::search_hot returns identical exact/numeric coverage for MCP & HTTP agents
+        let engine = HotMcpEngine::new(
+            vault.clone(),
+            index.clone(),
+            "http://127.0.0.1:1".to_string(),
+            "nomic-embed-text".to_string(),
+        );
+        let (_, hot_hits) = engine.search_hot("32000", 10, None, None).unwrap();
+        assert!(
+            hot_hits.iter().any(|h| h.rel_path == journal_rel && h.snippet.contains("[32,000]")),
+            "HotMcpEngine::search_hot('32000') must find HK$32,000 journal"
+        );
+        let (_, hot_sub) = engine.search_hot("1.0.12", 10, None, None).unwrap();
+        assert!(hot_sub.iter().any(|h| h.rel_path == fact_rel));
     }
 }

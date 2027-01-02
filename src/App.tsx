@@ -134,6 +134,7 @@ function DashboardApp() {
   const [requestedMemoryPath, setRequestedMemoryPath] = useState<string | null>(null);
   const [requestedSourcePath, setRequestedSourcePath] = useState<string | null>(null);
   const [requestedPlaybookPath, setRequestedPlaybookPath] = useState<string | null>(null);
+  const [requestedFindQuery, setRequestedFindQuery] = useState<string | null>(null);
   const [requestedMemoryTag, setRequestedMemoryTag] = useState<string | null>(null);
   const [requestedCreateNote, setRequestedCreateNote] = useState(false);
   const [requestedCreateSource, setRequestedCreateSource] = useState(false);
@@ -153,6 +154,7 @@ function DashboardApp() {
   const [pendingNav, setPendingNav] = useState<{
     tab: NavTab;
     path?: string;
+    findQuery?: string;
     createIntent?: "note" | "source" | "skill";
     memoryTag?: string;
   } | null>(null);
@@ -280,7 +282,8 @@ function DashboardApp() {
       targetTab: NavTab,
       path?: string,
       createIntent?: "note" | "source" | "skill",
-      memoryTag?: string
+      memoryTag?: string,
+      findQuery?: string
     ) => {
       if (targetTab !== tab) {
         setPlaybooksDirty(false);
@@ -297,6 +300,7 @@ function DashboardApp() {
           setRequestedMemoryPath(path);
         }
       }
+      setRequestedFindQuery(findQuery?.trim() ? findQuery.trim() : null);
       if (memoryTag && targetTab === "memory") {
         setRequestedMemoryTag(memoryTag);
       }
@@ -326,17 +330,17 @@ function DashboardApp() {
   );
 
   const handleOpenVaultPath = useCallback(
-    (relPath: string) => {
+    (relPath: string, findQuery?: string) => {
       const dest: NavTab = isPlaybookPath(relPath)
         ? "playbooks"
         : relPath.startsWith("06_sources/")
         ? "sources"
         : "memory";
       if (hasUnsavedInCurrentTab && dest !== tab) {
-        setPendingNav({ tab: dest, path: relPath });
+        setPendingNav({ tab: dest, path: relPath, findQuery });
         return;
       }
-      commitNavigation(dest, relPath);
+      commitNavigation(dest, relPath, undefined, undefined, findQuery);
     },
     [tab, hasUnsavedInCurrentTab, commitNavigation]
   );
@@ -958,7 +962,8 @@ function DashboardApp() {
                     pendingNav.tab,
                     pendingNav.path,
                     pendingNav.createIntent,
-                    pendingNav.memoryTag
+                    pendingNav.memoryTag,
+                    pendingNav.findQuery
                   )
                 }
                 className="h-7 px-2.5 rounded-md cursor-pointer font-medium text-white"
@@ -999,6 +1004,8 @@ function DashboardApp() {
                   snapshot={snapshot}
                   requestedFile={requestedPlaybookPath}
                   onConsumeRequestedFile={() => setRequestedPlaybookPath(null)}
+                  initialFindQuery={requestedFindQuery}
+                  onConsumeInitialFindQuery={() => setRequestedFindQuery(null)}
                   requestedCreateSkill={requestedCreateSkill}
                   onConsumeCreateSkill={() => setRequestedCreateSkill(false)}
                   paletteOpen={showPalette || settingsSection !== null || showConsolidate || showUpdateModal}
@@ -1015,6 +1022,8 @@ function DashboardApp() {
                   snapshot={snapshot}
                   requestedPath={requestedMemoryPath}
                   onConsumeRequestedPath={() => setRequestedMemoryPath(null)}
+                  initialFindQuery={requestedFindQuery}
+                  onConsumeInitialFindQuery={() => setRequestedFindQuery(null)}
                   requestedTag={requestedMemoryTag}
                   onConsumeRequestedTag={() => setRequestedMemoryTag(null)}
                   requestedCreateNote={requestedCreateNote}
@@ -1034,6 +1043,8 @@ function DashboardApp() {
                   snapshot={snapshot}
                   requestedPath={requestedSourcePath}
                   onConsumeRequestedPath={() => setRequestedSourcePath(null)}
+                  initialFindQuery={requestedFindQuery}
+                  onConsumeInitialFindQuery={() => setRequestedFindQuery(null)}
                   requestedCreateSource={requestedCreateSource}
                   onConsumeCreateSource={() => setRequestedCreateSource(false)}
                   paletteOpen={showPalette || settingsSection !== null || showConsolidate || showUpdateModal}

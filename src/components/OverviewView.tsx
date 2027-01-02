@@ -17,13 +17,15 @@ import { api } from "../api";
 import type { DashboardSnapshot, McpSearchResponse, ToastAction } from "../types";
 import { AgentIcon, StatusDot } from "./AgentIcon";
 import { MarkdownView, resolveWikilinkPath, splitFrontmatter } from "./MarkdownView";
+import { NoteFindBar, SnippetText } from "./NoteFindBar";
 import { extractNoteTitle } from "../utils/slugify";
 import { matchesBinding, useKeybindings } from "../utils/keybindings";
+import { getActiveSelectionForFind } from "../utils/noteFind";
 
 interface OverviewViewProps {
   snapshot: DashboardSnapshot;
   onRefresh: () => Promise<void>;
-  onOpenVaultPath: (relPath: string) => void;
+  onOpenVaultPath: (relPath: string, findQuery?: string) => void;
   onNewMemoryNote: () => void;
   onTogglePin: (relPath: string) => void;
   onFilterMemoryTag: (tag: string) => void;
@@ -63,7 +65,13 @@ export function OverviewView({
   const [pullingModel, setPullingModel] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [showAllHits, setShowAllHits] = useState(false);
+  const [drawerFindOpen, setDrawerFindOpen] = useState(false);
+  const [drawerFindQuery, setDrawerFindQuery] = useState("");
+  const [drawerFindCase, setDrawerFindCase] = useState(false);
+  const [drawerFindIdx, setDrawerFindIdx] = useState(0);
+  const [drawerMatchCount, setDrawerMatchCount] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const drawerFindRef = useRef<HTMLInputElement>(null);
   const noteReqRef = useRef(0);
 
   const knownPaths = useMemo(
@@ -98,18 +106,50 @@ export function OverviewView({
     };
   }, [query]);
 
-  // Filter shortcut focuses Spotlight search; Escape closes Quick-Read Drawer (yielding to any upper modal)
+  // Cmd+F searches inside Quick-Read Drawer (or focuses Spotlight search on Home); Escape closes Find then Drawer
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (matchesBinding(e, "filter")) {
-        if (document.querySelector('[data-modal="true"]')) return;
+      const modals = document.querySelectorAll('[data-modal="true"]');
+      if (readingPath && matchesBinding(e, "find_in_note")) {
+        if (modals.length > 1) return;
+        e.preventDefault();
+        const sel = getActiveSelectionForFind();
+        if (sel) {
+          setDrawerFindQuery(sel);
+          setDrawerFindIdx(0);
+        }
+        setDrawerFindOpen(true);
+        window.requestAnimationFrame(() => {
+          drawerFindRef.current?.focus();
+          drawerFindRef.current?.select();
+        });
+        return;
+      }
+      if (
+        readingPath &&
+        drawerFindOpen &&
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "g" &&
+        drawerMatchCount > 0
+      ) {
+        if (modals.length > 1) return;
+        e.preventDefault();
+        setDrawerFindIdx((i) =>
+          e.shiftKey ? (i - 1 + drawerMatchCount) % drawerMatchCount : (i + 1) % drawerMatchCount
+        );
+        return;
+      }
+      if (matchesBinding(e, "filter") || (!readingPath && matchesBinding(e, "find_in_note"))) {
+        if (modals.length > 0) return;
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
       } else if (e.key === "Escape" && !e.defaultPrevented) {
-        const modals = document.querySelectorAll('[data-modal="true"]');
         if (modals.length > 1) return;
-        if (confirmDeleteDrawer && !deletingDrawer) {
+        if (drawerFindOpen) {
+          e.preventDefault();
+          setDrawerFindOpen(false);
+        } else if (confirmDeleteDrawer && !deletingDrawer) {
           e.preventDefault();
           setConfirmDeleteDrawer(false);
         } else if (readingPath) {
@@ -120,12 +160,16 @@ export function OverviewView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [readingPath, confirmDeleteDrawer, deletingDrawer]);
+  }, [readingPath, drawerFindOpen, drawerMatchCount, confirmDeleteDrawer, deletingDrawer]);
 
-  const openNote = async (relPath: string) => {
+  const openNote = async (relPath: string, initialFind?: string) => {
     const reqId = ++noteReqRef.current;
     setReadingPath(relPath);
     setConfirmDeleteDrawer(false);
+    const trimmedFind = initialFind?.trim() ?? "";
+    setDrawerFindOpen(Boolean(trimmedFind));
+    setDrawerFindQuery(trimmedFind);
+    setDrawerFindIdx(0);
     setReadingContent("");
     setLoadingNote(true);
     try {
@@ -319,10 +363,11 @@ export function OverviewView({
       e.preventDefault();
       const target = activeListPaths[selectedIdx];
       if (!target) return;
+      const q = query.trim().length >= 2 ? query.trim() : undefined;
       if (e.metaKey || e.ctrlKey) {
-        onOpenVaultPath(target);
+        onOpenVaultPath(target, q);
       } else {
-        void openNote(target);
+        void openNote(target, q);
       }
     }
   };
@@ -682,7 +727,7 @@ export function OverviewView({
                     key={hit.rel_path}
                     data-selected={selectedIdx === idx}
                     onMouseEnter={() => setSelectedIdx(idx)}
-                    onClick={() => openNote(hit.rel_path)}
+                    onClick={() => openNote(hit.rel_path, query.trim())}
                     className="row-interactive w-full text-left px-2.5 py-3 -mx-2.5 rounded-lg cursor-pointer block"
                   >
                     <div className="flex items-baseline justify-between gap-4">
@@ -697,7 +742,7 @@ export function OverviewView({
                       </span>
                     </div>
                     <p className="mt-0.5 text-xs line-clamp-2 max-w-[70ch]" style={{ color: "var(--ink-2)" }}>
-                      {hit.snippet}
+                      <SnippetText snippet={hit.snippet} />
                     </p>
                   </button>
                 ))}
@@ -909,8 +954,9 @@ export function OverviewView({
                 <button
                   onClick={() => {
                     const p = readingPath;
+                    const q = drawerFindOpen && drawerFindQuery.trim() ? drawerFindQuery.trim() : undefined;
                     setReadingPath(null);
-                    onOpenVaultPath(p);
+                    onOpenVaultPath(p, q);
                   }}
                   className="h-7 px-2.5 rounded-md btn-subtle text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                 >
@@ -956,7 +1002,36 @@ export function OverviewView({
               </div>
             )}
 
-            <div className="flex-1 px-8 py-6 overflow-y-auto space-y-4">
+            <div className="relative flex-1 px-8 py-6 overflow-y-auto space-y-4">
+              {drawerFindOpen && (
+                <div className="sticky top-0 z-30 flex justify-end pointer-events-none">
+                  <div className="pointer-events-auto">
+                    <NoteFindBar
+                      query={drawerFindQuery}
+                      onQueryChange={(next) => {
+                        setDrawerFindQuery(next);
+                        setDrawerFindIdx(0);
+                      }}
+                      caseSensitive={drawerFindCase}
+                      onToggleCaseSensitive={() => {
+                        setDrawerFindCase((v) => !v);
+                        setDrawerFindIdx(0);
+                      }}
+                      matchCount={drawerMatchCount}
+                      activeIndex={drawerFindIdx}
+                      onNext={() =>
+                        drawerMatchCount > 0 && setDrawerFindIdx((i) => (i + 1) % drawerMatchCount)
+                      }
+                      onPrev={() =>
+                        drawerMatchCount > 0 &&
+                        setDrawerFindIdx((i) => (i - 1 + drawerMatchCount) % drawerMatchCount)
+                      }
+                      onClose={() => setDrawerFindOpen(false)}
+                      inputRef={drawerFindRef}
+                    />
+                  </div>
+                </div>
+              )}
               {loadingNote ? (
                 <div className="text-xs" style={{ color: "var(--ink-3)" }}>
                   Loading note…
@@ -1001,6 +1076,10 @@ export function OverviewView({
                   <MarkdownView
                     content={drawerTitleInfo.bodyWithoutDupH1}
                     knownPaths={knownPaths}
+                    findQuery={drawerFindOpen ? drawerFindQuery : ""}
+                    findCaseSensitive={drawerFindCase}
+                    activeMatchIndex={drawerFindIdx}
+                    onMatchCountChange={setDrawerMatchCount}
                     onOpenWikilink={handleWikilink}
                   />
                 </>

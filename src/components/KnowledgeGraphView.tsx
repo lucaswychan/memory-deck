@@ -33,6 +33,8 @@ interface KnowledgeGraphViewProps {
   onConsumeRequestedPath?: () => void;
   requestedTag?: string | null;
   onConsumeRequestedTag?: () => void;
+  initialFindQuery?: string | null;
+  onConsumeInitialFindQuery?: () => void;
   requestedCreateNote?: boolean;
   onConsumeCreateNote?: () => void;
   paletteOpen?: boolean;
@@ -76,6 +78,8 @@ export function KnowledgeGraphView({
   onConsumeRequestedPath,
   requestedTag,
   onConsumeRequestedTag,
+  initialFindQuery,
+  onConsumeInitialFindQuery,
   requestedCreateNote,
   onConsumeCreateNote,
   paletteOpen = false,
@@ -202,6 +206,7 @@ export function KnowledgeGraphView({
 
   useEffect(() => {
     if (requestedPath) {
+      setViewMode("notes");
       void loadPath(requestedPath);
       onConsumeRequestedPath?.();
     }
@@ -1156,6 +1161,9 @@ export function KnowledgeGraphView({
           stripFrontmatter={false}
           previewContent={bodyWithoutDupH1}
           autoFocus={studioMode === "edit"}
+          findDisabled={paletteOpen || showCreate || viewMode !== "notes"}
+          initialFindQuery={loadingNote || Boolean(requestedPath) ? null : initialFindQuery}
+          onConsumeInitialFindQuery={onConsumeInitialFindQuery}
           onOpenWikilink={handleOpenWikilink}
           onToggleCheckbox={handleToggleCheckbox}
         />

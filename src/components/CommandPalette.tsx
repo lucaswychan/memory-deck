@@ -27,6 +27,7 @@ import { api } from "../api";
 import type { DashboardSnapshot, VaultSearchHit } from "../types";
 import type { NavTab } from "./Sidebar";
 import { useKeybindings } from "../utils/keybindings";
+import { SnippetText } from "./NoteFindBar";
 
 interface CommandPaletteProps {
   snapshot: DashboardSnapshot;
@@ -35,7 +36,7 @@ interface CommandPaletteProps {
   sidebarCollapsed: boolean;
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
-  onOpenVaultPath: (relPath: string) => void;
+  onOpenVaultPath: (relPath: string, findQuery?: string) => void;
   onNewMemoryNote: () => void;
   onNewSource: () => void;
   onNewSkill: () => void;
@@ -57,6 +58,7 @@ interface PaletteItem {
   group: "command" | "memory";
   label: string;
   subtitle?: string;
+  snippet?: string;
   shortcut?: string;
   icon: React.ReactNode;
   run: () => void;
@@ -117,13 +119,13 @@ export function CommandPalette({
       setSearching(true);
       try {
         const res = await api.searchMcp(normalizedQuery);
-        if (!cancelled) setHits(res.hits.slice(0, 6));
+        if (!cancelled) setHits(res.hits.slice(0, 10));
       } catch {
         if (!cancelled) setHits([]);
       } finally {
         if (!cancelled) setSearching(false);
       }
-    }, 160);
+    }, 120);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -310,9 +312,10 @@ export function CommandPalette({
           group: "memory",
           label: h.title,
           subtitle: h.rel_path,
+          snippet: h.snippet,
           icon: <FileText className="w-3.5 h-3.5" />,
           run: () => {
-            onOpenVaultPath(h.rel_path);
+            onOpenVaultPath(h.rel_path, normalizedQuery || undefined);
             onClose();
           },
         }));
@@ -505,7 +508,12 @@ export function CommandPalette({
                       >
                         {m.label}
                       </div>
-                      <div className="text-[11px] font-mono truncate" style={{ color: "var(--ink-3)" }}>
+                      {m.snippet && (
+                        <div className="text-[11px] line-clamp-2 mt-0.5 leading-[1.45]" style={{ color: "var(--ink-2)" }}>
+                          <SnippetText snippet={m.snippet} />
+                        </div>
+                      )}
+                      <div className="text-[10.5px] font-mono truncate mt-0.5" style={{ color: "var(--ink-3)" }}>
                         {m.subtitle}
                       </div>
                     </div>

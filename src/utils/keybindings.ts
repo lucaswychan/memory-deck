@@ -17,6 +17,7 @@ export type KeybindingActionId =
   | "tab_sync"
   | "toggle_preview"
   | "toggle_split"
+  | "find_in_note"
   | "save"
   | "new_item"
   | "filter"
@@ -50,11 +51,12 @@ export const KEYBINDING_DEFS: KeybindingDef[] = [
   // Editing & Preview
   { id: "toggle_preview", section: "Editing & Preview", label: "Toggle Edit / Preview", defaultAccel: "Mod+Shift+V" },
   { id: "toggle_split", section: "Editing & Preview", label: "Side by side Live Split Preview", defaultAccel: "Mod+Alt+V" },
+  { id: "find_in_note", section: "Editing & Preview", label: "Find in current note", defaultAccel: "Mod+F" },
   { id: "save", section: "Editing & Preview", label: "Save current file or note", defaultAccel: "Mod+S" },
   { id: "new_item", section: "Editing & Preview", label: "New note, source, or skill", defaultAccel: "Mod+N" },
 
   // Memory & Sources
-  { id: "filter", section: "Memory & Sources", label: "Filter notes or sources", defaultAccel: "Mod+F" },
+  { id: "filter", section: "Memory & Sources", label: "Filter notes or sources", defaultAccel: "Mod+Shift+F" },
   { id: "toggle_graph", section: "Memory & Sources", label: "Toggle Notes / Graph view", defaultAccel: "Mod+\\" },
   { id: "delete_note", section: "Memory & Sources", label: "Delete selected note or source", defaultAccel: "Mod+Backspace" },
 ];

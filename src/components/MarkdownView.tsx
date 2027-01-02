@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { api } from "../api";
 import { hasLatexMath, matchInlineMathAt, renderLatexToHtml } from "../utils/latex";
+import { buildFindRegex } from "../utils/noteFind";
 
 function isTauriDesktop(): boolean {
   return (
@@ -114,10 +115,22 @@ interface MarkdownViewProps {
   knownPaths?: string[];
   onOpenWikilink?: (target: string, resolved: string | null) => void;
   onToggleCheckbox?: (bodyLineIndex: number, nextChecked: boolean) => void;
+  findQuery?: string;
+  findCaseSensitive?: boolean;
+  activeMatchIndex?: number;
+  onMatchCountChange?: (count: number) => void;
   className?: string;
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+function CodeBlock({
+  lang,
+  code,
+  renderedCode,
+}: {
+  lang: string;
+  code: string;
+  renderedCode?: React.ReactNode;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -163,7 +176,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         className="p-3.5 overflow-x-auto text-[12px] leading-[1.55] font-mono m-0"
         style={{ color: "var(--ink)" }}
       >
-        <code>{code}</code>
+        <code>{renderedCode ?? code}</code>
       </pre>
     </div>
   );
@@ -443,6 +456,111 @@ function isTableSeparator(line: string): boolean {
   return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t);
 }
 
+const MAX_RENDERED_HIGHLIGHTS = 5000;
+
+function highlightTextString(
+  text: string,
+  regex: RegExp,
+  activeIdx: number,
+  counter: { count: number },
+  keyPrefix: string
+): React.ReactNode {
+  if (!text || counter.count >= MAX_RENDERED_HIGHLIGHTS) return text;
+  regex.lastIndex = 0;
+  let m = regex.exec(text);
+  if (!m) return text;
+
+  const out: React.ReactNode[] = [];
+  let last = 0;
+  while (m !== null && counter.count < MAX_RENDERED_HIGHLIGHTS) {
+    if (m[0].length === 0) {
+      regex.lastIndex += 1;
+      m = regex.exec(text);
+      continue;
+    }
+    if (m.index > last) {
+      out.push(text.slice(last, m.index));
+    }
+    const idx = counter.count++;
+    out.push(
+      <mark
+        key={`${keyPrefix}-fm-${idx}`}
+        className="md-find-match"
+        data-find-idx={idx}
+        data-find-active={idx === activeIdx ? "true" : undefined}
+      >
+        {m[0]}
+      </mark>
+    );
+    last = m.index + m[0].length;
+    m = regex.exec(text);
+  }
+  if (last < text.length) {
+    out.push(text.slice(last));
+  }
+  return out;
+}
+
+function highlightReactNode(
+  node: React.ReactNode,
+  regex: RegExp,
+  activeIdx: number,
+  counter: { count: number },
+  keyPrefix: string
+): React.ReactNode {
+  if (node === null || node === undefined || typeof node === "boolean") {
+    return node;
+  }
+  if (typeof node === "string") {
+    return highlightTextString(node, regex, activeIdx, counter, keyPrefix);
+  }
+  if (typeof node === "number") {
+    return highlightTextString(String(node), regex, activeIdx, counter, keyPrefix);
+  }
+  if (Array.isArray(node)) {
+    return node.map((child, i) =>
+      highlightReactNode(child, regex, activeIdx, counter, `${keyPrefix}-${i}`)
+    );
+  }
+  if (React.isValidElement(node)) {
+    if (node.type === MathBlock || node.type === MathInline) {
+      return node;
+    }
+    if (node.type === CodeBlock) {
+      const props = node.props as { lang: string; code: string };
+      const renderedCode = highlightTextString(
+        props.code,
+        regex,
+        activeIdx,
+        counter,
+        `${keyPrefix}-cb`
+      );
+      return React.cloneElement(
+        node as React.ReactElement<{ renderedCode?: React.ReactNode }>,
+        { renderedCode }
+      );
+    }
+    const props = node.props as { children?: React.ReactNode };
+    if (props && props.children !== undefined) {
+      const nextChildren = highlightReactNode(
+        props.children,
+        regex,
+        activeIdx,
+        counter,
+        `${keyPrefix}-c`
+      );
+      if (nextChildren !== props.children) {
+        return React.cloneElement(
+          node as React.ReactElement<{ children?: React.ReactNode }>,
+          undefined,
+          nextChildren
+        );
+      }
+    }
+  }
+  return node;
+}
+
 /**
  * Full GFM + Obsidian Markdown viewer with clean Quiet Paper typography and full text selection.
  */
@@ -452,9 +570,18 @@ export function MarkdownView({
   knownPaths,
   onOpenWikilink,
   onToggleCheckbox,
+  findQuery = "",
+  findCaseSensitive = false,
+  activeMatchIndex = 0,
+  onMatchCountChange,
   className = "",
 }: MarkdownViewProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const raw = stripFrontmatter ? splitFrontmatter(content).body : content.replace(/\r\n/g, "\n");
+  const findRegex = useMemo(
+    () => (findQuery ? buildFindRegex(findQuery, findCaseSensitive, raw) : null),
+    [findQuery, findCaseSensitive, raw]
+  );
   const lines = raw.split("\n");
   const blocks: React.ReactNode[] = [];
   let i = 0;
@@ -799,13 +926,47 @@ export function MarkdownView({
     );
   }
 
+  // Two-pass count normalization guarantees the active match is always highlighted when matches exist
+  let renderedBlocks: React.ReactNode = blocks;
+  let matchCount = 0;
+  if (findRegex && blocks.length > 0) {
+    const countProbe = { count: 0 };
+    highlightReactNode(blocks, findRegex, -1, countProbe, "probe");
+    matchCount = countProbe.count;
+    if (matchCount > 0) {
+      const normalizedActive = ((activeMatchIndex % matchCount) + matchCount) % matchCount;
+      const renderCounter = { count: 0 };
+      renderedBlocks = highlightReactNode(
+        blocks,
+        findRegex,
+        normalizedActive,
+        renderCounter,
+        "md"
+      );
+    }
+  }
+
+  useEffect(() => {
+    onMatchCountChange?.(matchCount);
+  }, [matchCount, onMatchCountChange]);
+
+  useEffect(() => {
+    if (!findQuery || matchCount === 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      const activeEl = containerRef.current?.querySelector<HTMLElement>('[data-find-active="true"]');
+      activeEl?.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [findQuery, findCaseSensitive, activeMatchIndex, matchCount]);
+
   return (
     <div
+      ref={containerRef}
       className={`select-text text-[13.5px] leading-[1.68] max-w-[68ch] ${className}`}
       style={{ color: "var(--ink)" }}
     >
       {blocks.length > 0 ? (
-        blocks
+        renderedBlocks
       ) : (
         <p className="text-xs" style={{ color: "var(--ink-3)" }}>
           Empty note

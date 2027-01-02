@@ -24,6 +24,8 @@ interface SourcesViewProps {
   snapshot: DashboardSnapshot;
   requestedPath?: string | null;
   onConsumeRequestedPath?: () => void;
+  initialFindQuery?: string | null;
+  onConsumeInitialFindQuery?: () => void;
   requestedCreateSource?: boolean;
   onConsumeCreateSource?: () => void;
   paletteOpen?: boolean;
@@ -40,6 +42,8 @@ export function SourcesView({
   snapshot,
   requestedPath,
   onConsumeRequestedPath,
+  initialFindQuery,
+  onConsumeInitialFindQuery,
   requestedCreateSource,
   onConsumeCreateSource,
   paletteOpen = false,
@@ -1006,6 +1010,9 @@ export function SourcesView({
                     stripFrontmatter={false}
                     previewContent={bodyWithoutDupH1}
                     autoFocus={studioMode === "edit"}
+                    findDisabled={paletteOpen || showCreate}
+                    initialFindQuery={loadingNote || Boolean(requestedPath) ? null : initialFindQuery}
+                    onConsumeInitialFindQuery={onConsumeInitialFindQuery}
                     onOpenWikilink={handleOpenWikilink}
                     onToggleCheckbox={handleToggleCheckbox}
                   />

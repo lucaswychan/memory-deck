@@ -4,6 +4,9 @@ import { api } from "../api";
 import type { DashboardSnapshot, SyncthingStatus } from "../types";
 import { StatusDot } from "./AgentIcon";
 import { MarkdownView, resolveWikilinkPath } from "./MarkdownView";
+import { NoteFindBar } from "./NoteFindBar";
+import { matchesBinding } from "../utils/keybindings";
+import { getActiveSelectionForFind } from "../utils/noteFind";
 
 interface SyncGitViewProps {
   snapshot: DashboardSnapshot;
@@ -38,6 +41,12 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSe
   const [readingJournalPath, setReadingJournalPath] = useState<string | null>(null);
   const [readingJournalContent, setReadingJournalContent] = useState("");
   const [showAllJournals, setShowAllJournals] = useState(false);
+  const [journalFindOpen, setJournalFindOpen] = useState(false);
+  const [journalFindQuery, setJournalFindQuery] = useState("");
+  const [journalFindCase, setJournalFindCase] = useState(false);
+  const [journalFindIdx, setJournalFindIdx] = useState(0);
+  const [journalMatchCount, setJournalMatchCount] = useState(0);
+  const journalFindRef = useRef<HTMLInputElement>(null);
   const journalReqRef = useRef(0);
 
   const knownPaths = useMemo(
@@ -78,24 +87,50 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSe
     if (c) setMergedDraft(c.original_content || c.conflict_content);
   }, [snapshot.conflicts, safeConflictIdx]);
 
-  // Escape closes Journal Quick-Read Drawer (yielding to any upper modal)
+  // Cmd+F, Cmd+G & Escape for Journal Quick-Read Drawer (yielding to any upper modal)
   useEffect(() => {
     if (!readingJournalPath) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        const modals = document.querySelectorAll('[data-modal="true"]');
-        if (modals.length > 1) return;
+      const modals = document.querySelectorAll('[data-modal="true"]');
+      if (modals.length > 1) return;
+      if (matchesBinding(e, "find_in_note")) {
         e.preventDefault();
-        setReadingJournalPath(null);
+        const sel = getActiveSelectionForFind();
+        if (sel) {
+          setJournalFindQuery(sel);
+          setJournalFindIdx(0);
+        }
+        setJournalFindOpen(true);
+        window.requestAnimationFrame(() => {
+          journalFindRef.current?.focus();
+          journalFindRef.current?.select();
+        });
+        return;
+      }
+      if (journalFindOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g" && journalMatchCount > 0) {
+        e.preventDefault();
+        setJournalFindIdx((i) => (e.shiftKey ? (i - 1 + journalMatchCount) % journalMatchCount : (i + 1) % journalMatchCount));
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (journalFindOpen) {
+          setJournalFindOpen(false);
+        } else {
+          setReadingJournalPath(null);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [readingJournalPath]);
+  }, [readingJournalPath, journalFindOpen, journalMatchCount]);
 
   const openJournal = async (relPath: string) => {
     const req = ++journalReqRef.current;
     setReadingJournalPath(relPath);
+    setJournalFindOpen(false);
+    setJournalFindQuery("");
+    setJournalFindIdx(0);
     setReadingJournalContent("");
     try {
       const txt = await api.readVaultFile(relPath);
@@ -573,11 +608,44 @@ export function SyncGitView({ snapshot, onOpenVaultPath, onOpenDevices, onOpenSe
                 </button>
               </div>
             </div>
-            <div className="flex-1 px-8 py-6 overflow-y-auto">
+            <div className="relative flex-1 px-8 py-6 overflow-y-auto">
+              {journalFindOpen && (
+                <div className="sticky top-0 z-30 flex justify-end mb-3 pointer-events-none">
+                  <div className="pointer-events-auto">
+                    <NoteFindBar
+                      query={journalFindQuery}
+                      onQueryChange={(next) => {
+                        setJournalFindQuery(next);
+                        setJournalFindIdx(0);
+                      }}
+                      caseSensitive={journalFindCase}
+                      onToggleCaseSensitive={() => {
+                        setJournalFindCase((v) => !v);
+                        setJournalFindIdx(0);
+                      }}
+                      matchCount={journalMatchCount}
+                      activeIndex={journalFindIdx}
+                      onNext={() =>
+                        journalMatchCount > 0 && setJournalFindIdx((i) => (i + 1) % journalMatchCount)
+                      }
+                      onPrev={() =>
+                        journalMatchCount > 0 &&
+                        setJournalFindIdx((i) => (i - 1 + journalMatchCount) % journalMatchCount)
+                      }
+                      onClose={() => setJournalFindOpen(false)}
+                      inputRef={journalFindRef}
+                    />
+                  </div>
+                </div>
+              )}
               <MarkdownView
                 content={readingJournalContent}
                 stripFrontmatter
                 knownPaths={knownPaths}
+                findQuery={journalFindOpen ? journalFindQuery : ""}
+                findCaseSensitive={journalFindCase}
+                activeMatchIndex={journalFindIdx}
+                onMatchCountChange={setJournalMatchCount}
                 onOpenWikilink={(target) => {
                   const resolved = resolveWikilinkPath(target, knownPaths);
                   if (resolved && onOpenVaultPath) {

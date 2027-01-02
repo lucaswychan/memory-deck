@@ -3,6 +3,7 @@ import { ArrowUpRight, Copy, Plus, Power, RefreshCw, Search, X } from "lucide-re
 import { api } from "../api";
 import type { McpSearchResponse, TraySnapshot } from "../types";
 import { AgentIcon, StatusDot } from "./AgentIcon";
+import { SnippetText } from "./NoteFindBar";
 import { slugifyTitle } from "../utils/slugify";
 import {
   applyLiquidGlassVars,
@@ -498,7 +499,7 @@ export function TrayPopover() {
                         {h.title}
                       </div>
                       <div className="text-[10.5px] line-clamp-1 mt-0.5" style={{ color: "var(--ink-2)" }}>
-                        {h.snippet}
+                        <SnippetText snippet={h.snippet} />
                       </div>
                     </div>
                     <button
